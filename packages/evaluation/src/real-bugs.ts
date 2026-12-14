@@ -148,6 +148,17 @@ export function meteredFetch(
   return { fetch, count: () => count, exhausted: () => exhausted };
 }
 
+// A trial interrupted by the live request cap is infrastructural: it keeps
+// its agent/verifier evidence but contributes neither a score nor a failure
+// category, so failure totals reflect scored repairs only.
+export function unscoredCapTrial<T extends { solved: boolean | null }>(
+  trial: T & { category: string | null },
+) {
+  return trial.solved === true
+    ? trial
+    : { ...trial, solved: null, category: null };
+}
+
 async function trialRegistry(state: string, settings: ModelSettings) {
   const { provider, env, contextWindow, pricing } = settings;
   const modelsDir = join(state, ".mars");
@@ -405,12 +416,8 @@ export async function runRealBugSuite(
         );
         // A trial cut off by the request cap is infrastructural, not a
         // failed repair: leave it unscored and stop.
-        if (
-          metered?.exhausted() &&
-          item.row.trial &&
-          item.row.trial.solved !== true
-        )
-          item.row.trial = { ...item.row.trial, solved: null, category: null };
+        if (metered?.exhausted() && item.row.trial)
+          item.row.trial = unscoredCapTrial(item.row.trial);
       }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {

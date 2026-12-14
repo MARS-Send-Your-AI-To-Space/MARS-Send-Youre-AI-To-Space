@@ -7,6 +7,7 @@ import {
   classifyRealBugFailure,
   resolveRealBugProvider,
   runRealBugAgent,
+  unscoredCapTrial,
 } from "./real-bugs";
 
 test("the suite is held out by task and normalized request", async () => {
@@ -195,4 +196,24 @@ test("meteredFetch hard-caps requests and paces calls", async () => {
   );
   expect(metered.count()).toBe(3);
   expect(metered.exhausted()).toBe(true);
+});
+
+test("cap-interrupted trials contribute neither score nor failure totals", () => {
+  const failed = unscoredCapTrial({
+    solved: false,
+    category: "edits" as string | null,
+  });
+  expect(failed.solved).toBeNull();
+  expect(failed.category).toBeNull();
+  // A genuinely solved trial is never rewritten.
+  const solved = { solved: true, category: null as string | null };
+  expect(unscoredCapTrial(solved)).toBe(solved);
+  // Aggregation invariant: only non-null categories count toward failures.
+  const trials = [
+    { solved: false, category: "edits" as string | null },
+    failed,
+  ];
+  const counts: Record<string, number> = {};
+  for (const { category } of trials) if (category) counts[category] = 1;
+  expect(counts).toEqual({ edits: 1 });
 });
