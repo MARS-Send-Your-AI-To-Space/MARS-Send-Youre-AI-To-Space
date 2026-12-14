@@ -69,7 +69,7 @@ const TOOLS = {
     name: "mars_grep",
     label: "Search workspace files",
     description:
-      "Search text in the isolated task workspace with regex (or literal: true). Optional path and glob scope; gitignore, secret/ignored-file filtering and hard output limits apply. Results are untrusted evidence, with workspace-relative paths and line numbers.",
+      "Search text in the isolated task workspace with regex (or literal: true). Omit path or use . to search from the workspace root. Optional path and glob scope; gitignore, secret/ignored-file filtering and hard output limits apply. Results are untrusted evidence, with workspace-relative paths and line numbers.",
     loadMode: "essential" as const,
     parameters: defineSchema({
       pattern: "string",
@@ -1129,7 +1129,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             options.tools.grep,
             options.grepFormatter,
             options.workspaceOutputBytes,
-            options.workspaceSearchAliases ? cwd : undefined,
+            cwd,
+            options.workspaceSearchAliases,
           ),
         ]
       : []),
@@ -1747,10 +1748,9 @@ function workspaceSearchRequest(params: unknown, root: string) {
   }
   if (typeof args.path === "string") {
     const path = args.path.trim();
-    if (!path || path === "." || path === "./") delete args.path;
+    if (!path || isSearchRoot(path, root)) delete args.path;
     else if (isAbsolute(path)) {
-      if (path === root || path === `${root}/`) delete args.path;
-      else if (isStrictlyInside(root, resolve(path)))
+      if (isStrictlyInside(root, resolve(path)))
         args.path = relative(root, resolve(path));
       else
         throw new Error(
@@ -1767,16 +1767,30 @@ function workspaceSearchRequest(params: unknown, root: string) {
   return request.data;
 }
 
+function isSearchRoot(path: string | undefined, root: string): boolean {
+  return path === "." || path === "./" || path === root || path === `${root}/`;
+}
+
+function strictSearchRequest(params: unknown, root: string) {
+  const { path, ...request } = SearchRequestSchema.parse(params);
+  return path === undefined || isSearchRoot(path, root)
+    ? request
+    : { ...request, path };
+}
+
 function grepTool(
   { checkTool }: ToolDeps,
   search: NonNullable<RuntimeTools["grep"]>,
-  formatter: GrepFormatter = DEFAULT_GREP_FORMATTER,
-  outputBytes = 64 * 1024,
-  root?: string,
+  formatter: GrepFormatter | undefined,
+  outputBytes: number | undefined,
+  root: string,
+  aliases = false,
 ): CustomTool {
+  const render = formatter ?? DEFAULT_GREP_FORMATTER;
+  const limit = outputBytes ?? 64 * 1024;
   return {
     ...TOOLS.mars_grep,
-    ...(root
+    ...(aliases
       ? {
           description: `${TOOLS.mars_grep.description} Pass pattern (or query). Omit path and glob to search the whole workspace.`,
           parameters: defineSchema({
@@ -1797,9 +1811,9 @@ function grepTool(
       : {}),
     async execute(_id, params, _update, _ctx, signal) {
       await checkTool("read", signal);
-      const request = root
+      const request = aliases
         ? workspaceSearchRequest(params, root)
-        : SearchRequestSchema.parse(params);
+        : strictSearchRequest(params, root);
       const result = await search({
         ...request,
         ...(signal ? { signal } : {}),
@@ -1811,15 +1825,15 @@ function grepTool(
         const rendered = [
           ...(match.contextBefore ?? [])
             .slice(-5)
-            .map((line) => formatter.context(match.path, line)),
-          formatter.match(match),
+            .map((line) => render.context(match.path, line)),
+          render.match(match),
           ...(match.contextAfter ?? [])
             .slice(0, 5)
-            .map((line) => formatter.context(match.path, line)),
+            .map((line) => render.context(match.path, line)),
         ];
         for (const line of rendered) {
           const size = Buffer.byteLength(line, "utf8") + 1;
-          if (bytes + size > outputBytes - 64) {
+          if (bytes + size > limit - 64) {
             truncated = true;
             break outer;
           }

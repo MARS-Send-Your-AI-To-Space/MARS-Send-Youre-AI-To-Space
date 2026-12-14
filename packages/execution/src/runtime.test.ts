@@ -16,6 +16,7 @@ import {
   type McpServerConfig,
 } from "@mars/mcp-client";
 import { loadModelRegistry, ModelRouter } from "@mars/providers";
+import { searchWorkspaceTree } from "@mars/workspaces";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { AgentSession, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { startStatefulMcpServer } from "../../mcp-client/src/__fixtures__/stateful-http";
@@ -76,6 +77,58 @@ test("mars_grep is essential only with read approval and a provider search bindi
         await f.cleanup();
       }
     }
+});
+
+test("mars_grep accepts explicit workspace-root paths without enabling search aliases", async () => {
+  const f = await fixture(65_536);
+  const paths = [".", "./", WORKSPACE_PLACEHOLDER, "../"];
+  const bodies: string[] = [];
+  try {
+    await writeFile(join(f.cwd, "target.py"), "root_needle\n");
+    const session = await f.open({
+      task: { ...f.task, budget: { ...f.task.budget, max_tokens: 100_000 } },
+      tools: {
+        ...f.tools,
+        grep: (request) => searchWorkspaceTree(f.cwd, request),
+      },
+      fetch: async (_url, init) => {
+        const path = paths[bodies.push(String(init?.body)) - 1];
+        if (path === undefined) return sse({ content: "Done." });
+        return sse(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: `search_${bodies.length}`,
+                type: "function",
+                function: {
+                  name: "mars_grep",
+                  arguments: JSON.stringify({ pattern: "root_needle", path }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      },
+    });
+    expect((await session.run(f.task.request)).status).toBe("completed");
+    const toolResults = (
+      JSON.parse(bodies.at(-1) ?? "{}").messages as {
+        role: string;
+        content: string;
+      }[]
+    )
+      .filter(({ role }) => role === "tool")
+      .map(({ content }) => content);
+    expect(toolResults).toHaveLength(paths.length);
+    expect(
+      toolResults.slice(0, 3).every((text) => text.includes("target.py:")),
+    ).toBe(true);
+    expect(toolResults[3]).toContain("Invalid relative workspace path");
+  } finally {
+    await f.cleanup();
+  }
 });
 
 test("mars_grep formats search results, supports a formatter seam and journals tool calls", async () => {
