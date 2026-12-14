@@ -130,18 +130,22 @@ export function meteredFetch(
 ) {
   const base = inner ?? globalThis.fetch;
   let count = 0;
+  let exhausted = false;
   let nextAt = 0;
   const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
   const fetch = async (input: string, init?: RequestInit) => {
-    if (count >= limits.maxRequests)
+    if (count >= limits.maxRequests) {
+      exhausted = true;
       throw new Error(`Live request cap reached (${limits.maxRequests})`);
+    }
     const wait = nextAt - Date.now();
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
     count++;
     nextAt = Date.now() + intervalMs;
-    return base(input, init);
+    // Refuse redirects: a followed redirect is an uncounted, unpaced request.
+    return base(input, { ...init, redirect: "manual" });
   };
-  return { fetch, count: () => count };
+  return { fetch, count: () => count, exhausted: () => exhausted };
 }
 
 async function trialRegistry(state: string, settings: ModelSettings) {
@@ -391,13 +395,23 @@ export async function runRealBugSuite(
         oracle.upstream_fix.status === "passed",
     );
     if (mode.kind === "live" && oraclesValidated)
-      for (const item of prepared)
+      for (const item of prepared) {
+        if (metered?.exhausted()) break;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
+        // A trial cut off by the request cap is infrastructural, not a
+        // failed repair: leave it unscored and stop.
+        if (
+          metered?.exhausted() &&
+          item.row.trial &&
+          item.row.trial.solved !== true
+        )
+          item.row.trial = { ...item.row.trial, solved: null };
+      }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
         const explicit_root = index % 2 === 0;

@@ -65,12 +65,16 @@ async function main() {
         .map(({ task_id }) => task_id)
         .sort()
         .slice(0, PILOT_SIZE)
-    : values.tasks
-      ? values.tasks.split(",").map((id) => id.trim())
+    : values.tasks !== undefined
+      ? values.tasks
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean)
       : undefined;
-  if (values.pilot && values.tasks)
+  if (values.pilot && values.tasks !== undefined)
     throw new Error("Use either --pilot or --tasks, not both");
   if (selection) {
+    if (!selection.length) throw new Error("--tasks must list at least one id");
     const known = new Set(suite.manifest.tasks.map(({ task_id }) => task_id));
     for (const id of selection)
       if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
