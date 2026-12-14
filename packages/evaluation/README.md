@@ -19,8 +19,15 @@ The runner verifies red on the parent and green after applying the actual
 upstream source diff before running any model.
 
 Requires Linux with working Bubblewrap user namespaces, Git, tar, Python 3,
-and Bun. Clone both repos into the named subdirectories yourself; the runner
-uses local Git objects only:
+and Bun. Whole-trial resource limits are enforced with a cgroup v2 cgroup per
+command (aggregate memory.max and pids.max across every descendant), so the
+runner must be able to create child cgroups: either run as root, or run inside
+a delegated cgroup v2 subtree (e.g. a systemd unit with `Delegate=yes`) and
+point `MARS_EVAL_CGROUP` at it. On hosts where neither holds — including
+service containers whose cgroup is not delegated — every sandboxed command
+fails closed with a named prerequisite instead of running unbounded, and the
+report's oracle controls stay unvalidated. Clone both repos into the named
+subdirectories yourself; the runner uses local Git objects only:
 
 ```sh
 git clone https://github.com/mahmoud/boltons.git "$EVAL_REPOS/boltons"

@@ -1,7 +1,74 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
 const OUTPUT_BYTES = 24 * 1024;
+// Whole-trial aggregate limits, enforced by cgroup v2 across every descendant.
+const MEMORY_MAX_BYTES = 512 * 1024 * 1024;
+const PIDS_MAX = 128;
+
+function failClosed(cause: unknown): never {
+  throw new Error(
+    "Aggregate trial limits unavailable: cannot create a cgroup v2 sandbox " +
+      "cgroup with memory.max and pids.max. Run where the user owns a " +
+      "delegated cgroup v2 subtree and point MARS_EVAL_CGROUP at it; refusing " +
+      `to run unbounded. Cause: ${cause}`,
+  );
+}
+
+// The shim joins the cgroup before exec, so no descendant can escape the
+// aggregate limits; argv passes through as discrete arguments, never re-parsed.
+async function sandboxHelper() {
+  const dir = join(tmpdir(), `mars-eval-shim-${randomUUID()}`);
+  await mkdir(dir, { recursive: true });
+  const helper = join(dir, "enter-cgroup.sh");
+  await writeFile(
+    helper,
+    '#!/bin/sh\necho $$ > "$1/cgroup.procs" || exit 125\nshift\nexec "$@"\n',
+  );
+  return helper;
+}
+
+// Places the whole command tree in a fresh cgroup v2 cgroup with aggregate
+// memory/pids caps. Fails closed when the environment cannot enforce
+// whole-trial limits.
+async function trialCgroup() {
+  const base = process.env.MARS_EVAL_CGROUP ?? "/sys/fs/cgroup";
+  const dir = join(base, `mars-eval-${randomUUID()}`);
+  try {
+    // Best effort: the delegated base must enable controllers for children.
+    try {
+      writeFileSync(join(base, "cgroup.subtree_control"), "+memory +pids");
+    } catch {
+      // Already enabled or not writable; the limit writes below decide.
+    }
+    mkdirSync(dir);
+    writeFileSync(join(dir, "memory.max"), String(MEMORY_MAX_BYTES));
+    writeFileSync(join(dir, "pids.max"), String(PIDS_MAX));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    failClosed(error);
+  }
+  const helper = await sandboxHelper();
+  return {
+    prefix: ["/bin/sh", helper, dir],
+    cleanup() {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          rmSync(dir, { recursive: true, force: true });
+          rmSync(dirname(helper), { recursive: true, force: true });
+          return;
+        } catch {
+          // Killed descendants can take a moment to reap.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+      }
+    },
+  };
+}
 
 export async function runBugSandbox(
   workspace: string,
@@ -9,9 +76,12 @@ export async function runBugSandbox(
   options: { signal: AbortSignal; oracle?: string },
 ) {
   options.signal.throwIfAborted();
+  const cgroup = await trialCgroup();
   const proc = spawn(
-    "/usr/bin/bwrap",
+    cgroup.prefix[0],
     [
+      ...cgroup.prefix.slice(1),
+      "/usr/bin/bwrap",
       "--unshare-all",
       "--die-with-parent",
       "--new-session",
@@ -67,15 +137,19 @@ export async function runBugSandbox(
   proc.stderr.on("data", (chunk: Buffer) => {
     stderr = tail(stderr, chunk);
   });
-  const exit_code = await new Promise<number>((resolve, reject) => {
-    proc.once("error", reject);
-    proc.once("close", (code) => resolve(code ?? 128));
-  });
-  return {
-    exit_code,
-    stdout: stdout.toString("utf8"),
-    stderr: stderr.toString("utf8"),
-  };
+  try {
+    const exit_code = await new Promise<number>((resolve, reject) => {
+      proc.once("error", reject);
+      proc.once("close", (code) => resolve(code ?? 128));
+    });
+    return {
+      exit_code,
+      stdout: stdout.toString("utf8"),
+      stderr: stderr.toString("utf8"),
+    };
+  } finally {
+    cgroup.cleanup();
+  }
 }
 
 export async function verifyRealBug(
