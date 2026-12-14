@@ -410,7 +410,7 @@ export async function runRealBugSuite(
           item.row.trial &&
           item.row.trial.solved !== true
         )
-          item.row.trial = { ...item.row.trial, solved: null };
+          item.row.trial = { ...item.row.trial, solved: null, category: null };
       }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
