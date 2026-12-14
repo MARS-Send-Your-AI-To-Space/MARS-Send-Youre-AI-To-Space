@@ -1296,6 +1296,58 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         })),
       );
 
+      const refreshActivity = `Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Refresh details').click()`;
+      await cdp.evaluate(
+        `window.marsUITest.extendActivity(108, 100); ${refreshActivity}`,
+      );
+      const fullActivity = `document.querySelector('.transcript-meta')?.textContent === '108 transcript entries · 108 task events recorded'`;
+      await waitForCondition(
+        cdp,
+        fullActivity,
+        "incremental history beyond 100 events",
+      );
+      await cdp.evaluate(
+        `document.querySelector('[data-session-id="fixture-completed-verified"]').click()`,
+      );
+      await waitForCondition(cdp, fullActivity, "reopened multi-page history");
+      expect(
+        await cdp.evaluate("window.marsUITest.eventCursors.slice(-3)"),
+      ).toEqual([null, "paged-event-99", "paged-event-107"]);
+      expect(
+        await cdp.evaluate(
+          "document.querySelectorAll('.transcript-entry').length",
+        ),
+      ).toBe(108);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.transcript-entry')?.textContent.includes('Paged activity 0')",
+        ),
+      ).toBe(true);
+      await cdp.evaluate(
+        `window.marsUITest.extendActivity(209, 1); ${refreshActivity}`,
+      );
+      await waitForCondition(
+        cdp,
+        `document.querySelector('.transcript-meta')?.textContent.includes('208+ task events recorded')`,
+        "partial activity indicator",
+      );
+      await cdp.evaluate(
+        `Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Load more activity').click()`,
+      );
+      await waitForCondition(
+        cdp,
+        `document.querySelector('.transcript-meta')?.textContent.includes('209 task events recorded')`,
+        "continuation at the last cursor",
+      );
+      await cdp.evaluate(
+        `window.marsUITest.extendActivity(2108, 100); ${refreshActivity}`,
+      );
+      await waitForCondition(
+        cdp,
+        `document.querySelector('.transcript-meta')?.textContent.includes('2108 task events recorded') && document.body.textContent.includes('Showing the latest 2000 loaded events')`,
+        "accurate total beyond the bounded activity window",
+      );
+
       await cdp.evaluate(
         `document.querySelector('[data-session-id="fixture-pending"]').click()`,
       );

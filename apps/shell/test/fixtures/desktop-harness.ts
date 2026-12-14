@@ -49,6 +49,7 @@ for (let i = 0; i < 3; i++) {
 }
 const artifactCalls: Record<string, number> = {};
 const eventCursors: (string | undefined)[] = [];
+let eventPageSize = 1;
 const starts: ParamsFor<"tasks.start">[] = [];
 const handoffs: ParamsFor<"tasks.gitHandoff">[] = [];
 
@@ -218,7 +219,7 @@ const bridge = {
       ? events.findIndex((e) => e.event_id === after_event_id) + 1
       : 0;
     // A byte-limited host may return fewer than 100 rows without reaching the end.
-    return { ok: true, result: events.slice(index, index + 1) };
+    return { ok: true, result: events.slice(index, index + eventPageSize) };
   },
   "tasks.artifact": async ({ artifact }: ParamsFor<"tasks.artifact">) => {
     artifactCalls[artifact.artifact_id] =
@@ -297,6 +298,7 @@ declare global {
       finishTurn(): void;
       artifactCalls: typeof artifactCalls;
       eventCursors: typeof eventCursors;
+      extendActivity(count: number, pageSize: number): void;
       starts: typeof starts;
       handoffs: typeof handoffs;
       setPaidOutputRate(value: number): void;
@@ -316,6 +318,14 @@ window.marsUITest = {
   },
   artifactCalls,
   eventCursors,
+  extendActivity(count, pageSize) {
+    eventPageSize = pageSize;
+    const events = fixture.details["fixture-completed-verified"]?.events;
+    const template = events?.[1];
+    if (!events || !template) throw new Error("Missing event template");
+    while (events.length < count)
+      events.push({ ...template, event_id: `paged-event-${events.length}` });
+  },
   starts,
   handoffs,
   get legacyFallbacks() {

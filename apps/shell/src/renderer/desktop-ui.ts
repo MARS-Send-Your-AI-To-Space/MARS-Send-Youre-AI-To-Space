@@ -5,7 +5,7 @@ import {
   SessionSkillIdsSchema,
   type Task,
 } from "@mars/contracts";
-import { type ProjectionEvent, projectTranscript } from "@mars/ui-core";
+import { LIMITS, type ProjectionEvent, projectTranscript } from "@mars/ui-core";
 import type { CardDraft } from "../gen-ui/components";
 import { StreamRenderer } from "../gen-ui/StreamRenderer";
 import {
@@ -98,6 +98,8 @@ export type DesktopHost = {
 };
 type Child = Node | string | null | undefined | false;
 const STORAGE = "mars.desktop.v1";
+const MAX_EVENT_PAGES = 100;
+const MAX_EVENT_PAYLOADS = 300;
 const paths: Record<string, string> = {
   home: "⌂",
   bots: "▦",
@@ -170,6 +172,8 @@ export function createDesktopUI(host: DesktopHost) {
   let detailError = "";
   let workbenchAvailable = false;
   let events: ProjectionEvent[] = [];
+  let eventCount = 0;
+  let moreEvents = false;
   const payloadCache = new Map<string, unknown>();
   let steerDraft = "";
   let detailGeneration = 0;
@@ -391,6 +395,13 @@ export function createDesktopUI(host: DesktopHost) {
       if (selected) void inspectContext(selected.task_id);
     }
   }
+  function resetActivity() {
+    detailGeneration++;
+    events = [];
+    eventCount = 0;
+    moreEvents = false;
+    payloadCache.clear();
+  }
   function newSession(id = "mars") {
     if (busy) return;
     if (page === "team") team.close();
@@ -401,8 +412,7 @@ export function createDesktopUI(host: DesktopHost) {
     const stashed = composerDrafts.get(id);
     composerDrafts.delete(id);
     draft = stashed ?? "";
-    events = [];
-    payloadCache.clear();
+    resetActivity();
     modelChoice = "default";
     paidModelConsent = false;
     steerDraft = "";
@@ -433,8 +443,7 @@ export function createDesktopUI(host: DesktopHost) {
     page = "home";
     notice = "";
     detailTab = "overview";
-    events = [];
-    payloadCache.clear();
+    resetActivity();
     const requestedPaid =
       owned?.status === "pending" &&
       description?.paid_models?.find(
@@ -586,7 +595,7 @@ export function createDesktopUI(host: DesktopHost) {
             selectedCheckIds = [];
             modelChoice = "default";
             paidModelConsent = false;
-            payloadCache.clear();
+            resetActivity();
             clearContext();
             folders = [];
             tasks = [];
@@ -692,11 +701,14 @@ export function createDesktopUI(host: DesktopHost) {
       verification = v.ok ? v.result : undefined;
       diff = d.ok ? d.result : undefined;
       detailError = !v.ok ? v.error.message : !d.ok ? d.error.message : "";
-      const freshEvents: (typeof events)[number]["event"][] = [];
-      let after = events.at(-1)?.event.event_id;
+      const rows = events.map((row) => row.event);
+      const seen = new Set(rows.map((event) => event.event_id));
+      let count = eventCount;
+      let after = rows.at(-1)?.event_id;
+      let incomplete = true;
       // Advance the host cursor rather than repeatedly requesting its first page.
       // Bound each refresh; long histories continue from the last cursor next time.
-      for (let page = 0; page < 100; page++) {
+      for (let page = 0; page < MAX_EVENT_PAGES; page++) {
         const result = await bridge["tasks.events"]({
           task_id: id,
           ...(after ? { after_event_id: after } : {}),
@@ -712,19 +724,29 @@ export function createDesktopUI(host: DesktopHost) {
           break;
         }
         const next = result.result.at(-1)?.event_id;
-        if (!next || next === after) break;
-        freshEvents.push(...result.result);
+        if (!next) {
+          incomplete = false;
+          break;
+        }
+        if (seen.has(next)) break;
+        for (const event of result.result) {
+          if (seen.has(event.event_id)) continue;
+          seen.add(event.event_id);
+          rows.push(event);
+          count++;
+        }
+        if (rows.length > LIMITS.payloadTail)
+          rows.splice(0, rows.length - LIMITS.payloadTail);
         after = next;
       }
       {
-        const rows = [...events.map((row) => row.event), ...freshEvents].slice(
-          -100,
-        );
         let totalBytes = 0;
         const hydrated: ProjectionEvent[] = [];
         const activePayloads = new Set<string>();
-        for (const event of rows) {
+        // Reserve the bounded payload budget for the newest activity first.
+        for (const event of rows.reverse()) {
           if (
+            hydrated.length >= MAX_EVENT_PAYLOADS ||
             event.payload.byte_length > 128 * 1024 ||
             totalBytes + event.payload.byte_length > 512 * 1024
           ) {
@@ -746,6 +768,12 @@ export function createDesktopUI(host: DesktopHost) {
             continue;
           }
           try {
+            if (
+              disposed ||
+              generation !== detailGeneration ||
+              task()?.task_id !== id
+            )
+              return;
             const payload = await bridge["tasks.artifact"]({
               task_id: id,
               artifact: event.payload,
@@ -781,7 +809,9 @@ export function createDesktopUI(host: DesktopHost) {
         if (generation !== detailGeneration || task()?.task_id !== id) return;
         for (const key of payloadCache.keys())
           if (!activePayloads.has(key)) payloadCache.delete(key);
-        events = hydrated;
+        events = hydrated.reverse();
+        eventCount = count;
+        moreEvents = incomplete;
       }
     } catch {
       detailError = "Could not load session details. Try refreshing.";
@@ -1020,6 +1050,7 @@ export function createDesktopUI(host: DesktopHost) {
           });
           if (disposed || generation !== workspaceGeneration) return;
           if (!r.ok) throw new Error(r.error.message);
+          resetActivity();
           s.taskId = r.result.task_id;
           tasks.unshift(r.result);
           s.draft = "";
@@ -2295,13 +2326,32 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function taskView(t: Task) {
     const status = t.status;
+    const missing = events.filter((row) => row.payload === undefined).length;
     const activity = el(
       "div",
       { class: "session-activity" },
+      moreEvents
+        ? button("Load more activity", () => void loadDetails(), "button")
+        : null,
+      eventCount > events.length
+        ? el(
+            "p",
+            { class: "muted" },
+            `Showing the latest ${events.length} loaded events. Usage covers this window only.`,
+          )
+        : null,
+      missing
+        ? el(
+            "p",
+            { class: "muted" },
+            `Details unavailable for ${missing} ${missing === 1 ? "event" : "events"}.`,
+          )
+        : null,
       ...(renderTranscript(
         doc as unknown as ShellDocument,
         projectTranscript({ events }),
-        events.length,
+        eventCount,
+        moreEvents,
       ) as unknown as Node[]),
     );
     return el(
@@ -4597,13 +4647,11 @@ export function createDesktopUI(host: DesktopHost) {
       .querySelector(".modal-overlay:has(.bot-composer, .folder-dialog)")
       ?.remove();
     clearPendingChat();
-    events = [];
-    payloadCache.clear();
+    resetActivity();
     detailsNeedRefresh = true;
     paidModelConsent = false;
     verification = undefined;
     diff = undefined;
-    detailGeneration++;
     description = undefined;
     workbenchAvailable = false;
     tasks = [];

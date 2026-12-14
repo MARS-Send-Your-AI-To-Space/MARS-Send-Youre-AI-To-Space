@@ -6,6 +6,9 @@ import {
 import { LIMITS } from "./limits";
 import type { JournalEntry, JournalState } from "./types";
 
+// The browser renderer imports this module in place of the full UI barrel.
+export { LIMITS };
+
 /** One `tasks.events` row with its decoded payload artifact (absent when not fetched). */
 export interface ProjectionEvent {
   event: EventEnvelope;
