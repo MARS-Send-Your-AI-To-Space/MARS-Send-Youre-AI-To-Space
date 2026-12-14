@@ -32,25 +32,49 @@ async function sandboxHelper() {
   return helper;
 }
 
+// cgroup v2 rejects enabling controllers below a populated non-root cgroup.
+// Moving this runner into a leaf empties the base so it can enable them;
+// only ever attempted once per process.
+let movedSelf = false;
+
+function createSandboxCgroup(base: string, dir: string) {
+  // Best effort: the delegated base must enable controllers for children.
+  try {
+    writeFileSync(join(base, "cgroup.subtree_control"), "+memory +pids");
+  } catch {
+    // Already enabled or not writable; the limit writes below decide.
+  }
+  mkdirSync(dir);
+  // A regular writable directory would accept the same writes yet enforce
+  // nothing; real cgroups always contain cgroup.procs. Never run unbounded.
+  if (!existsSync(join(dir, "cgroup.procs")))
+    throw new Error(`${base} is not a cgroup v2 mount`);
+  writeFileSync(join(dir, "memory.max"), String(MEMORY_MAX_BYTES));
+  writeFileSync(join(dir, "pids.max"), String(PIDS_MAX));
+}
+
 // Places the whole command tree in a fresh cgroup v2 cgroup with aggregate
 // memory/pids caps. Fails closed when the environment cannot enforce
 // whole-trial limits.
 async function trialCgroup() {
   const base = process.env.MARS_EVAL_CGROUP ?? "/sys/fs/cgroup";
   const dir = join(base, `mars-eval-${randomUUID()}`);
-  try {
-    // Best effort: the delegated base must enable controllers for children.
+  for (;;) {
     try {
-      writeFileSync(join(base, "cgroup.subtree_control"), "+memory +pids");
-    } catch {
-      // Already enabled or not writable; the limit writes below decide.
+      createSandboxCgroup(base, dir);
+      break;
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      if (movedSelf) failClosed(error);
+      try {
+        const leaf = join(base, `mars-eval-runner-${process.pid}`);
+        mkdirSync(leaf);
+        writeFileSync(join(leaf, "cgroup.procs"), String(process.pid));
+        movedSelf = true;
+      } catch {
+        failClosed(error);
+      }
     }
-    mkdirSync(dir);
-    writeFileSync(join(dir, "memory.max"), String(MEMORY_MAX_BYTES));
-    writeFileSync(join(dir, "pids.max"), String(PIDS_MAX));
-  } catch (error) {
-    rmSync(dir, { recursive: true, force: true });
-    failClosed(error);
   }
   const helper = await sandboxHelper();
   return {
