@@ -1,0 +1,97 @@
+{
+  "schema": "mars.real-bug-suite/v1",
+  "split_id": "mars-real-bug-v1",
+  "tasks": [
+    {
+      "task_id": "unicode-lines",
+      "repository": "boltons",
+      "parent": "967864f89791509f9eb36b22b4579d36b72a6df2",
+      "fix": "d12d86a4706aa4a367a91679b0ff9b6a572e5298",
+      "request": "iter_splitlines should recognize the Unicode line and paragraph separators, alongside its existing newline formats."
+    },
+    {
+      "task_id": "complement-order",
+      "repository": "boltons",
+      "parent": "b5c495bec206741ec25cd82ecc869e0b59bb0d10",
+      "fix": "ec1ff9f6728f5f857402b294c218be731c62af5f",
+      "request": "Make <= and >= work between complement sets, respecting the inverse ordering of their excluded members."
+    },
+    {
+      "task_id": "bits-width",
+      "repository": "boltons",
+      "parent": "e66cade323f5c11cebb4bd0f099e634b245adccd",
+      "fix": "c1c25da365cf14878cf5317147e7a09b5d124df5",
+      "request": "Bits must reject a value that needs more bits than its requested width, including at the exact overflow boundary."
+    },
+    {
+      "task_id": "table-headers",
+      "repository": "boltons",
+      "parent": "e66cade323f5c11cebb4bd0f099e634b245adccd",
+      "fix": "eb659013fbe4f355561fbead2116868366ba6e26",
+      "request": "Make Table.to_text render empty and headerless tables and handle None or short headers without crashing. Keep ordinary output and use the usual missing-cell representation."
+    },
+    {
+      "task_id": "constant-backoff",
+      "repository": "boltons",
+      "parent": "57cb026b7f47cd2765a0d5acdc83849ed5f1f6a3",
+      "fix": "ead236e278ca0466bf468de746b5960fb12d7e5b",
+      "request": "A backoff factor of 1 should support an explicit count and a one-element inferred sequence when start equals stop. Raise ValueError if a growing sequence needs an inferred count."
+    },
+    {
+      "task_id": "singular-double-s",
+      "repository": "boltons",
+      "parent": "55dfe5077bcb5fa76611b5f2a557ea6c442ad87c",
+      "fix": "1e61524a798ea73632029a013a7686036d5c126f",
+      "request": "Do not strip the last letter from already singular words such as glass and class. Preserve case handling and keep plural words such as glasses working."
+    },
+    {
+      "task_id": "atomic-pathlike",
+      "repository": "boltons",
+      "parent": "ebc7a8f776debfa33f0b380b57a444bca75a251b",
+      "fix": "55dfe5077bcb5fa76611b5f2a557ea6c442ad87c",
+      "request": "AtomicSaver should accept pathlib.Path destinations as well as string paths, finishing the atomic write at the requested destination."
+    },
+    {
+      "task_id": "multidict-copy",
+      "repository": "boltons",
+      "parent": "bba729bf4539afc993a6410bdf8074b28707004a",
+      "fix": "ebc7a8f776debfa33f0b380b57a444bca75a251b",
+      "request": "copy.copy and copy.deepcopy of OrderedMultiDict must keep repeated values per key; nested mutable values in a deep copy must be independent."
+    },
+    {
+      "task_id": "indexedset-negative",
+      "repository": "boltons",
+      "parent": "609cabe932a1ea1423b24568644945abb1b8bb84",
+      "fix": "d0a284fc7ef1aebceb54798600d73be4eeb76ed8",
+      "request": "For IndexedSet with deleted slots, out-of-range negative indices must raise IndexError both for subscription and pop; valid positive and negative indices must still work."
+    },
+    {
+      "task_id": "indexedset-slicing",
+      "repository": "boltons",
+      "parent": "979fa9b613fa8c0a455ae16ea6f2ec91c11ecafe",
+      "fix": "609cabe932a1ea1423b24568644945abb1b8bb84",
+      "request": "Slicing IndexedSet should give the same result as slicing a freshly constructed IndexedSet with the same items, even after deletions. Preserve the result type."
+    },
+    {
+      "task_id": "zero-maxsplit",
+      "repository": "boltons",
+      "parent": "3970a80f63807392e512340c25dc2db473bcba70",
+      "fix": "4aa77cddb5d06def130df6f09aefab4018fa487c",
+      "request": "With maxsplit=0, boltons.iterutils.split should return the input values unsplit for both lists and iterators."
+    },
+    {
+      "task_id": "human-byte-boundary",
+      "repository": "boltons",
+      "parent": "8a2a93d8213e1fa4da30c8167ab1a18caad17a17",
+      "fix": "766b5547392fe8d54c1e000098499dc556bb5cb7",
+      "request": "bytes2human should move to the next unit at exact powers of 1024, including negative magnitudes, without changing the existing precision option."
+    },
+    {
+      "task_id": "empty-interpose",
+      "repository": "toolz",
+      "parent": "55ce42dc3b6f786ed9d4e38633cc5cfe3622a526",
+      "fix": "d2eba0374a452c2b18fe188b04527e22bda3548c",
+      "request": "Iterating over interpose with an empty sequence should produce no values rather than raising. Preserve behavior for nonempty sequences."
+    }
+  ]
+}
