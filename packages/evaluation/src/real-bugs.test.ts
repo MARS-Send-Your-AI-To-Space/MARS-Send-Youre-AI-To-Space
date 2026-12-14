@@ -173,10 +173,12 @@ test("real MARS runtime handles tool calls without seeing the oracle or fix", as
 test("meteredFetch hard-caps requests and paces calls", async () => {
   const { meteredFetch } = await import("./real-bugs");
   const seen: number[] = [];
+  const inits: (RequestInit | undefined)[] = [];
   const metered = meteredFetch(
     { maxRequests: 3, callsPerMinute: 60 },
-    async () => {
+    async (_input, init) => {
       seen.push(Date.now());
+      inits.push(init);
       return new Response("ok");
     },
   );
@@ -184,9 +186,13 @@ test("meteredFetch hard-caps requests and paces calls", async () => {
   await metered.fetch("https://x.invalid/");
   await metered.fetch("https://x.invalid/");
   expect(metered.count()).toBe(3);
+  expect(metered.exhausted()).toBe(false);
   expect(seen[1]! - seen[0]!).toBeGreaterThanOrEqual(999);
+  // Every counted request refuses redirects, so no hop can evade the cap.
+  expect(inits.every((init) => init?.redirect === "manual")).toBe(true);
   await expect(metered.fetch("https://x.invalid/")).rejects.toThrow(
     "request cap",
   );
   expect(metered.count()).toBe(3);
+  expect(metered.exhausted()).toBe(true);
 });
