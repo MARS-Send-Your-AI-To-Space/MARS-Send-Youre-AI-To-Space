@@ -154,7 +154,7 @@ export function meteredFetch(
       if (response.status >= 400) rejections++;
       if (response.status !== 429 || attempt >= 2) return response;
       const header = Number(response.headers.get("retry-after"));
-      const retryAfter = Number.isFinite(header) && header > 0 ? header : 5;
+      const retryAfter = Number.isFinite(header) && header >= 0 ? header : 5;
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(retryAfter, 15) * 1000),
       );
