@@ -148,15 +148,32 @@ export function meteredFetch(
   return { fetch, count: () => count, exhausted: () => exhausted };
 }
 
-// A trial interrupted by the live request cap is infrastructural: it keeps
-// its agent/verifier evidence but contributes neither a score nor a failure
-// category, so failure totals reflect scored repairs only.
-export function unscoredCapTrial<T extends { solved: boolean | null }>(
+// A trial stopped by infrastructure (the live request cap, or a provider
+// rejection before any answer was generated) keeps its agent/verifier
+// evidence but contributes neither a score nor a failure category, so
+// failure totals reflect scored repairs only.
+export function unscoredTrial<T extends { solved: boolean | null }>(
   trial: T & { category: string | null },
 ) {
   return trial.solved === true
     ? trial
     : { ...trial, solved: null, category: null };
+}
+
+// True when the provider rejected the request and no answer was generated:
+// a rejection, not a failed repair by the model.
+export function isProviderRejection(trial: {
+  solved: boolean | null;
+  agent: {
+    failureCode?: string | undefined;
+    usage?: { output_tokens?: number } | null | undefined;
+  } | null;
+}) {
+  return (
+    trial.solved !== true &&
+    trial.agent?.failureCode === "provider_error" &&
+    !(trial.agent?.usage?.output_tokens ?? 0)
+  );
 }
 
 async function trialRegistry(state: string, settings: ModelSettings) {
@@ -405,6 +422,7 @@ export async function runRealBugSuite(
         oracle.parent.status === "failed" &&
         oracle.upstream_fix.status === "passed",
     );
+    let providerErrors = 0;
     if (mode.kind === "live" && oraclesValidated)
       for (const item of prepared) {
         if (metered?.exhausted()) break;
@@ -414,10 +432,17 @@ export async function runRealBugSuite(
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
+        if (item.row.trial && isProviderRejection(item.row.trial)) {
+          providerErrors++;
+          item.row.trial = unscoredTrial(item.row.trial);
+          // The provider is rejecting requests outright; stop rather than
+          // burn the remaining request budget on more rejections.
+          break;
+        }
         // A trial cut off by the request cap is infrastructural, not a
         // failed repair: leave it unscored and stop.
         if (metered?.exhausted() && item.row.trial)
-          item.row.trial = unscoredCapTrial(item.row.trial);
+          item.row.trial = unscoredTrial(item.row.trial);
       }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
@@ -502,6 +527,9 @@ export async function runRealBugSuite(
       expected_trials: expectedTrials,
       solve_rate: scored === expectedTrials ? solved / scored : null,
       failure_counts: failureCounts,
+      // Live only: provider rejections before any answer was generated;
+      // these trials are unscored and excluded from failure_counts.
+      provider_errors: mode.kind === "live" ? providerErrors : null,
       tasks: rows,
     };
   } finally {

@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { loadRealBugSuite } from "./real-bug-suite";
 import {
   classifyRealBugFailure,
+  isProviderRejection,
   resolveRealBugProvider,
   runRealBugAgent,
-  unscoredCapTrial,
+  unscoredTrial,
 } from "./real-bugs";
 
 test("the suite is held out by task and normalized request", async () => {
@@ -199,7 +200,7 @@ test("meteredFetch hard-caps requests and paces calls", async () => {
 });
 
 test("cap-interrupted trials contribute neither score nor failure totals", () => {
-  const failed = unscoredCapTrial({
+  const failed = unscoredTrial({
     solved: false,
     category: "edits" as string | null,
   });
@@ -207,7 +208,7 @@ test("cap-interrupted trials contribute neither score nor failure totals", () =>
   expect(failed.category).toBeNull();
   // A genuinely solved trial is never rewritten.
   const solved = { solved: true, category: null as string | null };
-  expect(unscoredCapTrial(solved)).toBe(solved);
+  expect(unscoredTrial(solved)).toBe(solved);
   // Aggregation invariant: only non-null categories count toward failures.
   const trials = [
     { solved: false, category: "edits" as string | null },
@@ -216,4 +217,36 @@ test("cap-interrupted trials contribute neither score nor failure totals", () =>
   const counts: Record<string, number> = {};
   for (const { category } of trials) if (category) counts[category] = 1;
   expect(counts).toEqual({ edits: 1 });
+});
+
+test("provider rejections with no generated answer are unscored", () => {
+  const rejected = {
+    solved: false,
+    category: "tool_use" as string | null,
+    agent: {
+      failureCode: "provider_error",
+      usage: { output_tokens: 0 },
+    },
+  };
+  expect(isProviderRejection(rejected)).toBe(true);
+  const cleared = unscoredTrial(rejected);
+  expect(cleared.solved).toBeNull();
+  expect(cleared.category).toBeNull();
+  // An answer was generated: a scored model failure, not a rejection.
+  expect(
+    isProviderRejection({
+      ...rejected,
+      agent: {
+        failureCode: "provider_error",
+        usage: { output_tokens: 5 },
+      },
+    }),
+  ).toBe(false);
+  // A real failed repair by the model stays scored.
+  expect(
+    isProviderRejection({
+      ...rejected,
+      agent: {},
+    }),
+  ).toBe(false);
 });

@@ -183,7 +183,7 @@ async function main() {
     );
   if (live)
     console.log(
-      `Actual provider requests (incl. retries): ${report.model?.requests ?? 0}`,
+      `Actual provider requests (incl. retries): ${report.model?.requests ?? 0}; provider rejections (unscored): ${report.provider_errors ?? 0}`,
     );
   console.log(`Report: ${resolve(values.out)}`);
   if (
