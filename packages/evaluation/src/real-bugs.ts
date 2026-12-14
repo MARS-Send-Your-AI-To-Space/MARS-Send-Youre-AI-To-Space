@@ -153,11 +153,22 @@ export function meteredFetch(
       // streamed reply fails validation is a model failure instead.
       if (response.status >= 400) rejections++;
       if (response.status !== 429 || attempt >= 2) return response;
-      const header = Number(response.headers.get("retry-after"));
-      const retryAfter = Number.isFinite(header) && header >= 0 ? header : 5;
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(retryAfter, 15) * 1000),
-      );
+      // Honor the provider's cooldown exactly: Retry-After may be integer
+      // seconds or an HTTP-date, and is never truncated short. A cooldown
+      // beyond five minutes ends retrying instead of violating it.
+      const raw = response.headers.get("retry-after");
+      let delaySeconds = 5;
+      if (raw) {
+        const seconds = Number(raw);
+        if (Number.isFinite(seconds) && seconds >= 0) delaySeconds = seconds;
+        else {
+          const at = Date.parse(raw);
+          if (!Number.isNaN(at))
+            delaySeconds = Math.max(0, (at - Date.now()) / 1000);
+        }
+      }
+      if (delaySeconds > 300) return response;
+      await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
     }
   };
   return {
@@ -180,19 +191,29 @@ export function unscoredTrial<T extends { solved: boolean | null }>(
     : { ...trial, solved: null, category: null };
 }
 
-// True when the provider rejected the request and no answer was generated:
-// a rejection, not a failed repair by the model.
+// True when the provider never delivered anything usable: a rejection
+// (HTTP error, transport failure, or an in-stream error before output)
+// leaves no answer, no tool activity and no validated tokens. Any streamed
+// evidence means the model reply itself failed validation — a scored model
+// failure, not a rejection.
 export function isProviderRejection(trial: {
   solved: boolean | null;
   agent: {
     failureCode?: string | undefined;
     usage?: { output_tokens?: number } | null | undefined;
+    editCalls?: number;
+    toolErrors?: string[];
+    toolCalls?: Record<string, number>;
   } | null;
 }) {
+  const agent = trial.agent;
   return (
     trial.solved !== true &&
-    trial.agent?.failureCode === "provider_error" &&
-    !(trial.agent?.usage?.output_tokens ?? 0)
+    agent?.failureCode === "provider_error" &&
+    !(agent.usage?.output_tokens ?? 0) &&
+    !(agent.editCalls ?? 0) &&
+    !agent.toolErrors?.length &&
+    !Object.keys(agent.toolCalls ?? {}).length
   );
 }
 
@@ -446,19 +467,13 @@ export async function runRealBugSuite(
     if (mode.kind === "live" && oraclesValidated)
       for (const item of prepared) {
         if (metered?.exhausted()) break;
-        const rejectionsBefore = metered?.rejections() ?? 0;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
-        const httpRejected = (metered?.rejections() ?? 0) > rejectionsBefore;
-        if (
-          item.row.trial &&
-          httpRejected &&
-          isProviderRejection(item.row.trial)
-        ) {
+        if (item.row.trial && isProviderRejection(item.row.trial)) {
           providerErrors++;
           item.row.trial = unscoredTrial(item.row.trial);
           // The provider is rejecting requests outright; stop rather than

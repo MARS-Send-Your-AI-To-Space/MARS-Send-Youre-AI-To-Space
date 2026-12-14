@@ -281,6 +281,9 @@ test("provider rejections with no generated answer are unscored", () => {
     agent: {
       failureCode: "provider_error",
       usage: { output_tokens: 0 },
+      editCalls: 0,
+      toolErrors: [] as string[],
+      toolCalls: {} as Record<string, number>,
     },
   };
   expect(isProviderRejection(rejected)).toBe(true);
@@ -291,17 +294,54 @@ test("provider rejections with no generated answer are unscored", () => {
   expect(
     isProviderRejection({
       ...rejected,
-      agent: {
-        failureCode: "provider_error",
-        usage: { output_tokens: 5 },
-      },
+      agent: { ...rejected.agent, usage: { output_tokens: 5 } },
     }),
   ).toBe(false);
-  // A real failed repair by the model stays scored.
+  // Streamed tool activity means the reply reached the model: scored.
   expect(
     isProviderRejection({
       ...rejected,
-      agent: {},
+      agent: { ...rejected.agent, toolCalls: { mars_write: 1 } },
     }),
   ).toBe(false);
+  expect(
+    isProviderRejection({
+      ...rejected,
+      agent: { ...rejected.agent, toolErrors: ["mars_write"] },
+    }),
+  ).toBe(false);
+  // A real failed repair by the model stays scored.
+  expect(isProviderRejection({ ...rejected, agent: {} })).toBe(false);
+});
+
+test("retries honor HTTP-date cooldowns and never retry inside them", async () => {
+  const { meteredFetch } = await import("./real-bugs");
+  const started = Date.now();
+  const metered = meteredFetch(
+    { maxRequests: 10, callsPerMinute: 600 },
+    async () =>
+      new Response("x", {
+        status: 429,
+        // One second from now, as an HTTP-date.
+        headers: { "retry-after": new Date(Date.now() + 1000).toUTCString() },
+      }),
+  );
+  const res = await metered.fetch("https://x.invalid/");
+  expect(res.status).toBe(429);
+  // Two retries, each waiting out the full cooldown.
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
+  // A cooldown beyond five minutes is never violated: no retry at all.
+  let calls = 0;
+  const distant = meteredFetch(
+    { maxRequests: 10, callsPerMinute: 600 },
+    async () => {
+      calls++;
+      return new Response("x", {
+        status: 429,
+        headers: { "retry-after": "600" },
+      });
+    },
+  );
+  await distant.fetch("https://x.invalid/");
+  expect(calls).toBe(1);
 });
