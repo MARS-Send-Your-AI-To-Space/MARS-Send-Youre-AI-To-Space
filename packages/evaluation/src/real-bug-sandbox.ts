@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 
 const OUTPUT_BYTES = 24 * 1024;
 
@@ -29,9 +30,8 @@ export async function runBugSandbox(
       "--ro-bind",
       "/lib",
       "/lib",
-      "--ro-bind",
-      "/lib64",
-      "/lib64",
+      // Hosts without a /lib64 directory (e.g. arm64) skip the bind.
+      ...(existsSync("/lib64") ? ["--ro-bind", "/lib64", "/lib64"] : []),
       "--dev",
       "/dev",
       "--tmpfs",
