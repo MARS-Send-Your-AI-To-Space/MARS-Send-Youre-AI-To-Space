@@ -227,7 +227,12 @@ export async function runRealBugAgent(
         await writeFile(sourcePath(path), bytes);
       },
       async execute(argv) {
-        const result = await runBugSandbox(workspace, argv, {
+        // The model bridge restores workspace placeholders to host paths,
+        // but the sandbox mounts the workspace only at /workspace.
+        const remapped = argv.map((arg) =>
+          arg.split(workspace).join("/workspace"),
+        );
+        const result = await runBugSandbox(workspace, remapped, {
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(15_000),
@@ -487,7 +492,11 @@ async function gradeTrial(
         : {}),
   });
   return {
-    solved: verifier.status === "error" ? null : verifier.status === "passed",
+    // An agent that never ran (e.g. provider rejection) is unscored, not a failed repair.
+    solved:
+      result === null || verifier.status === "error"
+        ? null
+        : verifier.status === "passed",
     category,
     changed,
     agent: result
