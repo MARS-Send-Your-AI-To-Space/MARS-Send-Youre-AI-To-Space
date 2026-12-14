@@ -1,0 +1,171 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadRealBugSuite } from "./real-bug-suite";
+import {
+  classifyRealBugFailure,
+  resolveRealBugProvider,
+  runRealBugAgent,
+} from "./real-bugs";
+
+test("the suite is held out by task and normalized request", async () => {
+  const { guard, manifest } = await loadRealBugSuite();
+  const [first, second] = manifest.tasks;
+  if (!first || !second) throw new Error("Fixture is incomplete");
+  expect(manifest.tasks.length).toBeGreaterThanOrEqual(10);
+  expect(
+    guard.findLeakage({
+      task_ids: [first.task_id],
+      requests: [second.request.toUpperCase()],
+    }),
+  ).toEqual([
+    { task_id: first.task_id, reason: "training-task" },
+    { task_id: second.task_id, reason: "training-request" },
+  ]);
+});
+
+test("provider defaults to OpenRouter and requires an explicit key name for custom endpoints", () => {
+  const env = { OPENROUTER_API_KEY: "fixture", EVAL_KEY: "fixture" };
+  expect(resolveRealBugProvider({ model: "vendor/model" }, env)).toEqual({
+    model: "vendor/model",
+    baseUrl: "https://openrouter.ai/api/v1",
+    keyEnv: "OPENROUTER_API_KEY",
+  });
+  expect(
+    resolveRealBugProvider(
+      {
+        model: "local",
+        baseUrl: "http://127.0.0.1:8000/v1",
+        keyEnv: "EVAL_KEY",
+      },
+      env,
+    ).keyEnv,
+  ).toBe("EVAL_KEY");
+  expect(() =>
+    resolveRealBugProvider(
+      { model: "local", baseUrl: "https://provider.invalid/v1" },
+      env,
+    ),
+  ).toThrow("requires --key-env");
+  expect(() =>
+    resolveRealBugProvider(
+      {
+        model: "local",
+        baseUrl: "http://provider.invalid/v1",
+        keyEnv: "EVAL_KEY",
+      },
+      env,
+    ),
+  ).toThrow("HTTPS");
+  expect(() => resolveRealBugProvider({ model: "vendor/model" }, {})).toThrow(
+    "OPENROUTER_API_KEY",
+  );
+});
+
+test("red oracle results classify by observable failure evidence", () => {
+  const clean = { changed: false, toolErrors: [], editCalls: 0, content: "" };
+  expect(classifyRealBugFailure("passed", clean)).toBeNull();
+  expect(classifyRealBugFailure("error", clean)).toBe("verification");
+  expect(
+    classifyRealBugFailure("failed", {
+      ...clean,
+      failureCode: "budget_exhausted",
+    }),
+  ).toBe("context");
+  expect(
+    classifyRealBugFailure("failed", { ...clean, toolErrors: ["mars_read"] }),
+  ).toBe("tool_use");
+  expect(classifyRealBugFailure("failed", { ...clean, editCalls: 1 })).toBe(
+    "edits",
+  );
+  expect(classifyRealBugFailure("failed", { ...clean, changed: true })).toBe(
+    "edits",
+  );
+  expect(
+    classifyRealBugFailure("failed", {
+      ...clean,
+      content: "<function=mars_write>",
+    }),
+  ).toBe("tool_use");
+  expect(classifyRealBugFailure("failed", clean)).toBe("context");
+});
+
+function sse(delta: Record<string, unknown>, reason = "stop") {
+  return new Response(
+    [
+      `data: ${JSON.stringify({ choices: [{ delta, finish_reason: null }] })}\n\n`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: reason }], usage: { prompt_tokens: 200, completion_tokens: 50 } })}\n\n`,
+      "data: [DONE]\n\n",
+    ].join(""),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+test("real MARS runtime handles tool calls without seeing the oracle or fix", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mars-real-bugs-test-"));
+  const provider = {
+    model: "test/model",
+    baseUrl: "https://fixture.invalid/v1",
+    keyEnv: "REAL_BUG_TEST_KEY",
+  };
+  const calls: string[] = [];
+  const task = (await loadRealBugSuite()).manifest.tasks[0];
+  if (!task) throw new Error("Fixture is incomplete");
+  try {
+    await mkdir(join(root, "candidate"));
+    await writeFile(join(root, "candidate", "bug.py"), "return_value = 0\n");
+    const result = await runRealBugAgent({
+      task,
+      workspace: join(root, "candidate"),
+      state: join(root, "state"),
+      files: ["bug.py"],
+      provider,
+      env: { REAL_BUG_TEST_KEY: "fixture" },
+      budget: {
+        max_tokens: 100_000,
+        max_usd: 0,
+        max_duration_ms: 25_000,
+        max_depth: 0,
+        max_concurrency: 1,
+      },
+      contextWindow: 65536,
+      seed: 5,
+      pricing: { free: true },
+      fetch: async (url, init) => {
+        expect(url).toBe("https://fixture.invalid/v1/chat/completions");
+        calls.push(String(init?.body));
+        if (calls.length > 2) return sse({ content: "Fixed." });
+        const name = calls.length === 1 ? "mars_read" : "mars_write";
+        const args =
+          calls.length === 1
+            ? { path: "../oracle.py" }
+            : { path: "bug.py", content: "return_value = 1\n" };
+        return sse(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: `call_${calls.length}`,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      },
+    });
+    expect(result.status).toBe("completed");
+    expect(result.toolErrors).toEqual(["mars_read"]);
+    expect(result.editCalls).toBe(1);
+    expect(await readFile(join(root, "candidate", "bug.py"), "utf8")).toBe(
+      "return_value = 1\n",
+    );
+    expect(calls).toHaveLength(3);
+    expect(calls.join("")).not.toContain(task.fix);
+    expect(calls.join("")).not.toContain(task.parent);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

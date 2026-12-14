@@ -219,7 +219,7 @@ export function assertLearningVendorProvenance(
 }
 
 export function assertLearningHoldout(
-  suite: LearningSuite,
+  suite: Pick<LearningSuite, "sha256" | "guard">,
   input: string,
   expectedSha256: string,
 ) {

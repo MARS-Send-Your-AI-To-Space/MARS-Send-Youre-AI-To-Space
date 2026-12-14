@@ -1,0 +1,264 @@
+{
+  "schema": "mars.real-bug-replay-comparison/v1",
+  "simulated": true,
+  "suite_sha256": "657a98f1ca65cd6db4e317919978bb63fdd1b790f4153818cc4cd3359aa9ff53",
+  "oracle_controls_validated": 13,
+  "before": {
+    "solved": 17,
+    "scored": 39,
+    "solve_rate": 0.4358974358974359,
+    "failure_counts": {
+      "tool_use": 0,
+      "edits": 1,
+      "context": 21,
+      "verification": 0
+    }
+  },
+  "after": {
+    "solved": 38,
+    "scored": 39,
+    "solve_rate": 0.9743589743589743,
+    "failure_counts": {
+      "tool_use": 0,
+      "edits": 1,
+      "context": 0,
+      "verification": 0
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "unicode-lines",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "complement-order",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "bits-width",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "table-headers",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "constant-backoff",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "singular-double-s",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "atomic-pathlike",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "multidict-copy",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "edits",
+          "after": "edits"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "indexedset-negative",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "indexedset-slicing",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "zero-maxsplit",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "human-byte-boundary",
+      "explicit_root": false,
+      "formats": {
+        "hashline": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "solved",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "solved",
+          "after": "solved"
+        }
+      }
+    },
+    {
+      "task_id": "empty-interpose",
+      "explicit_root": true,
+      "formats": {
+        "hashline": {
+          "before": "context",
+          "after": "solved"
+        },
+        "replace": {
+          "before": "context",
+          "after": "solved"
+        },
+        "apply_patch": {
+          "before": "context",
+          "after": "solved"
+        }
+      }
+    }
+  ]
+}

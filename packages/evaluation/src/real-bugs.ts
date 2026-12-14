@@ -1,0 +1,499 @@
+import { randomUUID } from "node:crypto";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import type { Budget, ModelConfig } from "@mars/contracts";
+import { sha256 } from "@mars/contracts/canonical";
+import {
+  MARS_EDIT_FORMATS,
+  type MarsEditFormat,
+  openRuntimeSession,
+  type RuntimeFailureCode,
+} from "@mars/execution";
+import { loadModelRegistry } from "@mars/providers";
+import { searchWorkspaceTree } from "@mars/workspaces";
+import { z } from "zod";
+import { MARS_EDIT_FORMAT_DRIVERS } from "./edit-benchmark/arms";
+import {
+  createRealBugReplay,
+  replaySettings,
+  type SourceChange,
+} from "./real-bug-replay";
+import { runBugSandbox, verifyRealBug } from "./real-bug-sandbox";
+import {
+  applyRealBugFix,
+  checkoutFor,
+  projectRealBug,
+  type RealBugSuite,
+  type RealBugTask,
+} from "./real-bug-suite";
+
+type Env = Record<string, string | undefined>;
+
+export function resolveRealBugProvider(
+  options: { model: string; baseUrl?: string; keyEnv?: string },
+  env: Env,
+) {
+  if (!options.model.trim()) throw new Error("--model is required");
+  if (options.baseUrl && !options.keyEnv)
+    throw new Error("--base-url requires --key-env");
+  const keyEnv = options.keyEnv ?? "OPENROUTER_API_KEY";
+  if (!/^[A-Z][A-Z0-9_]*$/.test(keyEnv)) throw new Error("Invalid --key-env");
+  const url = new URL(options.baseUrl ?? "https://openrouter.ai/api/v1");
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.protocol !== "https:" &&
+      !(
+        url.protocol === "http:" &&
+        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      ))
+  )
+    throw new Error("Use a credential-free HTTPS base URL (or loopback HTTP)");
+  if (!env[keyEnv]?.trim()) throw new Error(`${keyEnv} is not set`);
+  return { model: options.model, baseUrl: url.href.replace(/\/$/, ""), keyEnv };
+}
+
+type Provider = ReturnType<typeof resolveRealBugProvider>;
+
+export interface Observation {
+  changed: boolean;
+  toolErrors: string[];
+  editCalls: number;
+  content: string;
+  failureCode?: RuntimeFailureCode;
+  paused?: boolean;
+}
+
+export function classifyRealBugFailure(
+  verifier: "passed" | "failed" | "error",
+  observed: Observation,
+) {
+  if (verifier === "passed") return null;
+  if (verifier === "error") return "verification";
+  if (observed.failureCode === "budget_exhausted" || observed.paused)
+    return "context";
+  if (observed.changed || observed.editCalls > 0) return "edits";
+  if (
+    observed.toolErrors.length ||
+    observed.failureCode ||
+    /<function=[A-Za-z0-9_]+>|<\/?tool_call>/.test(observed.content)
+  )
+    return "tool_use";
+  return "context";
+}
+
+const toolErrorSchema = z.object({
+  type: z.literal("message"),
+  message: z.object({
+    role: z.literal("toolResult"),
+    isError: z.literal(true),
+    toolName: z.string(),
+  }),
+});
+const editNames = new Set([
+  "mars_edit",
+  "mars_replace",
+  "mars_apply_patch",
+  "mars_write",
+  "mars_delete",
+]);
+
+type ModelSettings = {
+  provider: Provider;
+  env: Env;
+  budget: Budget;
+  contextWindow: number;
+  seed: number;
+  pricing: ModelConfig["pricing"];
+  editFormat?: MarsEditFormat;
+  fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+};
+
+async function trialRegistry(state: string, settings: ModelSettings) {
+  const { provider, env, contextWindow, pricing } = settings;
+  const modelsDir = join(state, ".mars");
+  await mkdir(modelsDir, { recursive: true });
+  await writeFile(
+    join(modelsDir, "models.json"),
+    JSON.stringify({
+      version: 1,
+      providers: [
+        {
+          id: "real-bug",
+          kind: "openai-compatible",
+          baseUrl: provider.baseUrl,
+          apiKeyEnv: provider.keyEnv,
+        },
+      ],
+      models: [
+        {
+          id: "real-bug/model",
+          providerId: "real-bug",
+          model: provider.model,
+          capabilities: { tools: true, vision: false, contextWindow },
+          pricing,
+        },
+      ],
+      routes: { default: ["real-bug/model"] },
+      policy: { allowPaid: !pricing.free },
+    }),
+  );
+  return loadModelRegistry({ cwd: state, home: state, env });
+}
+
+export async function runRealBugAgent(
+  input: ModelSettings & {
+    task: RealBugTask;
+    workspace: string;
+    state: string;
+    files: string[];
+  },
+) {
+  const { workspace, files, state, task, budget, provider } = input;
+  const env = { [provider.keyEnv]: input.env[provider.keyEnv] };
+  const registry = await trialRegistry(state, { ...input, env });
+  const allowed = new Set(files);
+  const sourcePath = (path: string) => {
+    const name = isAbsolute(path)
+      ? relative(workspace, path)
+      : path.replace(/^\.\//, "");
+    if (!allowed.has(name))
+      throw new Error("File is not in the task source projection");
+    return join(workspace, name);
+  };
+  const format = input.editFormat;
+  const controller = new AbortController();
+  const toolCalls: Record<string, number> = {};
+  let executionFailures = 0;
+  const instruction = [
+    task.request,
+    "Edit the projected Python package in this workspace. Use mars_grep to find source, and use mars_execute with python3 -B to run your own reproduction if useful. Commands run offline in a read-only view of your latest source; use edit tools for changes. An independent behavioral test grades the resulting source.",
+  ].join("\n\n");
+  const session = await openRuntimeSession({
+    task: {
+      schema_version: 1,
+      task_id: randomUUID(),
+      session_id: randomUUID(),
+      scope: { owner_id: "real-bug-eval", project_id: "real-bug-eval" },
+      revision: 0,
+      request: instruction,
+      acceptance_criteria: [
+        "The reported bug passes an independent behavioral regression test",
+      ],
+      budget,
+      status: "pending",
+      specialist_revision: null,
+      artifacts: [],
+    },
+    cwd: workspace,
+    stateDir: state,
+    registry,
+    modelId: "real-bug/model",
+    approvals: { read: true, write: true, execute: true },
+    env,
+    seed: input.seed,
+    ...(input.fetch ? { fetch: input.fetch } : {}),
+    ...(format
+      ? MARS_EDIT_FORMAT_DRIVERS[format].bind({
+          async read(path) {
+            return readFile(sourcePath(path), "utf8");
+          },
+          async write(path, text) {
+            await writeFile(sourcePath(path), text);
+          },
+          async remove() {
+            throw new Error("Source projection does not allow deletion");
+          },
+          async exists(path) {
+            sourcePath(path);
+            return "file";
+          },
+        })
+      : {}),
+    tools: {
+      grep: (request) => searchWorkspaceTree(workspace, request),
+      read: (path) => readFile(sourcePath(path)),
+      async write(path, bytes) {
+        await writeFile(sourcePath(path), bytes);
+      },
+      async execute(argv) {
+        const result = await runBugSandbox(workspace, argv, {
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(15_000),
+          ]),
+        });
+        if (result.exit_code !== 0) executionFailures++;
+        return result;
+      },
+      async stop() {
+        controller.abort();
+      },
+    },
+    async onEvent(event) {
+      if (event.type === "tool_execution_start" && event.tool_name)
+        toolCalls[event.tool_name] = (toolCalls[event.tool_name] ?? 0) + 1;
+    },
+  });
+  try {
+    const result = await session.run(instruction);
+    const toolErrors = session.journalSnapshot().entries.flatMap((entry) => {
+      const parsed = toolErrorSchema.safeParse(entry);
+      return parsed.success ? [parsed.data.message.toolName] : [];
+    });
+    const editCalls = Object.entries(toolCalls).reduce(
+      (total, [name, count]) => total + (editNames.has(name) ? count : 0),
+      0,
+    );
+    return {
+      status: result.status,
+      content: result.content,
+      failureCode: result.failure_code,
+      usage: result.usage,
+      toolCalls,
+      toolErrors,
+      editCalls,
+      executionFailures,
+      editFormat: session.editFormat.format,
+    };
+  } finally {
+    await session.dispose();
+  }
+}
+
+type Verification = Awaited<ReturnType<typeof verifyRealBug>>;
+type Row = {
+  task_id: string;
+  repository: RealBugTask["repository"];
+  parent: string;
+  fix: string;
+  oracle: { parent: Verification; upstream_fix: Verification };
+  trial?: {
+    solved: boolean | null;
+    category: ReturnType<typeof classifyRealBugFailure>;
+    changed: boolean;
+    agent: Omit<Awaited<ReturnType<typeof runRealBugAgent>>, "content"> | null;
+    verifier: Verification;
+    elapsed_ms: number;
+  };
+  replay?: {
+    explicit_root: boolean;
+    format: MarsEditFormat;
+    stages: ReturnType<typeof createRealBugReplay>["evidence"];
+    trial: NonNullable<Row["trial"]>;
+  }[];
+};
+
+export async function runRealBugSuite(
+  suite: RealBugSuite,
+  repositories: string,
+  mode:
+    | { kind: "dry-run" }
+    | { kind: "live"; model: ModelSettings }
+    | { kind: "replay" },
+) {
+  const root = await mkdtemp(join(tmpdir(), "mars-real-bug-eval-"));
+  const rows: Row[] = [];
+  const prepared: {
+    workspace: string;
+    files: string[];
+    task: RealBugTask;
+    row: Row;
+    changes: SourceChange[];
+  }[] = [];
+  try {
+    for (const task of suite.manifest.tasks) {
+      const checkout = checkoutFor(repositories, task);
+      const workspace = join(root, task.task_id);
+      const gold = join(root, `gold-${task.task_id}`);
+      const files = await projectRealBug(task, checkout, workspace);
+      const parent = await verifyRealBug(workspace, suite.oracle, task.task_id);
+      await projectRealBug(task, checkout, gold);
+      await applyRealBugFix(task, checkout, gold, files);
+      const upstream_fix = await verifyRealBug(
+        gold,
+        suite.oracle,
+        task.task_id,
+      );
+      const changes =
+        mode.kind === "replay"
+          ? (
+              await Promise.all(
+                files.map(async (path) => ({
+                  path,
+                  before: await readFile(join(workspace, path), "utf8"),
+                  after: await readFile(join(gold, path), "utf8"),
+                })),
+              )
+            ).filter(({ before, after }) => before !== after)
+          : [];
+      await rm(gold, { recursive: true, force: true });
+      const row = {
+        task_id: task.task_id,
+        repository: task.repository,
+        parent: task.parent,
+        fix: task.fix,
+        oracle: { parent, upstream_fix },
+      };
+      rows.push(row);
+      prepared.push({ workspace, files, task, row, changes });
+    }
+    const oraclesValidated = rows.every(
+      ({ oracle }) =>
+        oracle.parent.status === "failed" &&
+        oracle.upstream_fix.status === "passed",
+    );
+    if (mode.kind === "live" && oraclesValidated)
+      for (const item of prepared)
+        item.row.trial = await gradeTrial(
+          item,
+          suite.oracle,
+          join(root, `state-${item.task.task_id}`),
+          mode.model,
+        );
+    if (mode.kind === "replay" && oraclesValidated) {
+      for (const [index, item] of prepared.entries()) {
+        const explicit_root = index % 2 === 0;
+        item.row.replay = [];
+        for (const format of MARS_EDIT_FORMATS) {
+          const workspace = join(root, `replay-${item.task.task_id}-${format}`);
+          for (const path of item.files) {
+            const target = join(workspace, path);
+            await mkdir(dirname(target), { recursive: true });
+            await copyFile(join(item.workspace, path), target);
+          }
+          const replay = createRealBugReplay(
+            format,
+            item.changes,
+            explicit_root,
+          );
+          const trial = await gradeTrial(
+            { ...item, workspace },
+            suite.oracle,
+            join(root, `state-${item.task.task_id}-${format}`),
+            { ...replaySettings, editFormat: format, fetch: replay.fetch },
+          );
+          const failure = replay.evidence.find(
+            ({ status }) => status === "failed",
+          )?.stage;
+          item.row.replay.push({
+            explicit_root,
+            format,
+            stages: replay.evidence,
+            trial: {
+              ...trial,
+              category:
+                trial.verifier.status === "error"
+                  ? "verification"
+                  : (failure ?? trial.category),
+            },
+          });
+        }
+      }
+    }
+    const trials = rows.flatMap(({ trial, replay }) =>
+      trial ? [trial] : (replay?.map((entry) => entry.trial) ?? []),
+    );
+    const solved = trials.filter(({ solved }) => solved === true).length;
+    const scored = trials.filter(
+      ({ solved }) => typeof solved === "boolean",
+    ).length;
+    const expectedTrials =
+      rows.length * (mode.kind === "replay" ? MARS_EDIT_FORMATS.length : 1);
+    const failureCounts = {
+      tool_use: 0,
+      edits: 0,
+      context: 0,
+      verification: 0,
+    };
+    for (const { category } of trials) if (category) failureCounts[category]++;
+    return {
+      schema: "mars.real-bug-report/v1",
+      mode: mode.kind,
+      simulated: mode.kind === "replay",
+      suite_sha256: suite.sha256,
+      split_id: suite.manifest.split_id,
+      model:
+        mode.kind === "live"
+          ? {
+              ...mode.model.provider,
+              budget: mode.model.budget,
+              context_window: mode.model.contextWindow,
+              seed: mode.model.seed,
+              pricing: mode.model.pricing,
+            }
+          : null,
+      oracle_validated: oraclesValidated,
+      solved,
+      scored,
+      total: rows.length,
+      expected_trials: expectedTrials,
+      solve_rate: scored === expectedTrials ? solved / scored : null,
+      failure_counts: failureCounts,
+      tasks: rows,
+    };
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function gradeTrial(
+  {
+    workspace,
+    files,
+    task,
+  }: { workspace: string; files: string[]; task: RealBugTask },
+  oracle: string,
+  state: string,
+  live: ModelSettings,
+): Promise<NonNullable<Row["trial"]>> {
+  const started = performance.now();
+  const snapshot = () =>
+    Promise.all(
+      files.map(async (path) => sha256(await readFile(join(workspace, path)))),
+    );
+  const before = await snapshot();
+  const result = await runRealBugAgent({
+    ...live,
+    workspace,
+    files,
+    task,
+    state,
+  }).catch(() => null);
+  const after = await snapshot();
+  const changed = before.some((digest, index) => digest !== after[index]);
+  const verifier = await verifyRealBug(workspace, oracle, task.task_id);
+  const { content, ...agent } = result ?? { content: "" };
+  const category = classifyRealBugFailure(verifier.status, {
+    changed,
+    content,
+    editCalls: result?.editCalls ?? 0,
+    toolErrors: result?.toolErrors ?? [],
+    paused: result?.status === "paused",
+    ...(result?.failureCode
+      ? { failureCode: result.failureCode }
+      : result === null
+        ? { failureCode: "sdk_error" as const }
+        : {}),
+  });
+  return {
+    solved: verifier.status === "error" ? null : verifier.status === "passed",
+    category,
+    changed,
+    agent: result
+      ? (agent as NonNullable<NonNullable<Row["trial"]>["agent"]>)
+      : null,
+    verifier,
+    elapsed_ms: Math.round(performance.now() - started),
+  };
+}
