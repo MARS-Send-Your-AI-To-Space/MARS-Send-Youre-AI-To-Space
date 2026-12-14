@@ -217,6 +217,41 @@ test("meteredFetch distinguishes HTTP rejections from validated replies", async 
   expect(metered.rejections()).toBe(1);
 });
 
+test("meteredFetch retries 429 honoring Retry-After within the same cap", async () => {
+  const { meteredFetch } = await import("./real-bugs");
+  let calls = 0;
+  const metered = meteredFetch(
+    { maxRequests: 10, callsPerMinute: 600 },
+    async () => {
+      calls++;
+      return new Response("x", {
+        status: calls < 3 ? 429 : 200,
+        headers: { "retry-after": "1" },
+      });
+    },
+  );
+  const res = await metered.fetch("https://x.invalid/");
+  expect(res.status).toBe(200);
+  // Two rejections plus the successful retry: three counted attempts.
+  expect(calls).toBe(3);
+  expect(metered.count()).toBe(3);
+  expect(metered.rejections()).toBe(2);
+  // A persistently limited upstream returns the 429 after two retries.
+  const stuck = meteredFetch(
+    { maxRequests: 10, callsPerMinute: 600 },
+    async () => {
+      calls++;
+      return new Response("x", {
+        status: 429,
+        headers: { "retry-after": "1" },
+      });
+    },
+  );
+  const limited = await stuck.fetch("https://x.invalid/");
+  expect(limited.status).toBe(429);
+  expect(stuck.count()).toBe(3);
+});
+
 test("cap-interrupted trials contribute neither score nor failure totals", () => {
   const failed = unscoredTrial({
     solved: false,

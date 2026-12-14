@@ -135,20 +135,29 @@ export function meteredFetch(
   let nextAt = 0;
   const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
   const fetch = async (input: string, init?: RequestInit) => {
-    if (count >= limits.maxRequests) {
-      exhausted = true;
-      throw new Error(`Live request cap reached (${limits.maxRequests})`);
+    // Upstream 429s are transient shared-pool overload, not trial outcomes:
+    // retry up to twice, honoring Retry-After; every attempt counts against
+    // the same cap and pacing as a fresh request.
+    for (let attempt = 0; ; attempt++) {
+      if (count >= limits.maxRequests) {
+        exhausted = true;
+        throw new Error(`Live request cap reached (${limits.maxRequests})`);
+      }
+      const wait = nextAt - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      count++;
+      nextAt = Date.now() + intervalMs;
+      // Refuse redirects: a followed redirect is an uncounted, unpaced request.
+      const response = await base(input, { ...init, redirect: "manual" });
+      // HTTP-level rejections (429/5xx) never reach the model; a 200 whose
+      // streamed reply fails validation is a model failure instead.
+      if (response.status >= 400) rejections++;
+      if (response.status !== 429 || attempt >= 2) return response;
+      const retryAfter = Number(response.headers.get("retry-after")) || 5;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(retryAfter, 15) * 1000),
+      );
     }
-    const wait = nextAt - Date.now();
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-    count++;
-    nextAt = Date.now() + intervalMs;
-    // Refuse redirects: a followed redirect is an uncounted, unpaced request.
-    const response = await base(input, { ...init, redirect: "manual" });
-    // HTTP-level rejections (429/5xx) never reach the model; a 200 whose
-    // streamed reply fails validation is a model failure instead.
-    if (response.status >= 400) rejections++;
-    return response;
   };
   return {
     fetch,
