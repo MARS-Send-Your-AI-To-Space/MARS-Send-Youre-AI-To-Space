@@ -78,7 +78,7 @@ async function trialCgroup() {
   }
   const helper = await sandboxHelper();
   return {
-    prefix: ["/bin/sh", helper, dir],
+    shimArgs: [helper, dir] as [string, string],
     cleanup() {
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
@@ -102,9 +102,9 @@ export async function runBugSandbox(
   options.signal.throwIfAborted();
   const cgroup = await trialCgroup();
   const proc = spawn(
-    cgroup.prefix[0],
+    "/bin/sh",
     [
-      ...cgroup.prefix.slice(1),
+      ...cgroup.shimArgs,
       "/usr/bin/bwrap",
       "--unshare-all",
       "--die-with-parent",
