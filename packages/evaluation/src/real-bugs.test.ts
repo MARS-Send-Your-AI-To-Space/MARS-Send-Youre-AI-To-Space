@@ -199,6 +199,24 @@ test("meteredFetch hard-caps requests and paces calls", async () => {
   expect(metered.exhausted()).toBe(true);
 });
 
+test("meteredFetch distinguishes HTTP rejections from validated replies", async () => {
+  const { meteredFetch } = await import("./real-bugs");
+  const metered = meteredFetch(
+    { maxRequests: 10, callsPerMinute: 600 },
+    async (input) =>
+      new Response("x", {
+        status: input.includes("limited") ? 429 : 200,
+      }),
+  );
+  await metered.fetch("https://x.invalid/ok");
+  expect(metered.rejections()).toBe(0);
+  await metered.fetch("https://x.invalid/limited");
+  expect(metered.rejections()).toBe(1);
+  // A malformed reply arrives as HTTP 200: not a rejection, stays scored.
+  await metered.fetch("https://x.invalid/malformed");
+  expect(metered.rejections()).toBe(1);
+});
+
 test("cap-interrupted trials contribute neither score nor failure totals", () => {
   const failed = unscoredTrial({
     solved: false,

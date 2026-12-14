@@ -131,6 +131,7 @@ export function meteredFetch(
   const base = inner ?? globalThis.fetch;
   let count = 0;
   let exhausted = false;
+  let rejections = 0;
   let nextAt = 0;
   const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
   const fetch = async (input: string, init?: RequestInit) => {
@@ -143,9 +144,18 @@ export function meteredFetch(
     count++;
     nextAt = Date.now() + intervalMs;
     // Refuse redirects: a followed redirect is an uncounted, unpaced request.
-    return base(input, { ...init, redirect: "manual" });
+    const response = await base(input, { ...init, redirect: "manual" });
+    // HTTP-level rejections (429/5xx) never reach the model; a 200 whose
+    // streamed reply fails validation is a model failure instead.
+    if (response.status >= 400) rejections++;
+    return response;
   };
-  return { fetch, count: () => count, exhausted: () => exhausted };
+  return {
+    fetch,
+    count: () => count,
+    exhausted: () => exhausted,
+    rejections: () => rejections,
+  };
 }
 
 // A trial stopped by infrastructure (the live request cap, or a provider
@@ -426,13 +436,19 @@ export async function runRealBugSuite(
     if (mode.kind === "live" && oraclesValidated)
       for (const item of prepared) {
         if (metered?.exhausted()) break;
+        const rejectionsBefore = metered?.rejections() ?? 0;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
-        if (item.row.trial && isProviderRejection(item.row.trial)) {
+        const httpRejected = (metered?.rejections() ?? 0) > rejectionsBefore;
+        if (
+          item.row.trial &&
+          httpRejected &&
+          isProviderRejection(item.row.trial)
+        ) {
           providerErrors++;
           item.row.trial = unscoredTrial(item.row.trial);
           // The provider is rejecting requests outright; stop rather than
