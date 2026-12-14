@@ -11,7 +11,14 @@ const help = `Usage: bun packages/evaluation/scripts/real-bugs.ts (--dry-run | -
   Live: --model ID [--base-url URL --key-env NAME] (--free | --input-rate USD --output-rate USD --max-usd-per-task USD)
   Optional: --max-tokens N --timeout-ms N --context-window N --seed N
             --training-lineage FILE --lineage-sha256 SHA256
+            --tasks CSV (preselected task ids; default: whole suite)
+            Live pacing: --max-requests N (default 50, hard cap incl. retries)
+            --calls-per-minute N (default 20)
 `;
+
+// The pilot preselects the first 12 task ids in lexicographic order, fixed
+// before scoring and independent of any result; the omitted id is reported.
+export const PILOT_SIZE = 12;
 
 async function main() {
   const { values } = parseArgs({
@@ -35,6 +42,10 @@ async function main() {
       seed: { type: "string", default: "42" },
       "training-lineage": { type: "string" },
       "lineage-sha256": { type: "string" },
+      pilot: { type: "boolean" },
+      tasks: { type: "string" },
+      "max-requests": { type: "string", default: "50" },
+      "calls-per-minute": { type: "string", default: "20" },
     },
   });
   if (values.help) {
@@ -49,6 +60,33 @@ async function main() {
   )
     throw new Error(help);
   const suite = await loadRealBugSuite();
+  const selection = values.pilot
+    ? suite.manifest.tasks
+        .map(({ task_id }) => task_id)
+        .sort()
+        .slice(0, PILOT_SIZE)
+    : values.tasks
+      ? values.tasks.split(",").map((id) => id.trim())
+      : undefined;
+  if (values.pilot && values.tasks)
+    throw new Error("Use either --pilot or --tasks, not both");
+  if (selection) {
+    const known = new Set(suite.manifest.tasks.map(({ task_id }) => task_id));
+    for (const id of selection)
+      if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
+    const chosen = new Set(selection);
+    suite.manifest = {
+      ...suite.manifest,
+      tasks: suite.manifest.tasks.filter(({ task_id }) => chosen.has(task_id)),
+    };
+    const omitted = suite.manifest.tasks
+      .map(({ task_id }) => task_id)
+      .filter((task_id) => !chosen.has(task_id));
+    console.log(
+      `Preselected tasks: ${[...chosen].sort().join(", ")}` +
+        (omitted.length ? ` (omitted: ${omitted.join(", ")})` : ""),
+    );
+  }
   const lineage = values["training-lineage"];
   const lineageSha = values["lineage-sha256"];
   if (lineage || lineageSha) {
@@ -101,6 +139,13 @@ async function main() {
           pricing,
           seed,
           contextWindow: positive.parse(values["context-window"]),
+          limits: {
+            maxRequests: positive.parse(values["max-requests"]),
+            callsPerMinute: finite
+              .positive()
+              .max(60)
+              .parse(values["calls-per-minute"]),
+          },
           budget: {
             max_tokens: positive.parse(values["max-tokens"]),
             max_usd: values.free ? 0 : finite.positive().parse(maxUsd),
@@ -131,6 +176,10 @@ async function main() {
   if (live || values.replay)
     console.log(
       `${values.replay ? "Scripted replay (not live)" : "Live"}: ${report.solved}/${report.expected_trials} solved; ${report.scored} scored`,
+    );
+  if (live)
+    console.log(
+      `Actual provider requests (incl. retries): ${report.model?.requests ?? 0}`,
     );
   console.log(`Report: ${resolve(values.out)}`);
   if (

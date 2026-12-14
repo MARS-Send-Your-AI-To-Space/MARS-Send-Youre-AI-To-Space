@@ -117,7 +117,32 @@ type ModelSettings = {
   pricing: ModelConfig["pricing"];
   editFormat?: MarsEditFormat;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  limits?: LiveLimits;
 };
+
+export type LiveLimits = { maxRequests: number; callsPerMinute: number };
+
+// Paces live provider calls and hard-caps total requests including retries,
+// so a run can never exceed its quota. Throws once the cap is reached.
+export function meteredFetch(
+  limits: LiveLimits,
+  inner?: (input: string, init?: RequestInit) => Promise<Response>,
+) {
+  const base = inner ?? globalThis.fetch;
+  let count = 0;
+  let nextAt = 0;
+  const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
+  const fetch = async (input: string, init?: RequestInit) => {
+    if (count >= limits.maxRequests)
+      throw new Error(`Live request cap reached (${limits.maxRequests})`);
+    const wait = nextAt - Date.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    count++;
+    nextAt = Date.now() + intervalMs;
+    return base(input, init);
+  };
+  return { fetch, count: () => count };
+}
 
 async function trialRegistry(state: string, settings: ModelSettings) {
   const { provider, env, contextWindow, pricing } = settings;
@@ -307,6 +332,13 @@ export async function runRealBugSuite(
     | { kind: "live"; model: ModelSettings }
     | { kind: "replay" },
 ) {
+  const metered =
+    mode.kind === "live"
+      ? meteredFetch(
+          mode.model.limits ?? { maxRequests: 50, callsPerMinute: 20 },
+          mode.model.fetch,
+        )
+      : undefined;
   const root = await mkdtemp(join(tmpdir(), "mars-real-bug-eval-"));
   const rows: Row[] = [];
   const prepared: {
@@ -364,7 +396,7 @@ export async function runRealBugSuite(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
-          mode.model,
+          { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
@@ -436,6 +468,10 @@ export async function runRealBugSuite(
               context_window: mode.model.contextWindow,
               seed: mode.model.seed,
               pricing: mode.model.pricing,
+              limits: mode.model.limits,
+              // Actual provider HTTP requests made, retries included; never
+              // conflated with scripted replay, which stays simulated.
+              requests: metered?.count() ?? 0,
             }
           : null,
       oracle_validated: oraclesValidated,

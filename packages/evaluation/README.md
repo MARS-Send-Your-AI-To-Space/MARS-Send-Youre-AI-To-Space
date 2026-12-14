@@ -38,7 +38,17 @@ bun packages/evaluation/scripts/real-bugs.ts --replay --repos "$EVAL_REPOS" --ou
 bun packages/evaluation/scripts/real-bugs.ts --live --model vendor/model:free --free \
   --repos "$EVAL_REPOS" --out live.json
 # Or provision your named key and use --base-url https://host/v1 --key-env EVAL_KEY.
+# Pilot of 12 preselected tasks (first 12 ids lexicographically, chosen before
+# scoring; the omitted id is printed):
+bun packages/evaluation/scripts/real-bugs.ts --live --pilot --model vendor/model:free --free \
+  --repos "$EVAL_REPOS" --out live.json
 ```
+
+Live runs are paced and capped: `--calls-per-minute` (default 20) spaces
+provider calls and `--max-requests` (default 50) is a hard cap on total
+provider HTTP requests, retries included — the run errors rather than exceed
+quota. The report records the actual request count under `model.requests`,
+separate from scripted replay, which never touches the network.
 
 `--replay` supplies a deterministic script, not an LLM. It already knows
 the upstream edit, but must find the path via MARS search, read the edit
