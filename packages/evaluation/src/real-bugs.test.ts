@@ -206,15 +206,17 @@ test("meteredFetch distinguishes HTTP rejections from validated replies", async 
     async (input) =>
       new Response("x", {
         status: input.includes("limited") ? 429 : 200,
+        headers: { "retry-after": "0" },
       }),
   );
   await metered.fetch("https://x.invalid/ok");
   expect(metered.rejections()).toBe(0);
   await metered.fetch("https://x.invalid/limited");
-  expect(metered.rejections()).toBe(1);
+  // Initial request plus two retries, all rejected.
+  expect(metered.rejections()).toBe(3);
   // A malformed reply arrives as HTTP 200: not a rejection, stays scored.
   await metered.fetch("https://x.invalid/malformed");
-  expect(metered.rejections()).toBe(1);
+  expect(metered.rejections()).toBe(3);
 });
 
 test("meteredFetch retries 429 honoring Retry-After within the same cap", async () => {
