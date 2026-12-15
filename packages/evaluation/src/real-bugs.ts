@@ -245,11 +245,15 @@ export function meteredFetch(
       // Honor the provider's cooldown exactly: Retry-After may be integer
       // seconds or an HTTP-date, and is never truncated short. A cooldown
       // long enough to outlive the trial timeout ends retrying instead of
-      // spending the budget on an expired request.
+      // spending the budget on an expired request — an unrecovered
+      // rejection like any final HTTP error, so the trial stays unscored.
       const delaySeconds = retryAfterSeconds(
         response.headers.get("retry-after"),
       );
-      if (delaySeconds > 30) return response;
+      if (delaySeconds > 30) {
+        rejections++;
+        return response;
+      }
       await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
     }
   };

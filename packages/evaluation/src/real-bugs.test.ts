@@ -518,4 +518,7 @@ test("retries honor HTTP-date cooldowns and never retry inside them", async () =
   );
   await distant.fetch("https://x.invalid/");
   expect(calls).toBe(1);
+  // A never-retried cooldown is still an unrecovered rejection, so the
+  // trial is unscored rather than counted as a failed repair.
+  expect(distant.rejections()).toBe(1);
 });
