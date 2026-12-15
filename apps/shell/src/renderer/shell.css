@@ -3630,3 +3630,48 @@ pre {
   text-align: left;
   font-weight: 650;
 }
+.account-page {
+  overflow: auto;
+  display: grid;
+  padding: 32px;
+  background: var(--infoBg);
+}
+.account-page main {
+  width: min(100%, 350px);
+  margin: auto;
+}
+.account-brand {
+  color: var(--muted);
+  font: 11px var(--mono);
+  letter-spacing: 1px;
+}
+.account-page h1 {
+  font-size: 24px;
+  letter-spacing: -0.6px;
+  margin: 14px 0 4px;
+}
+.account-page p {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 6px 0 20px;
+}
+.account-page form {
+  margin-bottom: 20px;
+  gap: 12px;
+}
+.account-page .field {
+  font-size: 13px;
+}
+.account-page .field input {
+  font-size: 14px;
+}
+.account-page .button {
+  justify-content: center;
+  min-height: 38px;
+}
+.account-page #error {
+  color: var(--error);
+}
+.account-page #error:empty {
+  display: none;
+}

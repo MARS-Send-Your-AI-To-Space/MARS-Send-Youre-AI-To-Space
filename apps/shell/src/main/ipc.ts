@@ -42,7 +42,10 @@ export type IpcMainLike = {
   ): void;
 };
 
-function trustedSender(event: IpcEventLike, policy: SenderPolicy): boolean {
+export function trustedSender(
+  event: IpcEventLike,
+  policy: SenderPolicy,
+): boolean {
   try {
     const frame = event.senderFrame;
     if (

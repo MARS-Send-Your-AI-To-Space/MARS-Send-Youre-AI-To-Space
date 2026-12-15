@@ -1809,3 +1809,58 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
   },
   45_000,
 );
+
+test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
+  "managed account enrollment preserves existing Chromium data and separates new workspaces",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "mars-login-"));
+    try {
+      const dist = join(home, "dist");
+      await buildShell(dist);
+      const entry = join(dist, "account-flow.cjs");
+      await copyFile(
+        new URL("./fixtures/account-flow.cjs", import.meta.url),
+        entry,
+      );
+      const profile = join(home, "profile");
+      await mkdir(join(profile, "local-workbench"), { recursive: true });
+      for (const step of ["enroll", "second", "return"]) {
+        const child = Bun.spawn(
+          [
+            "xvfb-run",
+            "-a",
+            ELECTRON_BIN,
+            entry,
+            "--disable-gpu",
+            "--user-data-dir=" + profile,
+          ],
+          {
+            env: {
+              ...process.env,
+              HOME: home,
+              ACCOUNT_STEP: step,
+              MARS_SHELL_CONNECTION: "",
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          },
+        );
+        const [status, out, err] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ]);
+        if (status !== 0 || !out.includes("ACCOUNT_OK"))
+          throw new Error(step + ": " + out + err);
+      }
+      const dirs = await readdir(join(profile, "accounts"));
+      expect(dirs).toHaveLength(1);
+      expect(
+        existsSync(join(profile, "accounts", dirs[0] ?? "", "local-workbench")),
+      ).toBe(true);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+  60000,
+);

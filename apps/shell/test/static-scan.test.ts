@@ -23,7 +23,12 @@ test("renderer sources and built bundle have no unsafe DOM, code, or network pri
   try {
     await buildShell(output);
     const built = join(output, "renderer", "renderer.js");
-    const paths = [...sources, built, join(output, "renderer", "settings.js")];
+    const paths = [
+      ...sources,
+      built,
+      join(output, "renderer", "account.js"),
+      join(output, "renderer", "settings.js"),
+    ];
     const forbidden = [
       /\binnerHTML\b/,
       /\bouterHTML\b/,
@@ -67,6 +72,7 @@ test("renderer sources and built bundle have no unsafe DOM, code, or network pri
       "main.cjs",
       "preload.cjs",
       "managed.cjs",
+      "account.cjs",
       "settings.cjs",
     ]) {
       const source = await readFile(join(output, file), "utf8");

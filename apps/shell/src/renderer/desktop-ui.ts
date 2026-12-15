@@ -14,6 +14,7 @@ import {
   useGenUIActions,
 } from "../gen-ui/useGenUIActions";
 import { CATALOG } from "../runtime/extension-catalog";
+import type { AccountApi } from "../shared/accounts";
 import type {
   AssistantApi,
   AssistantProviderInfo,
@@ -84,6 +85,7 @@ export type DesktopHost = {
   marsExtensions?: ExtensionsApi;
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
+  marsAccount?: AccountApi;
   marsWelcome?: WelcomeApi;
   marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
@@ -162,6 +164,31 @@ export function createDesktopUI(host: DesktopHost) {
   let notice = "";
   let sidebarOpen = true;
   let profileOpen = false;
+  let accountName: string | null | undefined;
+  const accounts = host.marsAccount;
+  async function accountAction(action: keyof AccountApi) {
+    if (!accounts) return;
+    try {
+      if (action === "signOut") {
+        await accounts.signOut();
+        return;
+      }
+      accountName = await accounts[action]();
+      if (action === "enroll" && accountName)
+        notice = "Account created. Use your password next time you open MARS.";
+    } catch {
+      notice = "Could not open local account settings.";
+    }
+    render();
+  }
+  function accountButton(style: string) {
+    if (!accounts || accountName === undefined) return null;
+    return button(
+      accountName ? "Sign out" : "Create account",
+      () => void accountAction(accountName ? "signOut" : "enroll"),
+      style,
+    );
+  }
   let menuOpen = "";
   let extensionMenuOpen = false;
   let inspectorOpen = false;
@@ -4384,11 +4411,29 @@ export function createDesktopUI(host: DesktopHost) {
         ),
         form,
       ),
-      el(
-        "p",
-        { class: "muted" },
-        "This is a local profile, not an online account. Your bots, drafts, and preferences are saved on this device.",
-      ),
+      accounts
+        ? el(
+            "section",
+            { class: "settings-section" },
+            el(
+              "h2",
+              {},
+              accountName ? "Signed in as " + accountName : "Local account",
+            ),
+            el(
+              "p",
+              { class: "muted" },
+              accountName
+                ? "Sign out to restart MARS and switch or create accounts on this device."
+                : "Keep this workspace and require a password when opening MARS. Other accounts start with a separate workspace.",
+            ),
+            accountButton("button"),
+          )
+        : el(
+            "p",
+            { class: "muted" },
+            "This is a local profile, not an online account. Your bots, drafts, and preferences are saved on this device.",
+          ),
     );
   }
   function helpPage() {
@@ -4569,7 +4614,12 @@ export function createDesktopUI(host: DesktopHost) {
             button("Customizations", () => navigate("customize"), "menu-item"),
             button("Settings", () => navigate("settings"), "menu-item"),
             button("Help", () => navigate("help"), "menu-item"),
-            el("div", { class: "menu-footer" }, "MARS · Local workspace"),
+            accountButton("menu-item"),
+            el(
+              "div",
+              { class: "menu-footer" },
+              accountName ? "MARS · " + accountName : "MARS · Local workspace",
+            ),
           )
         : el("span", { hidden: "" }),
     );
@@ -4699,6 +4749,7 @@ export function createDesktopUI(host: DesktopHost) {
   };
   host.addEventListener("pagehide", dispose, { once: true });
   render();
+  void accountAction("current");
   void loadExtensions();
   const ready = refresh();
   return { dispose, ready };

@@ -8,7 +8,7 @@ import {
   SHELL_WEB_PREFERENCES,
 } from "../src/main/security";
 
-test.each(["index.html", "settings.html"])(
+test.each(["index.html", "settings.html", "account.html"])(
   "the %s renderer uses the strict application policy",
   async (page) => {
     const html = await readFile(
