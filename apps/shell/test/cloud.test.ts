@@ -12,7 +12,7 @@ import {
   readHistory,
   saveTurn,
 } from "../src/main/assistant-history";
-import { cloudOrigin, openCloud } from "../src/main/cloud";
+import { cloudOrigin, openCloud, serializeSnapshot } from "../src/main/cloud";
 import type { AssistantSession } from "../src/shared/assistant";
 
 const turn = (content: string): AssistantSession["messages"] => [
@@ -26,8 +26,15 @@ test("offline forks are preserved once and stale sends cannot replace a differen
     const chat = { id: randomUUID(), title: "Test", messages: turn("A") };
     const remote = { ...chat, messages: turn("B") };
     await saveTurn(path, chat, 0);
-    await mergeHistory(path, [remote]);
-    const merged = await mergeHistory(path, [remote]);
+    const first = await mergeHistory(path, [remote]);
+    expect(first.forks).toEqual([
+      {
+        from: chat.id,
+        to: first.chats.find((c) => c.id !== chat.id)?.id ?? "",
+      },
+    ]);
+    const { chats: merged, forks } = await mergeHistory(path, [remote]);
+    expect(forks).toEqual([]);
     expect(merged.length).toBe(2);
     expect(merged.map((c) => c.messages[0]?.content).sort()).toEqual([
       "A",
@@ -47,6 +54,13 @@ test("offline forks are preserved once and stale sends cannot replace a differen
       ),
     ).rejects.toThrow();
     expect(await readHistory(path)).toHaveLength(2);
+    await mergeHistory(
+      path,
+      Array.from({ length: 48 }, () => ({ ...chat, id: randomUUID() })),
+    );
+    expect(await saveTurn(path, { ...chat, id: randomUUID() }, 0)).toHaveLength(
+      51,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -259,3 +273,28 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
   },
   30000,
 );
+
+test("check session fields before JSON escaping changes a line boundary", () => {
+  const key = "sk-" + "x".repeat(28);
+  const task = {
+    id: "f".repeat(64),
+    title: "Test",
+    request: "example\n" + key,
+    status: "pending",
+    revision: 1,
+  };
+  expect(() =>
+    serializeSnapshot({ version: 1, chats: [], tasks: [task] }),
+  ).toThrow("provider key");
+});
+
+test("a split emoji in a title does not poison the cloud JSONB snapshot", () => {
+  const chat = {
+    id: randomUUID(),
+    title: ("a".repeat(79) + "🌎").slice(0, 80),
+    messages: turn("🌎"),
+  };
+  const text = serializeSnapshot({ version: 1, chats: [chat], tasks: [] });
+  expect(JSON.parse(text).chats[0].title).toBe("a".repeat(79) + "�");
+  expect(text).toContain("🌎");
+});

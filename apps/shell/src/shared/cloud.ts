@@ -25,6 +25,7 @@ export type CloudState = {
   message: string;
   providers?: CloudProvider[];
   tasks?: CloudTask[];
+  forks?: { from: string; to: string }[];
 };
 export interface CloudApi {
   request(input: CloudRequest): Promise<CloudState>;

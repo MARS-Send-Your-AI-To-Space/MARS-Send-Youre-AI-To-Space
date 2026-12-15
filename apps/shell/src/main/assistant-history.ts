@@ -7,6 +7,8 @@ import {
   AssistantSessionSchema,
 } from "../shared/assistant";
 
+export const LOCAL_CHAT_LIMIT = 100;
+
 const schema =
   "CREATE TABLE IF NOT EXISTS chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL)";
 
@@ -57,7 +59,7 @@ export async function saveTurn(
       (previous &&
         JSON.stringify(previous.messages) !==
           JSON.stringify(updated.messages.slice(0, previousLength))) ||
-      (!previous && fresh.length >= 50)
+      (!previous && fresh.length >= LOCAL_CHAT_LIMIT)
     ) {
       return null;
     }
@@ -90,6 +92,17 @@ async function writeHistory<T>(
   }
 }
 
+export function cloudText(text: string) {
+  return text.replaceAll("\0", "�").replace(/[\uD800-\uDFFF]/gu, "�");
+}
+function prefix(chat: AssistantSession, length: number) {
+  return JSON.stringify(
+    chat.messages.slice(0, length),
+    (_key, value: unknown) =>
+      typeof value === "string" ? cloudText(value) : value,
+  );
+}
+
 // Turns are append-only. Keep the longer prefix, or preserve both offline branches.
 export function mergeHistory(
   path: string,
@@ -97,6 +110,7 @@ export function mergeHistory(
   signal?: AbortSignal,
 ) {
   return writeHistory(path, signal, (db, local) => {
+    const forks: { from: string; to: string }[] = [];
     const merged = new Map(local.map((chat) => [chat.id, chat]));
     const put = (chat: AssistantSession) => {
       merged.set(chat.id, chat);
@@ -109,13 +123,12 @@ export function mergeHistory(
       const here = merged.get(remote.id);
       if (here) {
         const common = Math.min(here.messages.length, remote.messages.length);
-        if (
-          JSON.stringify(here.messages.slice(0, common)) !==
-          JSON.stringify(remote.messages.slice(0, common))
-        ) {
+        if (prefix(here, common) !== prefix(remote, common)) {
+          const id = randomUUID();
+          forks.push({ from: here.id, to: id });
           put({
             ...here,
-            id: randomUUID(),
+            id,
             title: ("Offline copy · " + here.title).slice(0, 100),
           });
         } else if (common === remote.messages.length) continue;
@@ -123,6 +136,6 @@ export function mergeHistory(
       put(remote);
     }
     if (merged.size > 50) throw new RangeError("Chat limit");
-    return [...merged.values()];
+    return { chats: [...merged.values()], forks };
   });
 }

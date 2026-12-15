@@ -10,7 +10,7 @@ import {
   type CloudTask,
   providers,
 } from "../shared/cloud";
-import { mergeHistory } from "./assistant-history";
+import { cloudText, mergeHistory } from "./assistant-history";
 import { browserCode } from "./cloud-oauth";
 import { detectApiKeyInText } from "./model-key";
 
@@ -125,6 +125,15 @@ export function cloudOrigin(value: string | undefined) {
 }
 
 class Problem extends Error {}
+
+export function serializeSnapshot(payload: z.infer<typeof snapshot>) {
+  return JSON.stringify(payload, (_name, value: unknown) => {
+    if (typeof value === "string" && detectApiKeyInText(value))
+      throw new Problem("Sync paused: session text looks like a provider key.");
+    // JSONB cannot store null characters or unpaired surrogates (e.g. a sliced title).
+    return typeof value === "string" ? cloudText(value) : value;
+  });
+}
 
 export async function openCloud(options: Options) {
   const { directory, origin, cipher } = options;
@@ -307,7 +316,7 @@ export async function openCloud(options: Options) {
       signIn = undefined;
     }
   }
-  async function sync() {
+  async function sync(forks: NonNullable<CloudState["forks"]>) {
     const context = options.workspace();
     const project = hash(context.workspace);
     if (!refresh || binding?.workspace !== project) return;
@@ -347,11 +356,12 @@ export async function openCloud(options: Options) {
         if ((taskMap.get(task.id)?.revision ?? -1) < task.revision)
           taskMap.set(task.id, task);
       }
-      const chats = await mergeHistory(
+      const { chats, forks: moved } = await mergeHistory(
         path,
         row?.payload.chats ?? [],
         context.signal,
       );
+      forks.push(...moved);
       const byId = (a: { id: string }, b: { id: string }) =>
         a.id.localeCompare(b.id);
       const parsed = snapshot.safeParse({
@@ -361,12 +371,8 @@ export async function openCloud(options: Options) {
       });
       if (!parsed.success)
         throw new Problem("Sync paused. Check the session limits.");
-      const payload = parsed.data;
-      const raw = JSON.stringify(payload);
-      if (detectApiKeyInText(raw))
-        throw new Problem(
-          "Sync paused: session text looks like a provider key.",
-        );
+      const raw = serializeSnapshot(parsed.data);
+      const payload = snapshot.parse(JSON.parse(raw));
       if (Buffer.byteLength(raw) > 8000000)
         throw new Problem("Sync paused: sessions exceed 8 MB.");
       context.signal?.throwIfAborted();
@@ -404,12 +410,13 @@ export async function openCloud(options: Options) {
       return state();
     }
     if (busy) return { ...state(), message: "Sync is busy. Please retry." };
+    const forks: NonNullable<CloudState["forks"]> = [];
     busy = true;
     try {
       if (data.action === "disconnect") await disconnect();
       if (data.action === "oauth" && !refresh && !pendingEmail) {
         await socialLogin(data.provider, data.workspace);
-        await sync();
+        await sync(forks);
       }
       if (data.action === "email" && !refresh) {
         await api("/auth/v1/otp", { email: data.email, create_user: true });
@@ -427,9 +434,9 @@ export async function openCloud(options: Options) {
           }),
           data.workspace,
         );
-        await sync();
+        await sync(forks);
       }
-      if (data.action === "sync") await sync();
+      if (data.action === "sync") await sync(forks);
     } catch (e) {
       message =
         e instanceof Problem
@@ -440,6 +447,6 @@ export async function openCloud(options: Options) {
     } finally {
       busy = false;
     }
-    return state();
+    return { ...state(), forks };
   };
 }
