@@ -338,7 +338,7 @@ test("retries honor HTTP-date cooldowns and never retry inside them", async () =
       new Response("x", {
         status: 429,
         // One second from now, as an HTTP-date.
-        headers: { "retry-after": new Date(Date.now() + 1000).toUTCString() },
+        headers: { "retry-after": new Date(Date.now() + 2000).toUTCString() },
       }),
   );
   const res = await metered.fetch("https://x.invalid/");
