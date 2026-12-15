@@ -146,7 +146,7 @@ bun run fixture-workbench --state /tmp/shell-fixture-state
 node_modules/.bin/electron dist/main.cjs --connection=/tmp/shell-fixture-state/connection.json
 ```
 
-The development connection file is chosen by `--connection=PATH`, then `MARS_SHELL_CONNECTION`, then the single `~/.mars/workbench/*/connection.json`. An explicit connection opens the same attach-only mode in a packaged app. On a Linux host without unprivileged user namespaces or a setuid `chrome-sandbox` the Chromium sandbox cannot start; the Shell never disables it in code.
+The development connection file is chosen by `--connection=PATH`, then `MARS_SHELL_CONNECTION`, then the single `~/.mars/workbench/*/connection.json`. An explicit connection opens the same attach-only mode in a packaged app. Each explicit connection path gets its own desktop profile, separate from managed accounts, so it can open alongside the managed app. Reopening the same path focuses its existing window. On a Linux host without unprivileged user namespaces or a setuid `chrome-sandbox` the Chromium sandbox cannot start; the Shell never disables it in code.
 
 ## Not in this build
 
