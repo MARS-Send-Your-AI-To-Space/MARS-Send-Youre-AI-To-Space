@@ -5,7 +5,7 @@ import type { Task } from "@mars/contracts";
 import { z } from "zod";
 import { AssistantSessionSchema } from "../shared/assistant";
 import type { CloudState, CloudTask } from "../shared/cloud";
-import { mergeHistory } from "./assistant-history";
+import { cloudText, mergeHistory } from "./assistant-history";
 import { detectApiKeyInText } from "./model-key";
 
 const hash = (value: string) =>
@@ -111,9 +111,7 @@ export function serializeSnapshot(payload: z.infer<typeof snapshot>) {
     if (typeof value === "string" && detectApiKeyInText(value))
       throw new Problem("Sync paused: session text looks like a provider key.");
     // JSONB cannot store null characters or unpaired surrogates (e.g. a sliced title).
-    return typeof value === "string"
-      ? value.replace(/[\u0000\uD800-\uDFFF]/gu, "�")
-      : value;
+    return typeof value === "string" ? cloudText(value) : value;
   });
 }
 

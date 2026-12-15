@@ -90,6 +90,17 @@ async function writeHistory<T>(
   }
 }
 
+export function cloudText(text: string) {
+  return text.replaceAll("\0", "�").replace(/[\uD800-\uDFFF]/gu, "�");
+}
+function prefix(chat: AssistantSession, length: number) {
+  return JSON.stringify(
+    chat.messages.slice(0, length),
+    (_key, value: unknown) =>
+      typeof value === "string" ? cloudText(value) : value,
+  );
+}
+
 // Turns are append-only. Keep the longer prefix, or preserve both offline branches.
 export function mergeHistory(
   path: string,
@@ -109,10 +120,7 @@ export function mergeHistory(
       const here = merged.get(remote.id);
       if (here) {
         const common = Math.min(here.messages.length, remote.messages.length);
-        if (
-          JSON.stringify(here.messages.slice(0, common)) !==
-          JSON.stringify(remote.messages.slice(0, common))
-        ) {
+        if (prefix(here, common) !== prefix(remote, common)) {
           put({
             ...here,
             id: randomUUID(),
