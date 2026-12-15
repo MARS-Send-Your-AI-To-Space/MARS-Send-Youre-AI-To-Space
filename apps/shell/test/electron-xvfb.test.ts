@@ -510,6 +510,43 @@ test.skipIf(!PACKAGED_ELECTRON)(
         "!!document.querySelector('.sample-link')",
         "the sample link",
       );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1920,
+        height: 909,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      expect(
+        await cdp.evaluate(`(() => {
+          const rect = selector => document.querySelector(selector).getBoundingClientRect();
+          const center = selector => rect(selector).top + rect(selector).height / 2;
+          const current = document.querySelector('.rail [aria-current=page]');
+          const highlight = getComputedStyle(current).backgroundColor;
+          return {
+            highlighted: [...document.querySelectorAll('.rail .icon-button')]
+              .filter(b => getComputedStyle(b).backgroundColor === highlight)
+              .map(b => b.getAttribute('aria-label')),
+            actionOffset: Math.round(Math.abs(center('.welcome-setup') - center('.sample-link'))),
+          };
+        })()`),
+      ).toEqual({ highlighted: ["New session"], actionOffset: 0 });
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 360,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      expect(
+        await cdp.evaluate(`(() => {
+          const setup = document.querySelector('.welcome-setup').getBoundingClientRect();
+          const sample = document.querySelector('.sample-link').getBoundingClientRect();
+          const welcome = document.querySelector('.welcome').getBoundingClientRect();
+          return setup.bottom <= sample.top && [setup, sample].every(
+            rect => rect.left >= welcome.left && rect.right <= welcome.right
+          );
+        })()`),
+      ).toBe(true);
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
       await cdp.evaluate("document.querySelector('.sample-link').click()");
       await waitForCondition(
         cdp,
