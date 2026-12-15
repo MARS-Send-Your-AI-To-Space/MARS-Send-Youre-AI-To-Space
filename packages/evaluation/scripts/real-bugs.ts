@@ -6,6 +6,8 @@ import { assertLearningHoldout } from "../src/learning-suite";
 import { loadRealBugSuite } from "../src/real-bug-suite";
 import {
   formatSelectionMessage,
+  type ParsedRealBugReport,
+  realBugReportSchema,
   resolveRealBugProvider,
   runRealBugSuite,
   selectRealBugTasks,
@@ -92,38 +94,16 @@ async function main() {
   // (provider rejections, cap interruptions) are retried. The prior report
   // must match this run's suite revision, split, model and every live
   // setting, so stale or foreign scores can never mix into the pilot.
-  type PriorReport = Awaited<ReturnType<typeof runRealBugSuite>>;
+  type PriorReport = ParsedRealBugReport;
   let priorReport: PriorReport | undefined;
   if (values.resume && !values.live)
     throw new Error("--resume only applies to --live runs");
   if (values.resume && values.live) {
-    const raw = JSON.parse(await readFile(values.resume, "utf8"));
-    // Reject malformed prior evidence outright: a resumed score must carry
-    // the full trial record, not just a boolean.
-    priorReport = z
-      .object({
-        schema: z.literal("mars.real-bug-report/v1"),
-        tasks: z.array(
-          z.object({
-            task_id: z.string(),
-            trial: z
-              .object({
-                solved: z.boolean().nullable(),
-                category: z
-                  .enum(["tool_use", "edits", "context", "verification"])
-                  .nullable(),
-                changed: z.boolean(),
-                elapsed_ms: z.number(),
-                verifier: z.object({
-                  status: z.enum(["passed", "failed", "error"]),
-                }),
-              })
-              .nullable()
-              .optional(),
-          }),
-        ),
-      })
-      .parse(raw) as PriorReport;
+    // Strict parse preserves every field validation relies on; malformed
+    // prior evidence is rejected outright, never silently dropped.
+    priorReport = realBugReportSchema.parse(
+      JSON.parse(await readFile(values.resume, "utf8")),
+    );
     if (priorReport.mode !== "live")
       throw new Error("--resume report must come from a live run");
   }

@@ -72,6 +72,100 @@ test("tool use, tool errors or edits disqualify provider-rejection classificatio
   ).toBe(false);
 });
 
+test("resume accepts a strict round-trip report and rejects malformed ones", async () => {
+  const { realBugReportSchema } = await import("./real-bugs");
+  const trial = {
+    solved: true,
+    category: null,
+    changed: true,
+    elapsed_ms: 1200,
+    verifier: { status: "passed", stdout: "ok" },
+    agent: { toolCalls: { mars_edit: 1 } },
+    requests: 5,
+  };
+  const report = {
+    schema: "mars.real-bug-report/v1",
+    mode: "live",
+    suite_sha256: "abc",
+    split_id: "s1",
+    model: {
+      model: "vendor/model:free",
+      baseUrl: "https://openrouter.ai/api/v1",
+      keyEnv: "OPENROUTER_API_KEY",
+      seed: 42,
+      context_window: 65536,
+      budget: {
+        max_tokens: 200000,
+        max_usd: 0,
+        max_duration_ms: 180000,
+        max_depth: 0,
+        max_concurrency: 1,
+      },
+      pricing: { free: true },
+      cumulative_requests: 17,
+    },
+    tasks: [{ task_id: "a-one", trial }],
+  };
+  const parsed = realBugReportSchema.parse(report);
+  // A legitimate live report round-trips whole: validation-critical fields
+  // and the full trial evidence all survive.
+  expect(parsed.mode).toBe("live");
+  expect(parsed.suite_sha256).toBe("abc");
+  expect(parsed.model?.cumulative_requests).toBe(17);
+  expect(parsed.tasks[0]?.trial?.solved).toBe(true);
+  expect((parsed.tasks[0]?.trial as Record<string, unknown>).requests).toBe(5);
+  // Malformed evidence never passes: missing verdict fields, wrong enums
+  // or stripped validation fields all fail at parse time. (A non-live mode
+  // parses but is rejected by the CLI before validation.)
+  expect(realBugReportSchema.parse({ ...report, mode: "replay" }).mode).toBe(
+    "replay",
+  );
+  for (const bad of [
+    { ...report, schema: "other/v9" },
+    { ...report, tasks: [{ task_id: "a-one", trial: { solved: true } }] },
+    {
+      ...report,
+      tasks: [{ task_id: "a-one", trial: { ...trial, category: "nope" } }],
+    },
+    {
+      ...report,
+      tasks: [
+        { task_id: "a-one", trial: { ...trial, verifier: { status: "nope" } } },
+      ],
+    },
+  ])
+    expect(() => realBugReportSchema.parse(bad)).toThrow();
+});
+
+test("meteredFetch works end-to-end against a real loopback server", async () => {
+  const { createServer } = await import("node:http");
+  const { meteredFetch } = await import("./real-bugs");
+  let hits = 0;
+  const server = createServer((_req, res) => {
+    hits++;
+    if (hits === 1) {
+      res.writeHead(429, { "retry-after": "1" });
+      res.end("limited");
+    } else {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("ok");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const metered = meteredFetch({ maxRequests: 5, callsPerMinute: 600 });
+    const res = await metered.fetch(`http://127.0.0.1:${address.port}/v1/x`);
+    expect(res.status).toBe(200);
+    expect(hits).toBe(2);
+    expect(metered.count()).toBe(2);
+    expect(metered.rejections()).toBe(0);
+  } finally {
+    server.close();
+  }
+});
+
 test("replay regions are unique as raw substrings, even for pure insertions", async () => {
   const { editRegion } = await import("./real-bug-replay");
   // Mirrors multidict-copy: inserting a method before a repeated `def` line.

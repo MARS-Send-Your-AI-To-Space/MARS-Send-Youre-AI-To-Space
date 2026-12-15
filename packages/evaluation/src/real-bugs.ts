@@ -119,12 +119,69 @@ type ModelSettings = {
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   limits?: LiveLimits;
   // Prior scored trials by task id (from --resume): reused verbatim so a
-  // capped pilot never spends budget re-answering a finished case.
-  resume?: Record<string, NonNullable<Row["trial"]>>;
+  // capped pilot never spends budget re-answering a finished case. Shape is
+  // the strictly validated passthrough evidence from the prior report.
+  resume?: Record<
+    string,
+    NonNullable<ParsedRealBugReport["tasks"][number]["trial"]>
+  >;
   // Requests the prior run already consumed against the same capped budget;
   // the meter starts here so resume never resets into a fresh budget.
   resumedRequests?: number;
 };
+
+// Strict shape of a prior report accepted for --resume. Every field later
+// validation relies on is preserved — nothing is stripped before checking —
+// and malformed trial evidence is rejected outright.
+const resumedTrialSchema = z
+  .object({
+    solved: z.boolean().nullable(),
+    category: z
+      .enum(["tool_use", "edits", "context", "verification"])
+      .nullable(),
+    changed: z.boolean(),
+    elapsed_ms: z.number(),
+    verifier: z.object({ status: z.enum(["passed", "failed", "error"]) }),
+  })
+  // Keep the rest of the evidence (agent detail, request counts) intact:
+  // validation checks the fields scoring relies on; nothing else is stripped.
+  .passthrough();
+const budgetSchema = z.object({
+  max_tokens: z.number(),
+  max_usd: z.number(),
+  max_duration_ms: z.number(),
+  max_depth: z.number(),
+  max_concurrency: z.number(),
+});
+const pricingSchema = z.object({
+  free: z.boolean(),
+  inputPerMTokUsd: z.number().optional(),
+  outputPerMTokUsd: z.number().optional(),
+});
+export const realBugReportSchema = z.object({
+  schema: z.literal("mars.real-bug-report/v1"),
+  mode: z.enum(["dry-run", "live", "replay"]),
+  suite_sha256: z.string(),
+  split_id: z.string(),
+  model: z
+    .object({
+      model: z.string(),
+      baseUrl: z.string(),
+      seed: z.number(),
+      context_window: z.number(),
+      budget: budgetSchema,
+      pricing: pricingSchema,
+      cumulative_requests: z.number().optional(),
+    })
+    .nullable(),
+  tasks: z.array(
+    z.object({
+      task_id: z.string(),
+      trial: resumedTrialSchema.nullable().optional(),
+    }),
+  ),
+});
+export type ParsedRealBugReport = z.infer<typeof realBugReportSchema>;
 
 // What a prior live report must agree with before its scores can be resumed:
 // the suite revision and split, and every live setting that could change what
@@ -614,7 +671,10 @@ export async function runRealBugSuite(
       for (const item of prepared) {
         const prior = mode.model.resume?.[item.task.task_id];
         if (prior && typeof prior.solved === "boolean")
-          item.row.trial = { ...prior, resumed: true };
+          item.row.trial = {
+            ...(prior as unknown as NonNullable<Row["trial"]>),
+            resumed: true,
+          };
       }
       for (const item of prepared) {
         if (item.row.trial) continue;
