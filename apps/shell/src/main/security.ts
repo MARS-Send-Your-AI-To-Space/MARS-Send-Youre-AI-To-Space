@@ -50,6 +50,8 @@ export function resolveAppAsset(
     "/orbit.svg": "image/svg+xml",
     "/navigation.svg": "image/svg+xml",
     "/desktop-icons.svg": "image/svg+xml",
+    "/account.html": "text/html; charset=utf-8",
+    "/account.js": "text/javascript; charset=utf-8",
     "/settings.html": "text/html; charset=utf-8",
     "/settings.js": "text/javascript; charset=utf-8",
     "/CommitMono-Regular.woff2": "font/woff2",

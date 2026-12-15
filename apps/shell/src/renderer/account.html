@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-theme="mars">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MARS · Local account</title>
+    <link rel="stylesheet" href="./shell.css" />
+    <script type="module" src="./account.js"></script>
+  </head>
+  <body class="account-page">
+    <main>
+      <div class="account-brand">MARS / LOCAL ACCOUNT</div>
+      <h1 id="heading">Sign in</h1>
+      <p class="muted" id="description"></p>
+      <form class="stack">
+        <label class="field"><span>Username</span>
+          <input id="username" required autocomplete="username" maxlength="40" autofocus />
+        </label>
+        <label class="field"><span>Password</span>
+          <input id="password" required type="password" autocomplete="current-password" maxlength="256" />
+        </label>
+        <label id="confirmation" hidden><span>Confirm password</span>
+          <input id="confirm" type="password" autocomplete="new-password" maxlength="256" />
+        </label>
+        <div id="error" role="alert"></div>
+        <button class="button primary" type="submit" id="submit">Sign in</button>
+        <button class="text-button" type="button" id="switch">Create another account</button>
+      </form>
+      <p class="muted">Local only. No sync or password recovery. This locks the app, not files on disk. Projects and environment keys remain accessible to this OS user.</p>
+    </main>
+  </body>
+</html>

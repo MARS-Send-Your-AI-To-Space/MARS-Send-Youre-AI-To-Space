@@ -37,6 +37,7 @@ export async function buildShell(outdir: string): Promise<void> {
     entrypoints: [
       resolve(root, "src/preload/preload.ts"),
       resolve(root, "src/preload/managed.ts"),
+      resolve(root, "src/preload/account.ts"),
     ],
     outdir,
     naming: "[name].cjs",
@@ -56,13 +57,20 @@ export async function buildShell(outdir: string): Promise<void> {
   if (!settingsPreload.success)
     throw new Error(settingsPreload.logs.join("\n"));
   const settings = await Bun.build({
-    entrypoints: [resolve(root, "src/renderer/settings.ts")],
+    entrypoints: [
+      resolve(root, "src/renderer/settings.ts"),
+      resolve(root, "src/renderer/account.ts"),
+    ],
     outdir: rendererDir,
-    naming: "settings.js",
+    naming: "[name].js",
     target: "browser",
     format: "esm",
   });
   if (!settings.success) throw new Error(settings.logs.join("\n"));
+  await copyFile(
+    resolve(root, "src/renderer/account.html"),
+    resolve(rendererDir, "account.html"),
+  );
   await copyFile(
     resolve(root, "src/renderer/settings.html"),
     resolve(rendererDir, "settings.html"),

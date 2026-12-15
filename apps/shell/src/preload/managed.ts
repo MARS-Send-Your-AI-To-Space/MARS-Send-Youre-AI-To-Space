@@ -5,6 +5,7 @@ import {
   EXTENSION_CHANNEL,
   EXTENSIONS_CHANGED,
 } from "../runtime/extension-catalog";
+import { ACCOUNT_CHANNEL, type AccountApi } from "../shared/accounts";
 import { isMenuAction, MENU_CHANNEL, type MenuApi } from "../shared/menu";
 import {
   HELP_REPLAY,
@@ -63,4 +64,13 @@ contextBridge.exposeInMainWorld(
     remove: (id: string) =>
       ipcRenderer.invoke(EXTENSION_CHANNEL, { action: "remove", id }),
   } satisfies DesktopExtensions),
+);
+
+contextBridge.exposeInMainWorld(
+  "marsAccount",
+  Object.freeze({
+    current: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "current"),
+    enroll: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "enroll"),
+    signOut: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "signOut"),
+  } satisfies AccountApi),
 );

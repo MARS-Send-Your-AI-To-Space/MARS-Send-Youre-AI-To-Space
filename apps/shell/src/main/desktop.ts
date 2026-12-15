@@ -116,6 +116,7 @@ export async function createDesktop(
       | "safeStorage"
       | "shell"
     >;
+    directory?: string;
     resources?: string;
     locateDocker?: typeof locateDocker;
     beginIntro?: () => boolean;
@@ -124,7 +125,8 @@ export async function createDesktop(
   const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell } =
     runtime.electron;
   const locate = runtime.locateDocker ?? locateDocker;
-  const root = join(app.getPath("userData"), "local-workbench");
+  const directory = runtime.directory ?? app.getPath("userData");
+  const root = join(directory, "local-workbench");
   const demo = join(root, "demo-project");
   const projectFile = join(root, "project.txt");
   const projectVerificationRoot = join(root, "project-verification");
@@ -142,7 +144,9 @@ export async function createDesktop(
   const verification = await seedVerificationExample(root);
   const verificationState = await verificationStateRoot(
     join(root, "projects"),
-    app.getPath("home"),
+    directory === app.getPath("userData")
+      ? app.getPath("home")
+      : join(app.getPath("home"), ".mars", "accounts", basename(directory)),
   );
   let docker = await locate();
   await writeFile(
@@ -612,6 +616,7 @@ export async function createDesktop(
       backgroundColor: "#101216",
       webPreferences: {
         ...SHELL_WEB_PREFERENCES,
+        session: window.webContents.session,
         preload: join(app.getAppPath(), "settings.cjs"),
       },
     });

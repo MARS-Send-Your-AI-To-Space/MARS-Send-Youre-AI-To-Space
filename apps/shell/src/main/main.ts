@@ -13,6 +13,9 @@ import {
   shell,
 } from "electron";
 import shellManifest from "../../package.json" with { type: "json" };
+import { ACCOUNT_CHANNEL } from "../shared/accounts";
+import { promptAccount } from "./account-window";
+import { type Account, openAccounts } from "./accounts";
 import { createAssistant } from "./assistant";
 import { explicitConnection, resolveConnection } from "./connection";
 import { createDesktop } from "./desktop";
@@ -26,6 +29,7 @@ import {
   registerPilotDiagnosticsBridge,
   registerTeamChatBridge,
   registerWelcomeBridge,
+  trustedSender,
 } from "./ipc";
 import { detectEnvProviderKeys, resolveActiveChatProvider } from "./model-key";
 import { createPatchHandoff } from "./patch-handoff";
@@ -64,7 +68,7 @@ const teamChat = createDesktopTeamChat(process.env, () => {
 });
 delete process.env.MARS_DESKTOP_TEAM_TOKEN;
 const managed = app.isPackaged && !explicitConnection();
-const primary = !managed || app.requestSingleInstanceLock();
+const primary = !app.isPackaged || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 let mainWindow: BrowserWindow | undefined;
 let shuttingDown = false;
@@ -80,24 +84,18 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
-app.on("ready", async () => {
-  if (!primary) return;
-  const profile = managed
-    ? await prepareIntroProfile(app.getPath("userData"))
-    : undefined;
-  const defaultSession = session.defaultSession;
-  defaultSession.setPermissionRequestHandler(
-    (_webContents, _permission, callback) => callback(false),
+function configureSession(target: Electron.Session) {
+  target.setPermissionRequestHandler((_webContents, _permission, callback) =>
+    callback(false),
   );
-  defaultSession.setPermissionCheckHandler(() => false);
-  defaultSession.webRequest.onBeforeRequest(
+  target.setPermissionCheckHandler(() => false);
+  target.webRequest.onBeforeRequest(
     { urls: ["<all_urls>"] },
     (details, callback) => {
       callback({ cancel: !details.url.startsWith(`${trustedOrigin}/`) });
     },
   );
-  Menu.setApplicationMenu(null);
-  protocol.handle("mars-shell", async (request) => {
+  target.protocol.handle("mars-shell", async (request) => {
     if (request.url === recoveryPage) {
       return new Response(
         `<!doctype html><html lang="en"><meta charset="utf-8"><title>MARS recovery</title>
@@ -133,10 +131,44 @@ app.on("ready", async () => {
       });
     }
   });
+}
 
+let openingWorkspace = false;
+app.on("ready", async () => {
+  if (!primary) return;
+  Menu.setApplicationMenu(null);
+  const root = app.getPath("userData");
+  let active: Account | undefined;
+  const loginSession = session.fromPartition("mars-login");
+  configureSession(loginSession);
+  const accounts = await openAccounts(root).catch(() => undefined);
+  if (!accounts) {
+    showDesktopStartupError();
+    return;
+  }
+  if (accounts.enrolled) {
+    openingWorkspace = true;
+    try {
+      active = await promptAccount(accounts, loginSession);
+    } catch {
+      showDesktopStartupError();
+      return;
+    }
+    if (!active) {
+      app.quit();
+      return;
+    }
+  }
+  const directory = active?.directory ?? root;
+  const profile = managed ? await prepareIntroProfile(directory) : undefined;
+  const workspaceSession =
+    directory === root
+      ? session.defaultSession
+      : session.fromPath(join(directory, "chromium"));
+  configureSession(workspaceSession);
   const filePath = layoutPath(app.getPath("home"));
   const journal = createSetupJournal(
-    join(app.getPath("userData"), "setup-journal.json"),
+    join(directory, "setup-journal.json"),
     undefined,
     {
       endpoint: process.env.MARS_PILOT_DIAGNOSTICS_URL,
@@ -154,10 +186,12 @@ app.on("ready", async () => {
     backgroundColor: profile?.pending ? "#09080d" : "#101216",
     webPreferences: {
       ...SHELL_WEB_PREFERENCES,
+      session: workspaceSession,
       preload: join(app.getAppPath(), managed ? "managed.cjs" : "preload.cjs"),
     },
   });
   mainWindow = window;
+  openingWorkspace = false;
   const showWindow = () => {
     if (!window.isDestroyed() && !window.isVisible()) window.show();
   };
@@ -214,6 +248,32 @@ app.on("ready", async () => {
   window.on("closed", endIntro);
   const openRenderer = installRendererRecovery(window);
   const senderPolicy = { trustedOrigin, trustedContents: window.webContents };
+  if (managed) {
+    let enrolling = false;
+    let restarting = false;
+    const restart = () => app.relaunch();
+    window.webContents.on("will-prevent-unload", () => {
+      restarting = false;
+      app.removeListener("will-quit", restart);
+    });
+    ipcMain.handle(ACCOUNT_CHANNEL, async (event, action) => {
+      if (!trustedSender(event, senderPolicy)) return null;
+      if (action === "enroll" && !active && !enrolling && !accounts.enrolled) {
+        enrolling = true;
+        try {
+          active = await promptAccount(accounts, loginSession, window);
+        } finally {
+          enrolling = false;
+        }
+      }
+      if (action === "signOut" && active && !restarting) {
+        restarting = true;
+        app.once("will-quit", restart);
+        app.quit();
+      }
+      return active?.name ?? null;
+    });
+  }
   registerPilotDiagnosticsBridge(ipcMain, journal.pilot, senderPolicy);
   if (profile)
     registerWelcomeBridge(
@@ -303,7 +363,7 @@ app.on("ready", async () => {
   registerAssistantBridge(
     ipcMain,
     createAssistant({
-      directory: join(app.getPath("userData"), "assistant-history"),
+      directory: join(directory, "assistant-history"),
       journal,
       context: async () => {
         if (desktop) return desktop.chatContext();
@@ -328,6 +388,7 @@ app.on("ready", async () => {
         bridge.hasPendingLaunch,
         {
           beginIntro,
+          directory,
           electron: {
             app,
             BrowserWindow,
@@ -445,4 +506,6 @@ app.on("before-quit", (event) => {
   if (desktop) quitDesktop(event);
 });
 
-app.on("window-all-closed", () => app.quit());
+app.on("window-all-closed", () => {
+  if (!openingWorkspace) app.quit();
+});
