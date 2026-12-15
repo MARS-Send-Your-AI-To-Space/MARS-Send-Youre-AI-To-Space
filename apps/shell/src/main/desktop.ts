@@ -93,7 +93,7 @@ async function replacePrivate(path: string, contents: string | Buffer) {
   }
 }
 
-function canStoreKey(storage: typeof safeStorage): boolean {
+export function canStoreKey(storage: typeof safeStorage): boolean {
   return (
     storage.isEncryptionAvailable() &&
     (process.platform !== "linux" ||

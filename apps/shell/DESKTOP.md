@@ -96,3 +96,52 @@ recovered edits are saved or discarded.
 | Ctrl/⌘ N | New session |
 | Ctrl/⌘ Enter | Send request |
 | Escape | Close a dialog or the profile menu |
+
+## Optional Supabase session sync
+
+In the installed desktop, sign in to a local account, open the project you
+want to pair, then use **Profile → Cloud sync → Send email code**. Read
+the data notice and choose **Verify and sync this project**. On a second
+device, open the matching project under a local profile and verify the same
+email. Local names and passwords need not match. A local profile pairs with
+one verified identity and one project; all devices using that email share
+one library. Choose a different local profile and email for a separate library.
+
+- Chats are resumable. Diverging offline exchanges become separate chats;
+  the local branch is marked “Offline copy”. In **My Sessions**, open a
+  personal task from another device to review its request as a new draft.
+  Running tasks, approvals, logs, files, keys, team messages, bots and
+  unsent drafts aren't transferred. Requests and messages can include pasted
+  code, sensitive text and bot instructions. The service can read this
+  content; this is not end-to-end encryption.
+- Sync runs on connection, periodically while using the workspace, and via
+  **Sync now**. Check Profile before switching devices. The shared library
+  is bounded to 50 chats, 200 task summaries and about 8 MB. An exceeded
+  limit or a detected provider key pauses uploads; local history holds up to
+  100 chats so even a full import leaves space for new conversations.
+- **Turn off on this device** removes the saved login, not local history,
+  the identity binding or the server copy. Only the original identity and
+  project can reconnect. The refresh token uses the OS key store where
+  available; otherwise verify again after restart. Deleting the Supabase
+  Auth user cascades to the server copy, not to device copies.
+
+### Service operator
+
+1. Use a dedicated Supabase project. Apply [sessions.sql](cloud/sessions.sql)
+   once in the SQL editor. Keep row-level security enabled. The desktop
+   reads only the signed-in user's row and saves with a revision check.
+2. Enable email OTP with email confirmations and new email signups. Include
+   `{{ .Token }}` in both **Confirm signup** and **Magic link** email templates.
+   Configure SMTP for non-team addresses and appropriate Auth rate limits.
+3. Launch managed MARS with `MARS_SUPABASE_URL` set to the HTTPS project
+   origin and `MARS_SUPABASE_PUBLISHABLE_KEY` set to its public
+   `sb_publishable_` key. Never use an admin/service key. Without these
+   settings sync is unavailable and no cloud requests are made.
+4. Verify with disposable accounts before rollout. No hosted setup or user
+   enrollment runs as part of the build.
+
+For an isolated test from the repository root run
+`bash apps/shell/cloud/test.sh` with Docker Compose, curl, OpenSSL and Bun.
+This creates a disposable local PostgreSQL, GoTrue, Mailpit and PostgREST
+stack on loopback ports 19425–19427 and removes it afterward. Do not deploy
+the test stack or its test-only database roles.

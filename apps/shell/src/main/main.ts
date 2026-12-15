@@ -14,11 +14,13 @@ import {
 } from "electron";
 import shellManifest from "../../package.json" with { type: "json" };
 import { ACCOUNT_CHANNEL } from "../shared/accounts";
+import { CLOUD_CHANNEL } from "../shared/cloud";
 import { promptAccount } from "./account-window";
 import { type Account, openAccounts } from "./accounts";
 import { createAssistant } from "./assistant";
+import { cloudOrigin, openCloud } from "./cloud";
 import { explicitConnection, resolveConnection } from "./connection";
-import { createDesktop } from "./desktop";
+import { canStoreKey, createDesktop } from "./desktop";
 import { createIde } from "./ide";
 import { prepareIntroProfile } from "./intro-profile";
 import {
@@ -33,6 +35,7 @@ import {
 } from "./ipc";
 import { detectEnvProviderKeys, resolveActiveChatProvider } from "./model-key";
 import { createPatchHandoff } from "./patch-handoff";
+import { ResultSchema } from "./protocol";
 import { createQuitGuard } from "./quit-guard";
 import {
   appResponseHeaders,
@@ -404,6 +407,47 @@ app.on("ready", async () => {
       showDesktopStartupError();
       return;
     }
+  }
+  if (managed && desktop) {
+    const managedDesktop = desktop;
+    const origin = cloudOrigin(process.env.MARS_SUPABASE_URL);
+    const publishableKey = process.env.MARS_SUPABASE_PUBLISHABLE_KEY;
+    let cloud: ReturnType<typeof openCloud> | undefined;
+    ipcMain.handle(CLOUD_CHANNEL, async (event, input) => {
+      if (!trustedSender(event, senderPolicy) || !active || shuttingDown)
+        return null;
+      if (!origin || !publishableKey?.startsWith("sb_publishable_"))
+        return {
+          phase: "unavailable",
+          message: "Cloud sync is not configured for this installation.",
+        };
+      try {
+        cloud ??= openCloud({
+          origin,
+          publishableKey,
+          directory,
+          cipher: canStoreKey(safeStorage) ? safeStorage : undefined,
+          workspace: () => {
+            const { workspace, signal } = managedDesktop.chatContext();
+            return { workspace, signal };
+          },
+          tasks: async () => {
+            const result = await bridge.call("tasks.list", {
+              include_session_metadata: true,
+            });
+            return result.ok
+              ? ResultSchema["tasks.list"].parse(result.result)
+              : undefined;
+          },
+        });
+        return await (await cloud)(input);
+      } catch {
+        return {
+          phase: "unavailable",
+          message: "Could not open cloud sync for this profile.",
+        };
+      }
+    });
   }
   window.on("close", () => {
     const { width, height } = window.getBounds();

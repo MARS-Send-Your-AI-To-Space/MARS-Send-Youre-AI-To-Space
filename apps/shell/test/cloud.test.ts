@@ -1,0 +1,316 @@
+import { expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { TaskSchema } from "@mars/contracts";
+import fixture from "../fixtures/workbench.json";
+import { openAccounts } from "../src/main/accounts";
+import { createAssistant } from "../src/main/assistant";
+import {
+  mergeHistory,
+  readHistory,
+  saveTurn,
+} from "../src/main/assistant-history";
+import { cloudOrigin, openCloud, serializeSnapshot } from "../src/main/cloud";
+import type { AssistantSession } from "../src/shared/assistant";
+
+const turn = (content: string): AssistantSession["messages"] => [
+  { role: "user", content },
+  { role: "assistant", content: "Answer" },
+];
+test("offline forks are preserved once and stale sends cannot replace a different branch", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-merge-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const chat = { id: randomUUID(), title: "Test", messages: turn("A") };
+    const remote = { ...chat, messages: turn("B") };
+    await saveTurn(path, chat, 0);
+    const first = await mergeHistory(path, [remote]);
+    expect(first.forks).toEqual([
+      {
+        from: chat.id,
+        to: first.chats.find((c) => c.id !== chat.id)?.id ?? "",
+      },
+    ]);
+    const { chats: merged, forks } = await mergeHistory(path, [remote]);
+    expect(forks).toEqual([]);
+    expect(merged.length).toBe(2);
+    expect(merged.map((c) => c.messages[0]?.content).sort()).toEqual([
+      "A",
+      "B",
+    ]);
+    expect(
+      await saveTurn(
+        path,
+        { ...chat, messages: [...chat.messages, ...turn("C")] },
+        2,
+      ),
+    ).toBeNull();
+    await expect(
+      mergeHistory(
+        path,
+        Array.from({ length: 49 }, () => ({ ...chat, id: randomUUID() })),
+      ),
+    ).rejects.toThrow();
+    expect(await readHistory(path)).toHaveLength(2);
+    await mergeHistory(
+      path,
+      Array.from({ length: 48 }, () => ({ ...chat, id: randomUUID() })),
+    );
+    expect(await saveTurn(path, { ...chat, id: randomUUID() }, 0)).toHaveLength(
+      51,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a remote continuation preserves the original local prefix", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-prefix-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const chat = { id: randomUUID(), title: "Test", messages: turn("A\0B") };
+    await saveTurn(path, chat, 0);
+    const remote = { ...chat, messages: [...turn("A�B"), ...turn("C")] };
+    await mergeHistory(path, [remote]);
+    expect(await readHistory(path)).toEqual([
+      { ...chat, messages: [...chat.messages, ...turn("C")] },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("cloud configuration fails closed, and a local username alone never syncs", async () => {
+  expect(cloudOrigin("https://demo.supabase.co/")).toBe(
+    "https://demo.supabase.co",
+  );
+  for (const value of [
+    "http://example.org",
+    "https://name@example.org",
+    "https://example.org/path",
+    undefined,
+  ])
+    expect(cloudOrigin(value)).toBeUndefined();
+  const dir = await mkdtemp(join(tmpdir(), "mars-off-"));
+  try {
+    let called = false;
+    const cloud = await openCloud({
+      directory: dir,
+      origin: "https://example.invalid",
+      publishableKey: "test",
+      workspace: () => ({ workspace: "local" }),
+      tasks: async () => {
+        called = true;
+        return [];
+      },
+    });
+    for (const action of ["status", "sync", "verify"])
+      expect((await cloud({ action })).phase).toBe("off");
+    expect(called).toBe(false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test.if(process.env.MARS_TEST_CLOUD === "1")(
+  "email OTP, two installs, unrelated account, concurrent writes, disconnect and recovery",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "mars-cloud-"));
+    // Stand in only for the hosted gateway. Auth, SMTP, REST and PostgreSQL are real.
+    let offline = false;
+    const gateway = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (offline) return new Response(null, { status: 503 });
+        const { pathname, search } = new URL(req.url);
+        const auth = pathname.startsWith("/auth/v1/");
+        const headers = new Headers(req.headers);
+        headers.delete("host");
+        headers.delete("content-length");
+        const body = await req.text();
+        if (body.includes("device-only") || body.includes(root))
+          return new Response(null, { status: 400 });
+        return fetch(
+          "http://127.0.0.1:" +
+            (auth ? "19426" : "19427") +
+            pathname.slice(8) +
+            search,
+          { headers, method: req.method, ...(body ? { body } : {}) },
+        );
+      },
+    });
+    try {
+      const id = randomUUID();
+      const email = id + "@example.test";
+      const used = new Set<string>();
+      async function install(name: string) {
+        const dir = await mkdtemp(join(root, name));
+        const account = await (await openAccounts(dir)).submit({
+          action: "create",
+          name: "SameLocalName",
+          password: "device-only password",
+        });
+        if (typeof account === "string") throw new Error(account);
+        let project = join(dir, "project");
+        const workspace = createHash("sha256").update(project).digest("hex");
+        const directory = join(account.directory, "assistant-history");
+        const assistant = createAssistant({
+          directory,
+          context: () => ({ workspace: project, key: "device-only key" }),
+          complete: async () => "Answer",
+        });
+        const keyring = new Map<string, string>();
+        const options = {
+          directory: dir,
+          origin: gateway.url.origin,
+          publishableKey: "test",
+          workspace: () => ({ workspace: project }),
+          tasks: async () =>
+            name === "first"
+              ? [
+                  {
+                    ...TaskSchema.parse(fixture.tasks[0]),
+                    request: "Synthetic request",
+                    title: "Synthetic task",
+                  },
+                ]
+              : [],
+          cipher: {
+            encryptString: (s: string) => {
+              const handle = randomUUID();
+              keyring.set(handle, s);
+              return Buffer.from(handle);
+            },
+            decryptString: (b: Buffer) => keyring.get(b.toString()) ?? "",
+          },
+        };
+        let cloud = await openCloud(options);
+        return {
+          async signIn(address: string) {
+            const sent = await cloud({ action: "email", email: address });
+            expect(sent.phase).toBe("code");
+            for (let i = 0; i < 50; i++) {
+              const inbox = (await (
+                await fetch("http://127.0.0.1:19425/api/v1/messages")
+              ).json()) as {
+                messages: {
+                  ID: string;
+                  To: { Address: string }[];
+                  Snippet: string;
+                }[];
+              };
+              const mail = inbox.messages.find(
+                (m) => m.To[0]?.Address === address && !used.has(m.ID),
+              );
+              const code = mail?.Snippet.match(/Your code: (\d+)/)?.[1];
+              if (mail && code) {
+                used.add(mail.ID);
+                return cloud({ action: "verify", workspace, code });
+              }
+              await Bun.sleep(100);
+            }
+            throw new Error("No OTP received");
+          },
+          sync: () => cloud({ action: "sync" }),
+          disconnect: () => cloud({ action: "disconnect" }),
+          restart: async () => {
+            cloud = await openCloud(options);
+          },
+          switch: () => {
+            project += "2";
+          },
+          send: async (text: string, seenMessages = 0, chatId = id) => {
+            expect(
+              (
+                await assistant.call({
+                  action: "send",
+                  workspace,
+                  id: chatId,
+                  text,
+                  seenMessages,
+                  consent: true,
+                })
+              ).ok,
+            ).toBe(true);
+          },
+          history: () => readHistory(join(directory, workspace + ".sqlite")),
+          binding: () => readFile(join(dir, "cloud-account.json"), "utf8"),
+        };
+      }
+      const [a, b, c] = await Promise.all([
+        install("first"),
+        install("second"),
+        install("third"),
+      ]);
+      await a.send("First");
+      expect((await a.signIn(email)).message).toContain("Synced");
+      await Bun.sleep(1100);
+      expect((await b.signIn(email)).tasks?.[0]?.request).toBe(
+        "Synthetic request",
+      );
+      expect((await b.history())[0]?.messages).toEqual(turn("First"));
+      await b.send("Second", 2);
+      await b.sync();
+      await a.restart();
+      expect((await a.sync()).message).toContain("Synced");
+      expect((await a.history())[0]?.messages).toHaveLength(4);
+      const unrelated = "other-" + email;
+      expect((await c.signIn(unrelated)).tasks).toEqual([]);
+      expect(await c.history()).toHaveLength(0);
+      await c.send("Separate");
+      await c.sync();
+      offline = true;
+      await a.send("Offline", 0, randomUUID());
+      expect((await a.sync()).message).toContain("retry");
+      offline = false;
+      await b.send("Parallel", 0, randomUUID());
+      await Promise.all([a.sync(), b.sync()]);
+      await a.sync();
+      await b.sync();
+      expect(await a.history()).toHaveLength(3);
+      expect(await b.history()).toHaveLength(3);
+      await c.sync();
+      expect(await c.history()).toHaveLength(1);
+      expect((await a.disconnect()).phase).toBe("off");
+      expect(await a.binding()).not.toContain("encrypted");
+      await a.restart();
+      expect((await a.sync()).phase).toBe("off");
+      await Bun.sleep(1100);
+      expect((await a.signIn(unrelated)).message).toContain("another identity");
+      b.switch();
+      expect((await b.sync()).phase).toBe("other");
+    } finally {
+      gateway.stop(true);
+      await rm(root, { force: true, recursive: true });
+    }
+  },
+  30000,
+);
+
+test("check session fields before JSON escaping changes a line boundary", () => {
+  const key = "sk-" + "x".repeat(28);
+  const task = {
+    id: "f".repeat(64),
+    title: "Test",
+    request: "example\n" + key,
+    status: "pending",
+    revision: 1,
+  };
+  expect(() =>
+    serializeSnapshot({ version: 1, chats: [], tasks: [task] }),
+  ).toThrow("provider key");
+});
+
+test("a split emoji in a title does not poison the cloud JSONB snapshot", () => {
+  const chat = {
+    id: randomUUID(),
+    title: ("a".repeat(79) + "🌎").slice(0, 80),
+    messages: turn("🌎"),
+  };
+  const text = serializeSnapshot({ version: 1, chats: [chat], tasks: [] });
+  expect(JSON.parse(text).chats[0].title).toBe("a".repeat(79) + "�");
+  expect(text).toContain("🌎");
+});

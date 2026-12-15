@@ -1,0 +1,50 @@
+# Disposable integration harness only. No database port, real accounts or external email.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ./local.sql:/docker-entrypoint-initdb.d/roles.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1"]
+      interval: 1s
+      retries: 30
+  mail:
+    image: axllent/mailpit:v1.24.2
+    ports: ["127.0.0.1:19425:8025"]
+  auth:
+    image: supabase/gotrue:v2.177.0
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:19426:9999"]
+    environment:
+      API_EXTERNAL_URL: http://127.0.0.1:19426
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      GOTRUE_SITE_URL: http://127.0.0.1:19426
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres@db/postgres?search_path=auth&sslmode=disable
+      GOTRUE_JWT_SECRET: ${TEST_JWT:?generate an ephemeral test secret}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: true
+      GOTRUE_SMTP_HOST: mail
+      GOTRUE_SMTP_PORT: 1025
+      GOTRUE_SMTP_ADMIN_EMAIL: mars@example.test
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: 100
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://templates/otp.html
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://templates/otp.html
+  templates:
+    image: nginx:alpine
+    volumes: ["./otp.tmpl:/usr/share/nginx/html/otp.html:ro"]
+  rest:
+    image: postgrest/postgrest:v12.2.12
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:19427:3000"]
+    environment:
+      PGRST_DB_URI: postgres://authenticator@db/postgres
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${TEST_JWT}
