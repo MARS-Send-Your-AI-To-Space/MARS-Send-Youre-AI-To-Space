@@ -108,6 +108,7 @@ export function mergeHistory(
   signal?: AbortSignal,
 ) {
   return writeHistory(path, signal, (db, local) => {
+    const forks: { from: string; to: string }[] = [];
     const merged = new Map(local.map((chat) => [chat.id, chat]));
     const put = (chat: AssistantSession) => {
       merged.set(chat.id, chat);
@@ -121,9 +122,11 @@ export function mergeHistory(
       if (here) {
         const common = Math.min(here.messages.length, remote.messages.length);
         if (prefix(here, common) !== prefix(remote, common)) {
+          const id = randomUUID();
+          forks.push({ from: here.id, to: id });
           put({
             ...here,
-            id: randomUUID(),
+            id,
             title: ("Offline copy · " + here.title).slice(0, 100),
           });
         } else if (common === remote.messages.length) continue;
@@ -131,6 +134,6 @@ export function mergeHistory(
       put(remote);
     }
     if (merged.size > 50) throw new RangeError("Chat limit");
-    return [...merged.values()];
+    return { chats: [...merged.values()], forks };
   });
 }

@@ -15,6 +15,7 @@ export type CloudState = {
   phase: "unavailable" | "off" | "code" | "connected" | "other";
   message: string;
   tasks?: CloudTask[];
+  forks?: { from: string; to: string }[];
 };
 export interface CloudApi {
   request(input: CloudRequest): Promise<CloudState>;

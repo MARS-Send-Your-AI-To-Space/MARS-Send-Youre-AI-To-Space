@@ -238,7 +238,7 @@ export async function openCloud(options: Options) {
     expires = Date.now() + session.expires_in * 1000 - 60000;
     pendingEmail = undefined;
   }
-  async function sync() {
+  async function sync(forks: NonNullable<CloudState["forks"]>) {
     const context = options.workspace();
     const project = hash(context.workspace);
     if (!refresh || binding?.workspace !== project) return;
@@ -278,11 +278,12 @@ export async function openCloud(options: Options) {
         if ((taskMap.get(task.id)?.revision ?? -1) < task.revision)
           taskMap.set(task.id, task);
       }
-      const chats = await mergeHistory(
+      const { chats, forks: moved } = await mergeHistory(
         path,
         row?.payload.chats ?? [],
         context.signal,
       );
+      forks.push(...moved);
       const byId = (a: { id: string }, b: { id: string }) =>
         a.id.localeCompare(b.id);
       const parsed = snapshot.safeParse({
@@ -327,6 +328,7 @@ export async function openCloud(options: Options) {
     const data = request.data;
     if (data.action === "status") return state();
     if (busy) return { ...state(), message: "Sync is busy. Please retry." };
+    const forks: NonNullable<CloudState["forks"]> = [];
     busy = true;
     try {
       if (data.action === "disconnect") await disconnect();
@@ -346,9 +348,9 @@ export async function openCloud(options: Options) {
           }),
           data.workspace,
         );
-        await sync();
+        await sync(forks);
       }
-      if (data.action === "sync") await sync();
+      if (data.action === "sync") await sync(forks);
     } catch (e) {
       message =
         e instanceof Problem
@@ -359,6 +361,6 @@ export async function openCloud(options: Options) {
     } finally {
       busy = false;
     }
-    return state();
+    return { ...state(), forks };
   };
 }

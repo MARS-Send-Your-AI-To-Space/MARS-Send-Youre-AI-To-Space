@@ -26,8 +26,12 @@ test("offline forks are preserved once and stale sends cannot replace a differen
     const chat = { id: randomUUID(), title: "Test", messages: turn("A") };
     const remote = { ...chat, messages: turn("B") };
     await saveTurn(path, chat, 0);
-    await mergeHistory(path, [remote]);
-    const merged = await mergeHistory(path, [remote]);
+    const first = await mergeHistory(path, [remote]);
+    expect(first.forks).toEqual([
+      { from: chat.id, to: first.chats.find((c) => c.id !== chat.id)?.id },
+    ]);
+    const { chats: merged, forks } = await mergeHistory(path, [remote]);
+    expect(forks).toEqual([]);
     expect(merged.length).toBe(2);
     expect(merged.map((c) => c.messages[0]?.content).sort()).toEqual([
       "A",

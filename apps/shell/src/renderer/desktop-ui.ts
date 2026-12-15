@@ -181,6 +181,22 @@ export function createDesktopUI(host: DesktopHost) {
         cloud = await host.marsCloud.request({ action: "sync" });
       }
       if (cloud?.phase === "connected") lastSync = Date.now();
+      if (cloud?.forks?.length) {
+        chatRevision++;
+        for (const { from, to } of cloud.forks) {
+          const local = data.sessions.find((s) => s.id === from);
+          if (local) {
+            local.id = to;
+            local.title = ("Offline copy · " + local.title).slice(0, 100);
+          }
+          if (sessionId === from) {
+            sessionId = to;
+            chatConsent = false;
+            chatCards.clear();
+          }
+        }
+        save();
+      }
     } catch {
       cloud = { phase: "unavailable", message: "Could not reach cloud sync." };
     } finally {
