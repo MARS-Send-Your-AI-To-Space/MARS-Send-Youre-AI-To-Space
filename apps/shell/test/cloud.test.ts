@@ -28,7 +28,10 @@ test("offline forks are preserved once and stale sends cannot replace a differen
     await saveTurn(path, chat, 0);
     const first = await mergeHistory(path, [remote]);
     expect(first.forks).toEqual([
-      { from: chat.id, to: first.chats.find((c) => c.id !== chat.id)?.id },
+      {
+        from: chat.id,
+        to: first.chats.find((c) => c.id !== chat.id)?.id ?? "",
+      },
     ]);
     const { chats: merged, forks } = await mergeHistory(path, [remote]);
     expect(forks).toEqual([]);
@@ -51,6 +54,13 @@ test("offline forks are preserved once and stale sends cannot replace a differen
       ),
     ).rejects.toThrow();
     expect(await readHistory(path)).toHaveLength(2);
+    await mergeHistory(
+      path,
+      Array.from({ length: 48 }, () => ({ ...chat, id: randomUUID() })),
+    );
+    expect(await saveTurn(path, { ...chat, id: randomUUID() }, 0)).toHaveLength(
+      51,
+    );
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -15,7 +15,7 @@ import {
 } from "../shared/assistant";
 import { CHAT_MODEL_ID } from "../shared/chat-model";
 import type { ModelHealth, ProviderIssue, SetupSummary } from "../shared/setup";
-import { readHistory, saveTurn } from "./assistant-history";
+import { LOCAL_CHAT_LIMIT, readHistory, saveTurn } from "./assistant-history";
 import { type ActiveChatProviderTarget, detectApiKeyInText } from "./model-key";
 import type { SetupJournal } from "./setup-journal";
 
@@ -310,10 +310,10 @@ export function createAssistant(options: Options) {
             error:
               "A reply was added in another window. Review the conversation before sending your draft.",
           };
-        if (!existing && sessions.length >= 50)
+        if (!existing && sessions.length >= LOCAL_CHAT_LIMIT)
           return {
             ok: false,
-            error: "This workspace has reached its 50 conversation limit.",
+            error: `This workspace has reached its ${LOCAL_CHAT_LIMIT} conversation limit.`,
           };
         if ((existing?.messages.length ?? 0) > 98)
           return {

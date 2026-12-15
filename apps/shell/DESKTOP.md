@@ -117,7 +117,8 @@ one library. Choose a different local profile and email for a separate library.
 - Sync runs on connection, periodically while using the workspace, and via
   **Sync now**. Check Profile before switching devices. The shared library
   is bounded to 50 chats, 200 task summaries and about 8 MB. An exceeded
-  limit or a detected provider key pauses uploads; local work remains usable.
+  limit or a detected provider key pauses uploads; local history holds up to
+  100 chats so even a full import leaves space for new conversations.
 - **Turn off on this device** removes the saved login, not local history,
   the identity binding or the server copy. Only the original identity and
   project can reconnect. The refresh token uses the OS key store where

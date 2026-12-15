@@ -7,6 +7,8 @@ import {
   AssistantSessionSchema,
 } from "../shared/assistant";
 
+export const LOCAL_CHAT_LIMIT = 100;
+
 const schema =
   "CREATE TABLE IF NOT EXISTS chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL)";
 
@@ -57,7 +59,7 @@ export async function saveTurn(
       (previous &&
         JSON.stringify(previous.messages) !==
           JSON.stringify(updated.messages.slice(0, previousLength))) ||
-      (!previous && fresh.length >= 50)
+      (!previous && fresh.length >= LOCAL_CHAT_LIMIT)
     ) {
       return null;
     }
