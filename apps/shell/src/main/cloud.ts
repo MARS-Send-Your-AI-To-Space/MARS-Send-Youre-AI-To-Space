@@ -270,11 +270,21 @@ export async function openCloud(options: Options) {
     checkProject();
     signIn = new AbortController();
     const timeout = AbortSignal.timeout(180000);
-    const signals = [signIn.signal, timeout];
+    const signals = [signIn.signal];
     if (context.signal) signals.push(context.signal);
     const signal = AbortSignal.any(signals);
     try {
-      const body = await browserCode(origin, provider, oauth.open, signal);
+      const body = await browserCode(
+        origin,
+        provider,
+        oauth.open,
+        AbortSignal.any([signal, timeout]),
+      ).catch((error: unknown) => {
+        if (timeout.aborted)
+          throw new Problem("Browser sign-in timed out. Try again.");
+        throw error;
+      });
+      signal.throwIfAborted();
       checkProject();
       const session = tokenSchema.parse(
         await api("/auth/v1/token?grant_type=pkce", body),
@@ -289,8 +299,6 @@ export async function openCloud(options: Options) {
       await accept(session, workspace);
     } catch (e) {
       if (e instanceof Problem) throw e;
-      if (timeout.aborted)
-        throw new Problem("Browser sign-in timed out. Try again.");
       if (signal.aborted) throw new Problem("Sign-in cancelled.");
       throw new Problem(
         "Browser sign-in did not finish. Try again or use an email code.",
