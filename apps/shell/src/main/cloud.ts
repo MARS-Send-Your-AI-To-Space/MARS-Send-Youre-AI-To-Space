@@ -106,6 +106,14 @@ export function cloudOrigin(value: string | undefined) {
 
 class Problem extends Error {}
 
+export function serializeSnapshot(payload: z.infer<typeof snapshot>) {
+  return JSON.stringify(payload, (_name, value: unknown) => {
+    if (typeof value === "string" && detectApiKeyInText(value))
+      throw new Problem("Sync paused: session text looks like a provider key.");
+    return value;
+  });
+}
+
 export async function openCloud(options: Options) {
   const { directory, origin, cipher } = options;
   const file = join(directory, "cloud-account.json");
@@ -284,11 +292,7 @@ export async function openCloud(options: Options) {
       if (!parsed.success)
         throw new Problem("Sync paused. Check the session limits.");
       const payload = parsed.data;
-      const raw = JSON.stringify(payload);
-      if (detectApiKeyInText(raw))
-        throw new Problem(
-          "Sync paused: session text looks like a provider key.",
-        );
+      const raw = serializeSnapshot(payload);
       if (Buffer.byteLength(raw) > 8000000)
         throw new Problem("Sync paused: sessions exceed 8 MB.");
       context.signal?.throwIfAborted();

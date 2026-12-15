@@ -12,7 +12,7 @@ import {
   readHistory,
   saveTurn,
 } from "../src/main/assistant-history";
-import { cloudOrigin, openCloud } from "../src/main/cloud";
+import { cloudOrigin, openCloud, serializeSnapshot } from "../src/main/cloud";
 import type { AssistantSession } from "../src/shared/assistant";
 
 const turn = (content: string): AssistantSession["messages"] => [
@@ -259,3 +259,17 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
   },
   30000,
 );
+
+test("check session fields before JSON escaping changes a line boundary", () => {
+  const key = "sk-" + "x".repeat(28);
+  const task = {
+    id: "f".repeat(64),
+    title: "Test",
+    request: "example\n" + key,
+    status: "pending",
+    revision: 1,
+  };
+  expect(() =>
+    serializeSnapshot({ version: 1, chats: [], tasks: [task] }),
+  ).toThrow("provider key");
+});
