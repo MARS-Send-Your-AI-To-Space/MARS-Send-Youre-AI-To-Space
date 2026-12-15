@@ -272,13 +272,21 @@ async function replacePrivate(path: string, contents: string | Buffer) {
 export async function loadProviderKeys(options: {
   keysFile: string;
   legacyOpenRouterKeyFile: string;
-  cipher?: KeyCipher | undefined;
+  getCipher: () => KeyCipher | undefined;
 }): Promise<Record<string, string>> {
   const keys: Record<string, string> = {};
-  if (!options.cipher) return keys;
+  // Even checking encryption availability can prompt for Keychain access.
+  let cipher: KeyCipher | null | undefined;
+  const readEncrypted = async (path: string) => {
+    if (cipher === null) return "";
+    const data = await readFile(path);
+    if (!data.length) return "";
+    cipher ??= options.getCipher() ?? null;
+    return cipher?.decryptString(data) ?? "";
+  };
   try {
-    const raw = options.cipher.decryptString(await readFile(options.keysFile));
-    const parsed = StoredKeysSchema.safeParse(JSON.parse(raw));
+    const raw = await readEncrypted(options.keysFile);
+    const parsed = StoredKeysSchema.safeParse(raw ? JSON.parse(raw) : null);
     if (parsed.success) {
       for (const [id, value] of Object.entries(parsed.data.keys)) {
         if (value.trim()) keys[id] = value;
@@ -289,9 +297,7 @@ export async function loadProviderKeys(options: {
   }
   if (!keys.openrouter) {
     try {
-      const legacy = options.cipher.decryptString(
-        await readFile(options.legacyOpenRouterKeyFile),
-      );
+      const legacy = await readEncrypted(options.legacyOpenRouterKeyFile);
       if (legacy.trim()) keys.openrouter = legacy;
     } catch {
       // Missing or unreadable legacy key file.

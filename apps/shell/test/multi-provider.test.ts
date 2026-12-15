@@ -127,6 +127,28 @@ test("detectApiKeyInText catches leaked keys across providers", () => {
   );
 });
 
+test("startup only checks secure storage when there is data to decrypt", async () => {
+  const dir = await tempDir();
+  let checks = 0;
+  const options = {
+    keysFile: join(dir, "provider-keys.bin"),
+    legacyOpenRouterKeyFile: join(dir, "openrouter-key.bin"),
+    getCipher: () => {
+      checks++;
+      return undefined;
+    },
+  };
+  expect(await loadProviderKeys(options)).toEqual({});
+  await writeFile(options.keysFile, "");
+  expect(await loadProviderKeys(options)).toEqual({});
+  expect(checks).toBe(0);
+
+  await writeFile(options.keysFile, "encrypted");
+  await writeFile(options.legacyOpenRouterKeyFile, "legacy");
+  expect(await loadProviderKeys(options)).toEqual({});
+  expect(checks).toBe(1);
+});
+
 test("encrypted multi-provider key store migrates legacy OpenRouter key and persists multiple keys", async () => {
   const dir = await tempDir();
   const keysFile = join(dir, "provider-keys.bin");
@@ -140,7 +162,7 @@ test("encrypted multi-provider key store migrates legacy OpenRouter key and pers
   const migrated = await loadProviderKeys({
     keysFile,
     legacyOpenRouterKeyFile: legacyFile,
-    cipher: xorCipher,
+    getCipher: () => xorCipher,
   });
   expect(migrated).toEqual({
     openrouter: "sk-or-v1-legacy-key-1234567890",
@@ -165,7 +187,7 @@ test("encrypted multi-provider key store migrates legacy OpenRouter key and pers
   const reloaded = await loadProviderKeys({
     keysFile,
     legacyOpenRouterKeyFile: legacyFile,
-    cipher: xorCipher,
+    getCipher: () => xorCipher,
   });
   expect(reloaded).toEqual({
     openrouter: "sk-or-v1-legacy-key-1234567890",

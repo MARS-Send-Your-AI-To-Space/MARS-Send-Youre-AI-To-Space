@@ -157,7 +157,7 @@ export async function createDesktop(
   const providerKeys = await loadProviderKeys({
     keysFile,
     legacyOpenRouterKeyFile: keyFile,
-    cipher: canStoreKey(safeStorage) ? safeStorage : undefined,
+    getCipher: () => (canStoreKey(safeStorage) ? safeStorage : undefined),
   });
   let customProviders: CustomProviderMetadata[] =
     await loadCustomProviders(customProvidersFile);
