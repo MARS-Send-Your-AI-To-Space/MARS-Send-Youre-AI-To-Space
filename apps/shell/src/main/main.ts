@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   app,
   BrowserWindow,
@@ -71,7 +73,17 @@ const teamChat = createDesktopTeamChat(process.env, () => {
   return root ? [root] : [];
 });
 delete process.env.MARS_DESKTOP_TEAM_TOKEN;
-const managed = app.isPackaged && !explicitConnection();
+const connectionPath = explicitConnection();
+const managed = app.isPackaged && !connectionPath;
+// An attached workbench must neither contend for the managed app's lock
+// nor read its profile. Electron keys the instance lock by userData.
+if (app.isPackaged && connectionPath) {
+  const id = createHash("sha256").update(resolve(connectionPath)).digest("hex");
+  const profile = join(app.getPath("userData"), "attached", id);
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+}
 const primary = !app.isPackaged || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 let mainWindow: BrowserWindow | undefined;
@@ -140,7 +152,11 @@ function configureSession(target: Electron.Session) {
 let openingWorkspace = false;
 app.on("ready", async () => {
   if (!primary) return;
-  Menu.setApplicationMenu(null);
+  Menu.setApplicationMenu(
+    process.platform === "darwin"
+      ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }])
+      : null,
+  );
   const root = app.getPath("userData");
   let active: Account | undefined;
   const loginSession = session.fromPartition("mars-login");

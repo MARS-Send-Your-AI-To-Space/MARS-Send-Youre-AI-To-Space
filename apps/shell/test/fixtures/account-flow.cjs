@@ -24,10 +24,39 @@ async function verify(window) {
     return;
   }
   assert.equal(contents.getURL(), "mars-shell://app/index.html");
+  if (step === "attach") {
+    assert.equal(await run("typeof marsAccount"), "undefined");
+    assert.equal(await run("localStorage.getItem('legacy')"), null);
+    assert.notEqual(app.getPath("userData"), process.env.MANAGED_PROFILE);
+    console.log("ATTACHED_OK");
+    app.quit();
+    return;
+  }
   if (step === "enroll") {
     assert.equal(await run("marsAccount.current()"), null);
     await run("localStorage.setItem('legacy','draft')");
     assert.equal(await run("marsAccount.enroll()"), "Ada");
+    const { promisify } = require("node:util");
+    const execFile = promisify(require("node:child_process").execFile);
+    const profile = app.getPath("userData");
+    const result = await execFile(
+      process.execPath,
+      [
+        __filename,
+        "--disable-gpu",
+        `--user-data-dir=${profile}`,
+        `--connection=${profile}/fixture.json`,
+      ],
+      {
+        env: {
+          ...process.env,
+          ACCOUNT_STEP: "attach",
+          MANAGED_PROFILE: profile,
+        },
+        timeout: 10000,
+      },
+    );
+    assert.match(result.stdout, /ATTACHED_OK/);
   } else {
     assert.equal(
       await run("marsAccount.current()"),
