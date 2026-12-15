@@ -66,6 +66,22 @@ test("offline forks are preserved once and stale sends cannot replace a differen
   }
 });
 
+test("a remote continuation preserves the original local prefix", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-prefix-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const chat = { id: randomUUID(), title: "Test", messages: turn("A\0B") };
+    await saveTurn(path, chat, 0);
+    const remote = { ...chat, messages: [...turn("A�B"), ...turn("C")] };
+    await mergeHistory(path, [remote]);
+    expect(await readHistory(path)).toEqual([
+      { ...chat, messages: [...chat.messages, ...turn("C")] },
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("cloud configuration fails closed, and a local username alone never syncs", async () => {
   expect(cloudOrigin("https://demo.supabase.co/")).toBe(
     "https://demo.supabase.co",

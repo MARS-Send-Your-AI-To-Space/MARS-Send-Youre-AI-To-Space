@@ -131,7 +131,15 @@ export function mergeHistory(
             id,
             title: ("Offline copy · " + here.title).slice(0, 100),
           });
-        } else if (common === remote.messages.length) continue;
+        } else {
+          if (common < remote.messages.length) {
+            put({
+              ...here,
+              messages: [...here.messages, ...remote.messages.slice(common)],
+            });
+          }
+          continue;
+        }
       }
       put(remote);
     }
