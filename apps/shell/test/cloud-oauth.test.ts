@@ -16,14 +16,14 @@ test("only configured supported providers can be shown", () => {
 test("browser sign-in ignores unrelated requests and handles denial and cancellation", async () => {
   const controller = new AbortController();
   let status = 0;
-  let scopes: string | null = null;
+  let scopes = "";
   await expect(
     browserCode(
       "https://example.invalid",
       "azure",
       async (url) => {
         const params = new URL(url).searchParams;
-        scopes = params.get("scopes");
+        scopes = params.get("scopes") ?? "";
         const redirect = String(params.get("redirect_to"));
         status = (await fetch(redirect + "-other?code=test")).status;
         await fetch(redirect + "?error=access_denied");
