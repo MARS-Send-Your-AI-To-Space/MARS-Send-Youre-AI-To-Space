@@ -118,6 +118,9 @@ type ModelSettings = {
   editFormat?: MarsEditFormat;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   limits?: LiveLimits;
+  // Prior scored trials by task id (from --resume): reused verbatim so a
+  // capped pilot never spends budget re-answering a finished case.
+  resume?: Record<string, NonNullable<Row["trial"]>>;
 };
 
 export type LiveLimits = { maxRequests: number; callsPerMinute: number };
@@ -204,6 +207,48 @@ export function unscoredTrial<T extends { solved: boolean | null }>(
   return trial.solved === true
     ? trial
     : { ...trial, solved: null, category: null };
+}
+
+// The pilot preselects the first 12 task ids in lexicographic order, fixed
+// before scoring and independent of any result.
+export const PILOT_SIZE = 12;
+
+// Resolves --pilot / --tasks into a concrete, deduplicated selection and the
+// omitted ids — computed before filtering, so they are always reported.
+export function selectRealBugTasks(
+  allIds: string[],
+  options: { pilot?: boolean; tasks?: string },
+) {
+  if (options.pilot && options.tasks !== undefined)
+    throw new Error("Use either --pilot or --tasks, not both");
+  const requested = options.pilot
+    ? [...allIds].sort().slice(0, PILOT_SIZE)
+    : options.tasks !== undefined
+      ? options.tasks
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : undefined;
+  if (!requested) return undefined;
+  if (!requested.length) throw new Error("--tasks must list at least one id");
+  const known = new Set(allIds);
+  for (const id of requested)
+    if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
+  const chosen = [...new Set(requested)].sort();
+  const omitted = allIds.filter((id) => !chosen.includes(id));
+  return { chosen, omitted };
+}
+
+export function formatSelectionMessage(selection: {
+  chosen: string[];
+  omitted: string[];
+}) {
+  return (
+    `Preselected tasks: ${selection.chosen.join(", ")}` +
+    (selection.omitted.length
+      ? ` (omitted: ${selection.omitted.join(", ")})`
+      : "")
+  );
 }
 
 // True when the provider never delivered anything usable: a rejection
@@ -403,6 +448,10 @@ type Row = {
     agent: Omit<Awaited<ReturnType<typeof runRealBugAgent>>, "content"> | null;
     verifier: Verification;
     elapsed_ms: number;
+    // Live only: provider HTTP requests this trial consumed, retries included.
+    requests?: number;
+    // Live only: true when carried over from a prior report via --resume.
+    resumed?: boolean;
   };
   replay?: {
     explicit_root: boolean;
@@ -482,13 +531,25 @@ export async function runRealBugSuite(
     if (mode.kind === "live" && oraclesValidated)
       for (const item of prepared) {
         if (metered?.exhausted()) break;
+        const prior = mode.model.resume?.[item.task.task_id];
+        if (prior && typeof prior.solved === "boolean") {
+          // Already scored in an earlier run: carry it over untouched
+          // instead of spending capped budget on it again.
+          item.row.trial = { ...prior, resumed: true };
+          continue;
+        }
         const rejectionsBefore = metered?.rejections() ?? 0;
+        const requestsBefore = metered?.count() ?? 0;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
+        item.row.trial = {
+          ...item.row.trial,
+          requests: (metered?.count() ?? 0) - requestsBefore,
+        };
         // A rejection is infrastructural only when the trial actually hit an
         // unrecovered HTTP/transport failure; malformed model replies arrive
         // as HTTP 200 and stay scored.

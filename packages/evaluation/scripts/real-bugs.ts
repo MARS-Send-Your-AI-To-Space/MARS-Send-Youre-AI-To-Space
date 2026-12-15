@@ -4,7 +4,12 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { assertLearningHoldout } from "../src/learning-suite";
 import { loadRealBugSuite } from "../src/real-bug-suite";
-import { resolveRealBugProvider, runRealBugSuite } from "../src/real-bugs";
+import {
+  formatSelectionMessage,
+  resolveRealBugProvider,
+  runRealBugSuite,
+  selectRealBugTasks,
+} from "../src/real-bugs";
 
 const help = `Usage: bun packages/evaluation/scripts/real-bugs.ts (--dry-run | --replay | --live)
   --repos DIR --out FILE
@@ -12,13 +17,10 @@ const help = `Usage: bun packages/evaluation/scripts/real-bugs.ts (--dry-run | -
   Optional: --max-tokens N --timeout-ms N --context-window N --seed N
             --training-lineage FILE --lineage-sha256 SHA256
             --tasks CSV (preselected task ids; default: whole suite)
+            --resume FILE (prior live report; scored trials are carried over)
             Live pacing: --max-requests N (default 50, hard cap incl. retries)
             --calls-per-minute N (default 20)
 `;
-
-// The pilot preselects the first 12 task ids in lexicographic order, fixed
-// before scoring and independent of any result; the omitted id is reported.
-export const PILOT_SIZE = 12;
 
 async function main() {
   const { values } = parseArgs({
@@ -40,6 +42,7 @@ async function main() {
       "timeout-ms": { type: "string", default: "180000" },
       "context-window": { type: "string", default: "65536" },
       seed: { type: "string", default: "42" },
+      resume: { type: "string" },
       "training-lineage": { type: "string" },
       "lineage-sha256": { type: "string" },
       pilot: { type: "boolean" },
@@ -60,37 +63,20 @@ async function main() {
   )
     throw new Error(help);
   const suite = await loadRealBugSuite();
-  const selection = values.pilot
-    ? suite.manifest.tasks
-        .map(({ task_id }) => task_id)
-        .sort()
-        .slice(0, PILOT_SIZE)
-    : values.tasks !== undefined
-      ? values.tasks
-          .split(",")
-          .map((id) => id.trim())
-          .filter(Boolean)
-      : undefined;
-  if (values.pilot && values.tasks !== undefined)
-    throw new Error("Use either --pilot or --tasks, not both");
+  const selection = selectRealBugTasks(
+    suite.manifest.tasks.map(({ task_id }) => task_id),
+    {
+      ...(values.pilot ? { pilot: true } : {}),
+      ...(values.tasks !== undefined ? { tasks: values.tasks } : {}),
+    },
+  );
   if (selection) {
-    if (!selection.length) throw new Error("--tasks must list at least one id");
-    const known = new Set(suite.manifest.tasks.map(({ task_id }) => task_id));
-    for (const id of selection)
-      if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
-    const chosen = new Set(selection);
-    // Computed before filtering, so the promised omitted ids are reported.
-    const omitted = suite.manifest.tasks
-      .map(({ task_id }) => task_id)
-      .filter((task_id) => !chosen.has(task_id));
+    const chosen = new Set(selection.chosen);
     suite.manifest = {
       ...suite.manifest,
       tasks: suite.manifest.tasks.filter(({ task_id }) => chosen.has(task_id)),
     };
-    console.log(
-      `Preselected tasks: ${[...chosen].sort().join(", ")}` +
-        (omitted.length ? ` (omitted: ${omitted.join(", ")})` : ""),
-    );
+    console.log(formatSelectionMessage(selection));
   }
   const lineage = values["training-lineage"];
   const lineageSha = values["lineage-sha256"];
@@ -98,6 +84,35 @@ async function main() {
     if (!lineage || !lineageSha)
       throw new Error("Supply both --training-lineage and --lineage-sha256");
     assertLearningHoldout(suite, await readFile(lineage, "utf8"), lineageSha);
+  }
+
+  // Carry scored trials over from a prior capped run so retries never
+  // re-spend the request budget on already-answered cases. Unscored entries
+  // (provider rejections, cap interruptions) are retried.
+  type PriorReport = Awaited<ReturnType<typeof runRealBugSuite>>;
+  let resume:
+    | Record<string, NonNullable<PriorReport["tasks"][number]["trial"]>>
+    | undefined;
+  if (values.resume && values.live) {
+    const raw = JSON.parse(await readFile(values.resume, "utf8"));
+    const prior = z
+      .object({
+        schema: z.literal("mars.real-bug-report/v1"),
+        tasks: z.array(
+          z.object({
+            task_id: z.string(),
+            trial: z
+              .object({ solved: z.boolean().nullable() })
+              .nullable()
+              .optional(),
+          }),
+        ),
+      })
+      .parse(raw) as PriorReport;
+    resume = {};
+    for (const row of prior.tasks)
+      if (row.trial && typeof row.trial.solved === "boolean")
+        resume[row.task_id] = row.trial;
   }
 
   const live = values.live
@@ -143,6 +158,7 @@ async function main() {
           env: process.env,
           pricing,
           seed,
+          ...(resume && Object.keys(resume).length ? { resume } : {}),
           contextWindow: positive.parse(values["context-window"]),
           limits: {
             maxRequests: positive.parse(values["max-requests"]),
@@ -178,9 +194,13 @@ async function main() {
   console.log(
     `Oracle controls: ${valid}/${report.total} red on parent and green with upstream fix`,
   );
+  if (values.replay)
+    console.log(
+      "Scripted replay: applies the known upstream patches to exercise the harness and edit tools — never a model score.",
+    );
   if (live || values.replay)
     console.log(
-      `${values.replay ? "Scripted replay (not live)" : "Live"}: ${report.solved}/${report.expected_trials} solved; ${report.scored} scored`,
+      `${values.replay ? "Scripted replay (simulated, no model)" : "Live model"}: ${report.solved}/${report.expected_trials} solved; ${report.scored} scored`,
     );
   if (live)
     console.log(

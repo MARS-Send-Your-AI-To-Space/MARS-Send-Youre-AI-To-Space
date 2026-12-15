@@ -5,12 +5,71 @@ import { join } from "node:path";
 import { loadRealBugSuite } from "./real-bug-suite";
 import {
   classifyRealBugFailure,
+  formatSelectionMessage,
   isProviderRejection,
+  PILOT_SIZE,
   resolveRealBugProvider,
   retryAfterSeconds,
   runRealBugAgent,
+  selectRealBugTasks,
   unscoredTrial,
 } from "./real-bugs";
+
+test("task selection is preselection-order stable and reports omissions", async () => {
+  const ids = ["b-two", "a-one", "c-three"];
+  // --pilot takes the first ids in lexicographic order, fixed before scoring.
+  const pilot = selectRealBugTasks(ids, { pilot: true });
+  expect(pilot?.chosen).toEqual(ids.sort().slice(0, PILOT_SIZE));
+  expect(pilot?.omitted).toEqual([]);
+  // --tasks deduplicates repeats and reports every omitted id.
+  const explicit = selectRealBugTasks(ids, { tasks: "a-one, a-one ,c-three" });
+  expect(explicit?.chosen).toEqual(["a-one", "c-three"]);
+  expect(explicit?.omitted).toEqual(["b-two"]);
+  expect(formatSelectionMessage(explicit!)).toBe(
+    "Preselected tasks: a-one, c-three (omitted: b-two)",
+  );
+  expect(() =>
+    selectRealBugTasks(ids, { pilot: true, tasks: "a-one" }),
+  ).toThrow("either --pilot or --tasks");
+  expect(() => selectRealBugTasks(ids, { tasks: " , " })).toThrow(
+    "at least one id",
+  );
+  expect(() => selectRealBugTasks(ids, { tasks: "nope" })).toThrow(
+    "Unknown task: nope",
+  );
+});
+
+test("tool use, tool errors or edits disqualify provider-rejection classification", () => {
+  const base = {
+    solved: false as boolean | null,
+    agent: {
+      failureCode: "provider_error",
+      usage: { output_tokens: 0 },
+      editCalls: 0,
+      toolErrors: [] as string[],
+      toolCalls: {} as Record<string, number>,
+    },
+  };
+  expect(isProviderRejection(base)).toBe(true);
+  expect(
+    isProviderRejection({
+      ...base,
+      agent: { ...base.agent, editCalls: 1 },
+    }),
+  ).toBe(false);
+  expect(
+    isProviderRejection({
+      ...base,
+      agent: { ...base.agent, toolErrors: ["mars_edit"] },
+    }),
+  ).toBe(false);
+  expect(
+    isProviderRejection({
+      ...base,
+      agent: { ...base.agent, toolCalls: { mars_grep: 1 } },
+    }),
+  ).toBe(false);
+});
 
 test("replay regions are unique as raw substrings, even for pure insertions", async () => {
   const { editRegion } = await import("./real-bug-replay");

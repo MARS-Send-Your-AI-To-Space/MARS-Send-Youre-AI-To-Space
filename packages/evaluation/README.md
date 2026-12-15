@@ -48,7 +48,16 @@ Live runs are paced and capped: `--calls-per-minute` (default 20) spaces
 provider calls and `--max-requests` (default 50) is a hard cap on total
 provider HTTP requests, retries included — the run errors rather than exceed
 quota. The report records the actual request count under `model.requests`,
-separate from scripted replay, which never touches the network.
+separate from scripted replay, which never touches the network. Transient
+upstream 429s are retried at most twice, honoring `Retry-After` (integer or
+HTTP-date, never truncated; cooldowns beyond 30s end retrying rather than
+outlive the trial timeout), each retry inside the same cap and pacing. A
+trial stopped by the cap or rejected before any answer was generated is
+unscored, excluded from failure totals, and counted separately as
+`provider_errors`; each trial records the requests it consumed. With
+`--resume FILE` a capped pilot continues from a prior report: trials already
+scored are carried over untouched (`resumed: true`), so the remaining budget
+is spent only on unanswered cases.
 
 `--replay` supplies a deterministic script, not an LLM. It already knows
 the upstream edit, but must find the path via MARS search, read the edit
@@ -74,9 +83,12 @@ In the [measured offline run](fixtures/real-bug-replay-results.json), explicit-r
 searches failed in all 21 trials before root normalization, versus none afterward.
 Behavioral solves improved
 from 17/39 to 38/39; all 13 oracle controls passed in both runs. The remaining
-replace miss is an intentionally rejected ambiguous substring in the scripted
-edit for `multidict-copy`. These are runtime replay results, not live model
-solve rates or evidence of an improvement in model reasoning.
+replace miss was an ambiguous substring in the scripted edit for
+`multidict-copy` — replay construction now expands pure-insertion regions
+until they are unique as raw substrings, and the pilot replay is 36/36.
+**Replay applies the known upstream patches to exercise the harness and edit
+tools; it is never a model score.** These are runtime replay results, not
+live model solve rates or evidence of an improvement in model reasoning.
 
 ## Harbor adapter architecture
 
