@@ -141,7 +141,11 @@ const resumedTrialSchema = z
       .nullable(),
     changed: z.boolean(),
     elapsed_ms: z.number(),
-    verifier: z.object({ status: z.enum(["passed", "failed", "error"]) }),
+    verifier: z
+      .object({ status: z.enum(["passed", "failed", "error"]) })
+      // Keep the complete grading evidence (exit_code, stdout, stderr):
+      // validation keys on status; nothing else is stripped.
+      .passthrough(),
   })
   // Keep the rest of the evidence (agent detail, request counts) intact:
   // validation checks the fields scoring relies on; nothing else is stripped.

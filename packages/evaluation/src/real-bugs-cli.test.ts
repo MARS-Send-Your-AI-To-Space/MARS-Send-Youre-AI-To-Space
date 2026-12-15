@@ -130,6 +130,21 @@ test.skipIf(!canRun)(
       );
       expect(report2.tasks[0].trial.resumed).toBe(true);
       expect(report2.tasks[0].trial.solved).toBe(report1.tasks[0].trial.solved);
+      // Complete grading evidence survives the round trip: verifier
+      // exit_code/stdout/stderr and agent detail are preserved verbatim.
+      const evidence = report2.tasks[0].trial;
+      expect(evidence.verifier.exit_code).toBe(
+        report1.tasks[0].trial.verifier.exit_code,
+      );
+      expect(evidence.verifier.stdout).toBe(
+        report1.tasks[0].trial.verifier.stdout,
+      );
+      expect(evidence.verifier.stderr).toBe(
+        report1.tasks[0].trial.verifier.stderr,
+      );
+      expect(evidence.agent?.usage).toEqual(
+        report1.tasks[0].trial.agent?.usage,
+      );
       expect(report2.model.requests).toBe(0);
       expect(report2.model.resumed_requests).toBe(scoredRequests);
       expect(report2.model.cumulative_requests).toBe(scoredRequests);
