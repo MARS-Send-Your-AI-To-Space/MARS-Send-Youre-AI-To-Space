@@ -176,6 +176,9 @@ export const realBugReportSchema = z.object({
       budget: budgetSchema,
       pricing: pricingSchema,
       cumulative_requests: z.number().optional(),
+      // Older live reports predate cumulative counting but still recorded
+      // per-run requests; either anchors the resumed meter.
+      requests: z.number().optional(),
     })
     .nullable(),
   tasks: z.array(

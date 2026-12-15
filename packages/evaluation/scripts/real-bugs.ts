@@ -181,10 +181,14 @@ async function main() {
           for (const row of priorReport.tasks)
             if (row.trial && typeof row.trial.solved === "boolean")
               resume[row.task_id] = row.trial;
-          resumeOpts = {
-            resume,
-            resumedRequests: priorReport.model?.cumulative_requests ?? 0,
-          };
+          const priorRequests =
+            priorReport.model?.cumulative_requests ??
+            priorReport.model?.requests;
+          if (priorRequests === undefined)
+            throw new Error(
+              "--resume report records no request count; the capped budget cannot be continued safely",
+            );
+          resumeOpts = { resume, resumedRequests: priorRequests };
         }
         return {
           provider,
