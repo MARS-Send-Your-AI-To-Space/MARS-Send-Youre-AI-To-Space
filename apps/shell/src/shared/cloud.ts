@@ -1,6 +1,15 @@
 export const CLOUD_CHANNEL = "mars:session-sync";
+export const providers = ["google", "github", "apple", "azure"] as const;
+export type CloudProvider = (typeof providers)[number];
+export const providerLabels: Record<CloudProvider, string> = {
+  google: "Google",
+  github: "GitHub",
+  apple: "Apple",
+  azure: "Microsoft",
+};
 export type CloudRequest =
-  | { action: "status" | "sync" | "disconnect" }
+  | { action: "status" | "sync" | "disconnect" | "cancelOAuth" }
+  | { action: "oauth"; provider: CloudProvider; workspace: string }
   | { action: "email"; email: string }
   | { action: "verify"; code: string; workspace: string };
 
@@ -14,6 +23,7 @@ export type CloudTask = {
 export type CloudState = {
   phase: "unavailable" | "off" | "code" | "connected" | "other";
   message: string;
+  providers?: CloudProvider[];
   tasks?: CloudTask[];
 };
 export interface CloudApi {
