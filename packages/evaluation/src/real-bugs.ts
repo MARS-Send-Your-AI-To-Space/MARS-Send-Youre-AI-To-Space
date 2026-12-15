@@ -121,7 +121,77 @@ type ModelSettings = {
   // Prior scored trials by task id (from --resume): reused verbatim so a
   // capped pilot never spends budget re-answering a finished case.
   resume?: Record<string, NonNullable<Row["trial"]>>;
+  // Requests the prior run already consumed against the same capped budget;
+  // the meter starts here so resume never resets into a fresh budget.
+  resumedRequests?: number;
 };
+
+// What a prior live report must agree with before its scores can be resumed:
+// the suite revision and split, and every live setting that could change what
+// a score means. Anything else would mix stale or foreign scores into a pilot.
+export function validateResumeReport(
+  prior: {
+    suite_sha256: string;
+    split_id: string;
+    model: {
+      model: string;
+      baseUrl: string;
+      seed: number;
+      context_window: number;
+      budget: Budget;
+      pricing: ModelConfig["pricing"];
+    } | null;
+  },
+  current: {
+    suite_sha256: string;
+    split_id: string;
+    model: {
+      model: string;
+      baseUrl: string;
+      seed: number;
+      context_window: number;
+      budget: Budget;
+      pricing: ModelConfig["pricing"];
+    };
+  },
+) {
+  if (!prior.model) throw new Error("Resume report is not a live run");
+  const fields: [string, unknown, unknown][] = [
+    ["suite_sha256", prior.suite_sha256, current.suite_sha256],
+    ["split_id", prior.split_id, current.split_id],
+    ["model.model", prior.model.model, current.model.model],
+    ["model.baseUrl", prior.model.baseUrl, current.model.baseUrl],
+    ["model.seed", prior.model.seed, current.model.seed],
+    [
+      "model.context_window",
+      prior.model.context_window,
+      current.model.context_window,
+    ],
+  ];
+  for (const key of [
+    "max_tokens",
+    "max_usd",
+    "max_duration_ms",
+    "max_depth",
+    "max_concurrency",
+  ] as const)
+    fields.push([
+      `budget.${key}`,
+      prior.model.budget[key],
+      current.model.budget[key],
+    ]);
+  for (const key of ["free", "inputPerMTokUsd", "outputPerMTokUsd"] as const)
+    fields.push([
+      `pricing.${key}`,
+      prior.model.pricing[key],
+      current.model.pricing[key],
+    ]);
+  for (const [name, before, after] of fields)
+    if (before !== after)
+      throw new Error(
+        `Resume mismatch on ${name}: report has ${String(before)}, run wants ${String(after)}`,
+      );
+}
 
 export type LiveLimits = { maxRequests: number; callsPerMinute: number };
 
@@ -130,17 +200,22 @@ export type LiveLimits = { maxRequests: number; callsPerMinute: number };
 export function meteredFetch(
   limits: LiveLimits,
   inner?: (input: string, init?: RequestInit) => Promise<Response>,
+  // Requests already consumed by prior runs of the same capped budget, so a
+  // resumed pilot never resets into an accidental fresh budget.
+  initialCount = 0,
 ) {
   const base = inner ?? globalThis.fetch;
-  let count = 0;
+  let count = initialCount;
   let exhausted = false;
   let rejections = 0;
   let nextAt = 0;
   const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
   const fetch = async (input: string, init?: RequestInit) => {
     // Upstream 429s are transient shared-pool overload, not trial outcomes:
-    // retry up to twice, honoring Retry-After; every attempt counts against
-    // the same cap and pacing as a fresh request.
+    // retry once, honoring Retry-After; every attempt counts against the
+    // same cap and pacing as a fresh request. One retry keeps a recoverable
+    // blip from wasting a trial without burning scarce capped budget on a
+    // saturated pool.
     for (let attempt = 0; ; attempt++) {
       if (count >= limits.maxRequests) {
         exhausted = true;
@@ -160,7 +235,7 @@ export function meteredFetch(
         rejections++;
         throw cause;
       }
-      if (response.status !== 429 || attempt >= 2) {
+      if (response.status !== 429 || attempt >= 1) {
         // Only an unrecovered failure counts as a rejection: a 429 a retry
         // recovered from still delivered a model reply. A 200 whose stream
         // fails validation is a scored model failure, not a rejection.
@@ -474,6 +549,7 @@ export async function runRealBugSuite(
       ? meteredFetch(
           mode.model.limits ?? { maxRequests: 50, callsPerMinute: 20 },
           mode.model.fetch,
+          mode.model.resumedRequests ?? 0,
         )
       : undefined;
   const root = await mkdtemp(join(tmpdir(), "mars-real-bug-eval-"));
@@ -528,16 +604,17 @@ export async function runRealBugSuite(
         oracle.upstream_fix.status === "passed",
     );
     let providerErrors = 0;
-    if (mode.kind === "live" && oraclesValidated)
+    if (mode.kind === "live" && oraclesValidated) {
+      // Carry scored trials over before any live work so an early stop (cap
+      // or provider rejection) can never lose a prior score.
       for (const item of prepared) {
-        if (metered?.exhausted()) break;
         const prior = mode.model.resume?.[item.task.task_id];
-        if (prior && typeof prior.solved === "boolean") {
-          // Already scored in an earlier run: carry it over untouched
-          // instead of spending capped budget on it again.
+        if (prior && typeof prior.solved === "boolean")
           item.row.trial = { ...prior, resumed: true };
-          continue;
-        }
+      }
+      for (const item of prepared) {
+        if (item.row.trial) continue;
+        if (metered?.exhausted()) break;
         const rejectionsBefore = metered?.rejections() ?? 0;
         const requestsBefore = metered?.count() ?? 0;
         item.row.trial = await gradeTrial(
@@ -570,6 +647,7 @@ export async function runRealBugSuite(
         if (metered?.exhausted() && item.row.trial)
           item.row.trial = unscoredTrial(item.row.trial);
       }
+    }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
         const explicit_root = index % 2 === 0;
@@ -641,14 +719,27 @@ export async function runRealBugSuite(
               seed: mode.model.seed,
               pricing: mode.model.pricing,
               limits: mode.model.limits,
-              // Actual provider HTTP requests made, retries included; never
-              // conflated with scripted replay, which stays simulated.
-              requests: metered?.count() ?? 0,
+              // Provider HTTP requests made by this run, retries included;
+              // never conflated with scripted replay, which stays simulated.
+              requests:
+                (metered?.count() ?? 0) - (mode.model.resumedRequests ?? 0),
+              // Requests prior runs of this capped budget already consumed.
+              resumed_requests: mode.model.resumedRequests ?? 0,
+              // Cumulative spend against the same hard cap across all runs.
+              cumulative_requests: metered?.count() ?? 0,
             }
           : null,
       oracle_validated: oraclesValidated,
       solved,
       scored,
+      // Trials marked unscored for infrastructure reasons (cap interruption
+      // or provider rejection) — never counted as repair failures.
+      unscored: trials.filter(({ solved }) => solved === null).length,
+      // Tasks with no trial at all because the run stopped before reaching
+      // them; with scored and unscored this makes partial coverage explicit.
+      unrun:
+        rows.length -
+        rows.filter(({ trial, replay }) => trial || replay?.length).length,
       total: rows.length,
       expected_trials: expectedTrials,
       solve_rate: scored === expectedTrials ? solved / scored : null,

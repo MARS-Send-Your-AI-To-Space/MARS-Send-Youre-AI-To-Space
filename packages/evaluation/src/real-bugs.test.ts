@@ -13,6 +13,7 @@ import {
   runRealBugAgent,
   selectRealBugTasks,
   unscoredTrial,
+  validateResumeReport,
 } from "./real-bugs";
 
 test("task selection is preselection-order stable and reports omissions", async () => {
@@ -320,19 +321,19 @@ test("meteredFetch retries 429 honoring Retry-After within the same cap", async 
     async () => {
       calls++;
       return new Response("x", {
-        status: calls < 3 ? 429 : 200,
+        status: calls < 2 ? 429 : 200,
         headers: { "retry-after": "1" },
       });
     },
   );
   const res = await metered.fetch("https://x.invalid/");
   expect(res.status).toBe(200);
-  // Two rejected attempts plus the successful retry: three counted
-  // requests, but recovered 429s are not unrecovered rejections.
-  expect(calls).toBe(3);
-  expect(metered.count()).toBe(3);
+  // One rejected attempt plus the successful retry: two counted requests,
+  // but a recovered 429 is not an unrecovered rejection.
+  expect(calls).toBe(2);
+  expect(metered.count()).toBe(2);
   expect(metered.rejections()).toBe(0);
-  // A persistently limited upstream returns the 429 after two retries.
+  // A persistently limited upstream returns the 429 after the single retry.
   const stuck = meteredFetch(
     { maxRequests: 10, callsPerMinute: 600 },
     async () => {
@@ -345,8 +346,74 @@ test("meteredFetch retries 429 honoring Retry-After within the same cap", async 
   );
   const limited = await stuck.fetch("https://x.invalid/");
   expect(limited.status).toBe(429);
-  expect(stuck.count()).toBe(3);
+  expect(stuck.count()).toBe(2);
   expect(stuck.rejections()).toBe(1);
+});
+
+test("a resumed meter starts from prior spend, never a fresh budget", async () => {
+  const { meteredFetch } = await import("./real-bugs");
+  let calls = 0;
+  const metered = meteredFetch(
+    { maxRequests: 50, callsPerMinute: 600 },
+    async () => {
+      calls++;
+      return new Response("ok", { status: 200 });
+    },
+    48,
+  );
+  expect(metered.count()).toBe(48);
+  await metered.fetch("https://x.invalid/");
+  await metered.fetch("https://x.invalid/");
+  expect(calls).toBe(2);
+  await expect(metered.fetch("https://x.invalid/")).rejects.toThrow(
+    "Live request cap reached",
+  );
+  expect(calls).toBe(2);
+  expect(metered.count()).toBe(50);
+  expect(metered.exhausted()).toBe(true);
+});
+
+test("resume validation rejects mixed or stale scores", () => {
+  const budget = {
+    max_tokens: 200000,
+    max_usd: 0,
+    max_duration_ms: 180000,
+    max_depth: 0,
+    max_concurrency: 1,
+  };
+  const model = {
+    model: "vendor/model:free",
+    baseUrl: "https://openrouter.ai/api/v1",
+    seed: 42,
+    context_window: 65536,
+    budget,
+    pricing: { free: true },
+  };
+  const prior = { suite_sha256: "abc", split_id: "s1", model };
+  // Exact agreement validates.
+  validateResumeReport(prior, { suite_sha256: "abc", split_id: "s1", model });
+  expect(() =>
+    validateResumeReport(
+      { ...prior, model: null },
+      { suite_sha256: "abc", split_id: "s1", model },
+    ),
+  ).toThrow("not a live run");
+  // A different model, suite revision, seed, budget or pricing never mixes.
+  for (const changed of [
+    { ...prior, suite_sha256: "zzz" },
+    { ...prior, split_id: "s2" },
+    { ...prior, model: { ...model, model: "other/model" } },
+    { ...prior, model: { ...model, seed: 43 } },
+    { ...prior, model: { ...model, budget: { ...budget, max_tokens: 1 } } },
+    { ...prior, model: { ...model, pricing: { free: false } } },
+  ])
+    expect(() =>
+      validateResumeReport(changed, {
+        suite_sha256: "abc",
+        split_id: "s1",
+        model,
+      }),
+    ).toThrow("Resume mismatch");
 });
 
 test("cap-interrupted trials contribute neither score nor failure totals", () => {
@@ -435,8 +502,8 @@ test("retries honor HTTP-date cooldowns and never retry inside them", async () =
   );
   const res = await metered.fetch("https://x.invalid/");
   expect(res.status).toBe(429);
-  // Two retries, each waiting out the full cooldown.
-  expect(Date.now() - started).toBeGreaterThanOrEqual(1500);
+  // The single retry waited out the full cooldown before attempting.
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
   // A cooldown beyond five minutes is never violated: no retry at all.
   let calls = 0;
   const distant = meteredFetch(

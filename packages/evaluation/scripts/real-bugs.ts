@@ -9,6 +9,7 @@ import {
   resolveRealBugProvider,
   runRealBugSuite,
   selectRealBugTasks,
+  validateResumeReport,
 } from "../src/real-bugs";
 
 const help = `Usage: bun packages/evaluation/scripts/real-bugs.ts (--dry-run | --replay | --live)
@@ -88,31 +89,43 @@ async function main() {
 
   // Carry scored trials over from a prior capped run so retries never
   // re-spend the request budget on already-answered cases. Unscored entries
-  // (provider rejections, cap interruptions) are retried.
+  // (provider rejections, cap interruptions) are retried. The prior report
+  // must match this run's suite revision, split, model and every live
+  // setting, so stale or foreign scores can never mix into the pilot.
   type PriorReport = Awaited<ReturnType<typeof runRealBugSuite>>;
-  let resume:
-    | Record<string, NonNullable<PriorReport["tasks"][number]["trial"]>>
-    | undefined;
+  let priorReport: PriorReport | undefined;
+  if (values.resume && !values.live)
+    throw new Error("--resume only applies to --live runs");
   if (values.resume && values.live) {
     const raw = JSON.parse(await readFile(values.resume, "utf8"));
-    const prior = z
+    // Reject malformed prior evidence outright: a resumed score must carry
+    // the full trial record, not just a boolean.
+    priorReport = z
       .object({
         schema: z.literal("mars.real-bug-report/v1"),
         tasks: z.array(
           z.object({
             task_id: z.string(),
             trial: z
-              .object({ solved: z.boolean().nullable() })
+              .object({
+                solved: z.boolean().nullable(),
+                category: z
+                  .enum(["tool_use", "edits", "context", "verification"])
+                  .nullable(),
+                changed: z.boolean(),
+                elapsed_ms: z.number(),
+                verifier: z.object({
+                  status: z.enum(["passed", "failed", "error"]),
+                }),
+              })
               .nullable()
               .optional(),
           }),
         ),
       })
       .parse(raw) as PriorReport;
-    resume = {};
-    for (const row of prior.tasks)
-      if (row.trial && typeof row.trial.solved === "boolean")
-        resume[row.task_id] = row.trial;
+    if (priorReport.mode !== "live")
+      throw new Error("--resume report must come from a live run");
   }
 
   const live = values.live
@@ -153,12 +166,52 @@ async function main() {
               inputPerMTokUsd: rate.parse(input),
               outputPerMTokUsd: rate.parse(output),
             };
+        const budget = {
+          max_tokens: positive.parse(values["max-tokens"]),
+          max_usd: values.free ? 0 : finite.positive().parse(maxUsd),
+          max_duration_ms: positive.parse(values["timeout-ms"]),
+          max_depth: 0,
+          max_concurrency: 1,
+        };
+        let resumeOpts:
+          | {
+              resume: Record<
+                string,
+                NonNullable<PriorReport["tasks"][number]["trial"]>
+              >;
+              resumedRequests: number;
+            }
+          | undefined;
+        if (priorReport) {
+          validateResumeReport(priorReport, {
+            suite_sha256: suite.sha256,
+            split_id: suite.manifest.split_id,
+            model: {
+              ...provider,
+              budget,
+              context_window: positive.parse(values["context-window"]),
+              seed,
+              pricing,
+            },
+          });
+          const resume: Record<
+            string,
+            NonNullable<PriorReport["tasks"][number]["trial"]>
+          > = {};
+          for (const row of priorReport.tasks)
+            if (row.trial && typeof row.trial.solved === "boolean")
+              resume[row.task_id] = row.trial;
+          resumeOpts = {
+            resume,
+            resumedRequests: priorReport.model?.cumulative_requests ?? 0,
+          };
+        }
         return {
           provider,
           env: process.env,
           pricing,
           seed,
-          ...(resume && Object.keys(resume).length ? { resume } : {}),
+          ...resumeOpts,
           contextWindow: positive.parse(values["context-window"]),
           limits: {
             maxRequests: positive.parse(values["max-requests"]),
@@ -167,13 +220,7 @@ async function main() {
               .max(60)
               .parse(values["calls-per-minute"]),
           },
-          budget: {
-            max_tokens: positive.parse(values["max-tokens"]),
-            max_usd: values.free ? 0 : finite.positive().parse(maxUsd),
-            max_duration_ms: positive.parse(values["timeout-ms"]),
-            max_depth: 0,
-            max_concurrency: 1,
-          },
+          budget,
         };
       })()
     : undefined;
@@ -204,7 +251,14 @@ async function main() {
     );
   if (live)
     console.log(
-      `Actual provider requests (incl. retries): ${report.model?.requests ?? 0}; provider rejections (unscored): ${report.provider_errors ?? 0}`,
+      `Actual provider requests this run (incl. retries): ${report.model?.requests ?? 0}; cumulative across resumed runs: ${report.model?.cumulative_requests ?? 0}; provider rejections (unscored): ${report.provider_errors ?? 0}`,
+    );
+  if (live || values.replay)
+    console.log(
+      `Coverage: ${report.scored}/${report.expected_trials} scored, ${report.unscored} unscored (infrastructure, not repair failures), ${report.unrun} unrun` +
+        (report.scored !== report.expected_trials
+          ? " — PARTIAL pilot coverage; solve_rate is null and these counts are not a complete benchmark result"
+          : ""),
     );
   console.log(`Report: ${resolve(values.out)}`);
   if (
