@@ -156,17 +156,9 @@ export function meteredFetch(
       // Honor the provider's cooldown exactly: Retry-After may be integer
       // seconds or an HTTP-date, and is never truncated short. A cooldown
       // beyond five minutes ends retrying instead of violating it.
-      const raw = response.headers.get("retry-after");
-      let delaySeconds = 5;
-      if (raw) {
-        const seconds = Number(raw);
-        if (Number.isFinite(seconds) && seconds >= 0) delaySeconds = seconds;
-        else {
-          const at = Date.parse(raw);
-          if (!Number.isNaN(at))
-            delaySeconds = Math.max(0, (at - Date.now()) / 1000);
-        }
-      }
+      const delaySeconds = retryAfterSeconds(
+        response.headers.get("retry-after"),
+      );
       if (delaySeconds > 300) return response;
       await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
     }
@@ -177,6 +169,17 @@ export function meteredFetch(
     exhausted: () => exhausted,
     rejections: () => rejections,
   };
+}
+
+// Retry-After as seconds-to-wait: integer seconds or an HTTP-date. A missing
+// or unparsable header falls back to 5s — never zero from coercing null.
+export function retryAfterSeconds(header: string | null) {
+  if (!header) return 5;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const at = Date.parse(header);
+  if (!Number.isNaN(at)) return Math.max(0, (at - Date.now()) / 1000);
+  return 5;
 }
 
 // A trial stopped by infrastructure (the live request cap, or a provider

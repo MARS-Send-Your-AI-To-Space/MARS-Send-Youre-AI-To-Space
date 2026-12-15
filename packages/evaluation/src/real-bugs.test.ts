@@ -7,6 +7,7 @@ import {
   classifyRealBugFailure,
   isProviderRejection,
   resolveRealBugProvider,
+  retryAfterSeconds,
   runRealBugAgent,
   unscoredTrial,
 } from "./real-bugs";
@@ -312,6 +313,18 @@ test("provider rejections with no generated answer are unscored", () => {
   ).toBe(false);
   // A real failed repair by the model stays scored.
   expect(isProviderRejection({ ...rejected, agent: {} })).toBe(false);
+});
+
+test("a missing Retry-After header falls back to five seconds, never zero", () => {
+  expect(retryAfterSeconds(null)).toBe(5);
+  expect(retryAfterSeconds("")).toBe(5);
+  expect(retryAfterSeconds("junk")).toBe(5);
+  expect(retryAfterSeconds("0")).toBe(0);
+  expect(retryAfterSeconds("7")).toBe(7);
+  const soon = retryAfterSeconds(new Date(Date.now() + 2000).toUTCString());
+  expect(soon).toBeGreaterThan(0);
+  expect(soon).toBeLessThanOrEqual(2);
+  expect(retryAfterSeconds(new Date(Date.now() - 2000).toUTCString())).toBe(0);
 });
 
 test("retries honor HTTP-date cooldowns and never retry inside them", async () => {

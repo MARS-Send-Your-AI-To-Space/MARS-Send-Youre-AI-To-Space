@@ -79,13 +79,14 @@ async function main() {
     for (const id of selection)
       if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
     const chosen = new Set(selection);
+    // Computed before filtering, so the promised omitted ids are reported.
+    const omitted = suite.manifest.tasks
+      .map(({ task_id }) => task_id)
+      .filter((task_id) => !chosen.has(task_id));
     suite.manifest = {
       ...suite.manifest,
       tasks: suite.manifest.tasks.filter(({ task_id }) => chosen.has(task_id)),
     };
-    const omitted = suite.manifest.tasks
-      .map(({ task_id }) => task_id)
-      .filter((task_id) => !chosen.has(task_id));
     console.log(
       `Preselected tasks: ${[...chosen].sort().join(", ")}` +
         (omitted.length ? ` (omitted: ${omitted.join(", ")})` : ""),
