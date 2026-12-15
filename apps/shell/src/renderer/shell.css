@@ -419,7 +419,7 @@ pre {
   width: 34px;
   height: 34px;
 }
-.rail .icon-button.selected {
+.rail .icon-button[aria-current="page"] {
   background: var(--selectedBg);
   color: var(--fg);
 }
@@ -885,13 +885,20 @@ pre {
   display: block;
   margin-top: 7px;
 }
+.welcome-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px 6px;
+  margin-block-start: 10px;
+}
 .welcome-setup {
   font-size: 11px;
   color: var(--muted);
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 21px;
 }
 .welcome-setup:hover {
   color: var(--fg);
@@ -2291,7 +2298,6 @@ pre {
   }
   .welcome-setup {
     font-size: 10px;
-    margin-top: 17px;
   }
   .composer-wrap {
     margin-top: 24px;
@@ -2474,7 +2480,6 @@ pre {
   pointer-events: none;
 }
 .sample-link {
-  margin-left: 6px;
   border: 0;
   background: none;
   color: var(--muted);

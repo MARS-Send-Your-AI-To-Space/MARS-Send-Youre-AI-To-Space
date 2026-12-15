@@ -1391,11 +1391,8 @@ export function createDesktopUI(host: DesktopHost) {
     profile.setAttribute("aria-label", "Profile menu");
     profile.setAttribute("aria-expanded", String(profileOpen));
     const nav = (id: Page, label: string, glyph: string) => {
-      const b = iconButton(
-        label,
-        glyph,
-        () => (id === "home" ? newSession() : navigate(id)),
-        page === id || (id === "bots" && page === "home") ? "selected" : "",
+      const b = iconButton(label, glyph, () =>
+        id === "home" ? newSession() : navigate(id),
       );
       if (page === id) b.setAttribute("aria-current", "page");
       return b;
@@ -2292,18 +2289,22 @@ export function createDesktopUI(host: DesktopHost) {
               }),
             ),
           ),
-          !configured
-            ? button(
-                "Connect a model to start working",
-                () => navigate("settings"),
-                "welcome-setup",
-                "plus",
-              )
-            : null,
-          button(
-            "Explore a recorded sample",
-            () => navigate("sample"),
-            "sample-link",
+          el(
+            "div",
+            { class: "welcome-actions" },
+            !configured
+              ? button(
+                  "Connect a model to start working",
+                  () => navigate("settings"),
+                  "welcome-setup",
+                  "plus",
+                )
+              : null,
+            button(
+              "Explore a recorded sample",
+              () => navigate("sample"),
+              "sample-link",
+            ),
           ),
         ),
       );
