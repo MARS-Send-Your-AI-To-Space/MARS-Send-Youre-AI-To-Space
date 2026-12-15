@@ -12,6 +12,39 @@ import {
   unscoredTrial,
 } from "./real-bugs";
 
+test("replay regions are unique as raw substrings, even for pure insertions", async () => {
+  const { editRegion } = await import("./real-bug-replay");
+  // Mirrors multidict-copy: inserting a method before a repeated `def` line.
+  const before = [
+    "class A:",
+    "    def run(self):",
+    "        pass",
+    "",
+    "    def tail(self):",
+    "        pass",
+    "",
+    "class B:",
+    "",
+    "    def tail(self):",
+    "        pass",
+    "",
+  ].join("\n");
+  const inserted = "    def added(self):\n        return 1\n\n";
+  const after = before.replace(
+    "\n    def tail(self):\n        pass\n\nclass B:",
+    `\n${inserted}    def tail(self):\n        pass\n\nclass B:`,
+  );
+  const region = editRegion({ path: "x.py", before, after });
+  const needle = region.oldLines.join("\n");
+  let occurrences = 0;
+  for (let at = -1; ; ) {
+    at = before.indexOf(needle, at + 1);
+    if (at < 0) break;
+    occurrences++;
+  }
+  expect(occurrences).toBe(1);
+});
+
 test("the suite is held out by task and normalized request", async () => {
   const { guard, manifest } = await loadRealBugSuite();
   const [first, second] = manifest.tasks;
