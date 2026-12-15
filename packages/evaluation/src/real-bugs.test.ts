@@ -213,11 +213,11 @@ test("meteredFetch distinguishes HTTP rejections from validated replies", async 
   await metered.fetch("https://x.invalid/ok");
   expect(metered.rejections()).toBe(0);
   await metered.fetch("https://x.invalid/limited");
-  // Initial request plus two retries, all rejected.
-  expect(metered.rejections()).toBe(3);
+  // Retries exhausted at 429: one unrecovered rejection.
+  expect(metered.rejections()).toBe(1);
   // A malformed reply arrives as HTTP 200: not a rejection, stays scored.
   await metered.fetch("https://x.invalid/malformed");
-  expect(metered.rejections()).toBe(3);
+  expect(metered.rejections()).toBe(1);
 });
 
 test("meteredFetch retries 429 honoring Retry-After within the same cap", async () => {
@@ -235,10 +235,11 @@ test("meteredFetch retries 429 honoring Retry-After within the same cap", async 
   );
   const res = await metered.fetch("https://x.invalid/");
   expect(res.status).toBe(200);
-  // Two rejections plus the successful retry: three counted attempts.
+  // Two rejected attempts plus the successful retry: three counted
+  // requests, but recovered 429s are not unrecovered rejections.
   expect(calls).toBe(3);
   expect(metered.count()).toBe(3);
-  expect(metered.rejections()).toBe(2);
+  expect(metered.rejections()).toBe(0);
   // A persistently limited upstream returns the 429 after two retries.
   const stuck = meteredFetch(
     { maxRequests: 10, callsPerMinute: 600 },
@@ -253,6 +254,7 @@ test("meteredFetch retries 429 honoring Retry-After within the same cap", async 
   const limited = await stuck.fetch("https://x.invalid/");
   expect(limited.status).toBe(429);
   expect(stuck.count()).toBe(3);
+  expect(stuck.rejections()).toBe(1);
 });
 
 test("cap-interrupted trials contribute neither score nor failure totals", () => {

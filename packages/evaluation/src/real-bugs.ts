@@ -148,18 +148,30 @@ export function meteredFetch(
       count++;
       nextAt = Date.now() + intervalMs;
       // Refuse redirects: a followed redirect is an uncounted, unpaced request.
-      const response = await base(input, { ...init, redirect: "manual" });
-      // HTTP-level rejections (429/5xx) never reach the model; a 200 whose
-      // streamed reply fails validation is a model failure instead.
-      if (response.status >= 400) rejections++;
-      if (response.status !== 429 || attempt >= 2) return response;
+      let response: Response;
+      try {
+        response = await base(input, { ...init, redirect: "manual" });
+      } catch (cause) {
+        // Transport failure before any HTTP response: nothing reached the
+        // provider at all.
+        rejections++;
+        throw cause;
+      }
+      if (response.status !== 429 || attempt >= 2) {
+        // Only an unrecovered failure counts as a rejection: a 429 a retry
+        // recovered from still delivered a model reply. A 200 whose stream
+        // fails validation is a scored model failure, not a rejection.
+        if (response.status >= 400) rejections++;
+        return response;
+      }
       // Honor the provider's cooldown exactly: Retry-After may be integer
       // seconds or an HTTP-date, and is never truncated short. A cooldown
-      // beyond five minutes ends retrying instead of violating it.
+      // long enough to outlive the trial timeout ends retrying instead of
+      // spending the budget on an expired request.
       const delaySeconds = retryAfterSeconds(
         response.headers.get("retry-after"),
       );
-      if (delaySeconds > 300) return response;
+      if (delaySeconds > 30) return response;
       await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
     }
   };
@@ -470,13 +482,22 @@ export async function runRealBugSuite(
     if (mode.kind === "live" && oraclesValidated)
       for (const item of prepared) {
         if (metered?.exhausted()) break;
+        const rejectionsBefore = metered?.rejections() ?? 0;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
-        if (item.row.trial && isProviderRejection(item.row.trial)) {
+        // A rejection is infrastructural only when the trial actually hit an
+        // unrecovered HTTP/transport failure; malformed model replies arrive
+        // as HTTP 200 and stay scored.
+        const unrecovered = (metered?.rejections() ?? 0) > rejectionsBefore;
+        if (
+          item.row.trial &&
+          unrecovered &&
+          isProviderRejection(item.row.trial)
+        ) {
           providerErrors++;
           item.row.trial = unscoredTrial(item.row.trial);
           // The provider is rejecting requests outright; stop rather than
