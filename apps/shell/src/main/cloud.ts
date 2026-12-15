@@ -110,7 +110,10 @@ export function serializeSnapshot(payload: z.infer<typeof snapshot>) {
   return JSON.stringify(payload, (_name, value: unknown) => {
     if (typeof value === "string" && detectApiKeyInText(value))
       throw new Problem("Sync paused: session text looks like a provider key.");
-    return value;
+    // JSONB cannot store null characters or unpaired surrogates (e.g. a sliced title).
+    return typeof value === "string"
+      ? value.replace(/[\u0000\uD800-\uDFFF]/gu, "�")
+      : value;
   });
 }
 
@@ -291,8 +294,8 @@ export async function openCloud(options: Options) {
       });
       if (!parsed.success)
         throw new Problem("Sync paused. Check the session limits.");
-      const payload = parsed.data;
-      const raw = serializeSnapshot(payload);
+      const raw = serializeSnapshot(parsed.data);
+      const payload = snapshot.parse(JSON.parse(raw));
       if (Buffer.byteLength(raw) > 8000000)
         throw new Problem("Sync paused: sessions exceed 8 MB.");
       context.signal?.throwIfAborted();

@@ -273,3 +273,14 @@ test("check session fields before JSON escaping changes a line boundary", () => 
     serializeSnapshot({ version: 1, chats: [], tasks: [task] }),
   ).toThrow("provider key");
 });
+
+test("a split emoji in a title does not poison the cloud JSONB snapshot", () => {
+  const chat = {
+    id: randomUUID(),
+    title: ("a".repeat(79) + "🌎").slice(0, 80),
+    messages: turn("🌎"),
+  };
+  const text = serializeSnapshot({ version: 1, chats: [chat], tasks: [] });
+  expect(JSON.parse(text).chats[0].title).toBe("a".repeat(79) + "�");
+  expect(text).toContain("🌎");
+});
