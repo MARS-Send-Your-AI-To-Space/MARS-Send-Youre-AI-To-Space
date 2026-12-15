@@ -137,7 +137,21 @@ one library. Choose a different local profile and email for a separate library.
    origin and `MARS_SUPABASE_PUBLISHABLE_KEY` set to its public
    `sb_publishable_` key. Never use an admin/service key. Without these
    settings sync is unavailable and no cloud requests are made.
-4. Verify with disposable accounts before rollout. No hosted setup or user
+4. For optional browser sign-in enable Google and GitHub in Supabase Auth
+   → Providers. Use the provider callback shown there (normally
+   `https://<project>.supabase.co/auth/v1/callback`) in each provider console.
+   Keep provider secrets in Supabase only. Under URL Configuration add
+   `http://127.0.0.1:*/mars-auth/*` to Redirect URLs for the ephemeral
+   loopback port and single-use path. Set `MARS_SUPABASE_PROVIDERS=google,github`
+   at launch; append `,apple,azure` for Apple and Microsoft once configured.
+   For Microsoft require verified emails and configure the `xms_edov`
+   optional claim as described in [Supabase's Azure guide](https://supabase.com/docs/guides/auth/social-login/auth-azure).
+   Omit the variable to retain email-only sign-in.
+5. In Profile → Cloud sync choose a provider. The system browser handles
+   signup or login without a new cloud password. Check the account and
+   project in MARS before confirming sync. This does not replace local
+   profile unlock. If the browser closes early, cancel in Profile and retry.
+6. Verify with disposable accounts before rollout. No hosted setup or user
    enrollment runs as part of the build.
 
 For an isolated test from the repository root run

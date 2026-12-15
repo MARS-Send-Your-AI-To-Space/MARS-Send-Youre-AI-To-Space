@@ -4,14 +4,29 @@ import { join } from "node:path";
 import type { Task } from "@mars/contracts";
 import { z } from "zod";
 import { AssistantSessionSchema } from "../shared/assistant";
-import type { CloudState, CloudTask } from "../shared/cloud";
+import {
+  type CloudProvider,
+  type CloudState,
+  type CloudTask,
+  providers,
+} from "../shared/cloud";
 import { cloudText, mergeHistory } from "./assistant-history";
+import { browserCode } from "./cloud-oauth";
 import { detectApiKeyInText } from "./model-key";
 
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const requestSchema = z.union([
-  z.object({ action: z.enum(["status", "disconnect", "sync"]) }).strict(),
+  z
+    .object({
+      action: z.literal("oauth"),
+      provider: z.enum(providers),
+      workspace: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
+  z
+    .object({ action: z.enum(["status", "disconnect", "sync", "cancelOAuth"]) })
+    .strict(),
   z
     .object({
       action: z.literal("email"),
@@ -82,6 +97,11 @@ type Options = {
   publishableKey: string;
   workspace: () => { workspace: string; signal?: AbortSignal };
   tasks: () => Promise<Task[] | undefined>;
+  oauth?: {
+    providers: CloudProvider[];
+    open: (url: string) => Promise<void>;
+    confirm: (email: string, project: string) => Promise<boolean>;
+  };
   cipher?:
     | {
         encryptString(value: string): Buffer;
@@ -137,6 +157,7 @@ export async function openCloud(options: Options) {
   let access: string | undefined;
   let expires = 0;
   let pendingEmail: string | undefined;
+  let signIn: AbortController | undefined;
   let busy = false;
   let remoteTasks: CloudTask[] = [];
   let message = "";
@@ -146,7 +167,12 @@ export async function openCloud(options: Options) {
         phase: "code",
         message: message || "Enter the code sent to " + pendingEmail + ".",
       };
-    if (!refresh) return { phase: "off", message: message || "Sync is off." };
+    if (!refresh)
+      return {
+        phase: "off",
+        providers: options.oauth?.providers ?? [],
+        message: message || "Sync is off.",
+      };
     if (hash(options.workspace().workspace) !== binding?.workspace)
       return {
         phase: "other",
@@ -187,7 +213,7 @@ export async function openCloud(options: Options) {
       if (response.status === 429)
         throw new Problem("Too many requests. Wait a minute and retry.");
       if (
-        path.startsWith("/auth/v1/token") &&
+        path === "/auth/v1/token?grant_type=refresh_token" &&
         [400, 401, 403].includes(response.status)
       ) {
         await disconnect();
@@ -237,6 +263,58 @@ export async function openCloud(options: Options) {
     access = session.access_token;
     expires = Date.now() + session.expires_in * 1000 - 60000;
     pendingEmail = undefined;
+  }
+  async function socialLogin(provider: CloudProvider, workspace: string) {
+    const { oauth } = options;
+    if (!oauth?.providers.includes(provider))
+      throw new Problem("This sign-in option is unavailable.");
+    const context = options.workspace();
+    function checkProject() {
+      if (
+        context.signal?.aborted ||
+        workspace !== hash(options.workspace().workspace)
+      )
+        throw new Problem("Project changed. Reopen Profile.");
+    }
+    checkProject();
+    signIn = new AbortController();
+    const timeout = AbortSignal.timeout(180000);
+    const signals = [signIn.signal];
+    if (context.signal) signals.push(context.signal);
+    const signal = AbortSignal.any(signals);
+    try {
+      const body = await browserCode(
+        origin,
+        provider,
+        oauth.open,
+        AbortSignal.any([signal, timeout]),
+      ).catch((error: unknown) => {
+        if (timeout.aborted)
+          throw new Problem("Browser sign-in timed out. Try again.");
+        throw error;
+      });
+      signal.throwIfAborted();
+      checkProject();
+      const session = tokenSchema.parse(
+        await api("/auth/v1/token?grant_type=pkce", body),
+      );
+      signal.throwIfAborted();
+      checkProject();
+      if (!(await oauth.confirm(session.user.email, context.workspace)))
+        throw new Problem("Sign-in cancelled.");
+      signal.throwIfAborted();
+      checkProject();
+      signIn = undefined;
+      await accept(session, workspace);
+    } catch (e) {
+      if (e instanceof Problem) throw e;
+      if (signal.aborted) throw new Problem("Sign-in cancelled.");
+      throw new Problem(
+        "Browser sign-in did not finish. Try again or use an email code.",
+      );
+    } finally {
+      signIn = undefined;
+    }
   }
   async function sync(forks: NonNullable<CloudState["forks"]>) {
     const context = options.workspace();
@@ -327,11 +405,19 @@ export async function openCloud(options: Options) {
       return { ...state(), message: "Check your email address or code." };
     const data = request.data;
     if (data.action === "status") return state();
+    if (data.action === "cancelOAuth") {
+      signIn?.abort();
+      return state();
+    }
     if (busy) return { ...state(), message: "Sync is busy. Please retry." };
     const forks: NonNullable<CloudState["forks"]> = [];
     busy = true;
     try {
       if (data.action === "disconnect") await disconnect();
+      if (data.action === "oauth" && !refresh && !pendingEmail) {
+        await socialLogin(data.provider, data.workspace);
+        await sync(forks);
+      }
       if (data.action === "email" && !refresh) {
         await api("/auth/v1/otp", { email: data.email, create_user: true });
         pendingEmail = data.email;

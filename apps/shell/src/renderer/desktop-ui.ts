@@ -21,7 +21,12 @@ import type {
   AssistantSession,
 } from "../shared/assistant";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
-import type { CloudApi, CloudRequest, CloudState } from "../shared/cloud";
+import {
+  type CloudApi,
+  type CloudRequest,
+  type CloudState,
+  providerLabels,
+} from "../shared/cloud";
 import type { IdeApi } from "../shared/ide";
 import type { MenuAction, MenuApi } from "../shared/menu";
 import type {
@@ -169,11 +174,16 @@ export function createDesktopUI(host: DesktopHost) {
   let accountName: string | null | undefined;
   const accounts = host.marsAccount;
   let cloud: CloudState | undefined;
+  let browserSignIn = false;
   let syncing = false;
   let lastSync = 0;
   async function cloudAction(request: CloudRequest, background = false) {
     if (!host.marsCloud || !accountName || syncing) return;
     syncing = true;
+    if (request.action === "oauth") {
+      browserSignIn = true;
+      render();
+    }
     const previous = cloud;
     try {
       cloud = await host.marsCloud.request(request);
@@ -200,6 +210,7 @@ export function createDesktopUI(host: DesktopHost) {
     } catch {
       cloud = { phase: "unavailable", message: "Could not reach cloud sync." };
     } finally {
+      browserSignIn = false;
       syncing = false;
     }
     if (disposed) return;
@@ -4462,7 +4473,13 @@ export function createDesktopUI(host: DesktopHost) {
       "section",
       { class: "settings-section" },
       el("h2", {}, "Cloud sync"),
-      el("p", { role: "status", class: "muted" }, cloud.message),
+      el(
+        "p",
+        { role: "status", class: "muted" },
+        browserSignIn
+          ? "Sign in through your browser, then confirm the account in MARS."
+          : cloud.message,
+      ),
     );
     if (cloud.phase === "unavailable") return panel;
     const on = cloud.phase === "connected" || cloud.phase === "other";
@@ -4485,7 +4502,35 @@ export function createDesktopUI(host: DesktopHost) {
         ),
       );
     } else {
+      if (browserSignIn) {
+        panel.append(
+          button("Cancel sign-in", () => {
+            void host.marsCloud
+              ?.request({ action: "cancelOAuth" })
+              .catch(() => {});
+          }),
+        );
+        return panel;
+      }
       const code = cloud.phase === "code";
+      if (!code) {
+        for (const provider of cloud.providers ?? []) {
+          panel.append(
+            button("Continue with " + providerLabels[provider], () => {
+              if (!chatWorkspace) {
+                notice = "Open a project before enabling sync.";
+                render();
+                return;
+              }
+              void cloudAction({
+                action: "oauth",
+                provider,
+                workspace: chatWorkspace,
+              });
+            }),
+          );
+        }
+      }
       const f = el("form", {
         class: "stack",
         "aria-label": "Cloud sync",
@@ -4533,7 +4578,7 @@ export function createDesktopUI(host: DesktopHost) {
       if (code)
         f.append(
           button(
-            "Use another email",
+            "Use another sign-in method",
             () => void cloudAction({ action: "disconnect" }),
             "text-button",
           ),

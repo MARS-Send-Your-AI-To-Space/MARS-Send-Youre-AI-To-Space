@@ -19,6 +19,7 @@ import { promptAccount } from "./account-window";
 import { type Account, openAccounts } from "./accounts";
 import { createAssistant } from "./assistant";
 import { cloudOrigin, openCloud } from "./cloud";
+import { configuredProviders } from "./cloud-oauth";
 import { explicitConnection, resolveConnection } from "./connection";
 import { canStoreKey, createDesktop } from "./desktop";
 import { createIde } from "./ide";
@@ -425,6 +426,31 @@ app.on("ready", async () => {
         cloud ??= openCloud({
           origin,
           publishableKey,
+          oauth: {
+            providers: configuredProviders(process.env.MARS_SUPABASE_PROVIDERS),
+            open: (url) => shell.openExternal(url),
+            async confirm(email, project) {
+              if (!active || shuttingDown || window.isDestroyed()) return false;
+              if (window.isMinimized()) window.restore();
+              window.focus();
+              const result = await dialog.showMessageBox(window, {
+                type: "question",
+                message: "Sync this project with " + email + "?",
+                detail:
+                  project +
+                  "\n\nMARS will upload chats and personal task history to this cloud account.",
+                buttons: ["Cancel", "Link and sync"],
+                cancelId: 0,
+                defaultId: 0,
+              });
+              return (
+                result.response === 1 &&
+                Boolean(active) &&
+                !shuttingDown &&
+                !window.isDestroyed()
+              );
+            },
+          },
           directory,
           cipher: canStoreKey(safeStorage) ? safeStorage : undefined,
           workspace: () => {
