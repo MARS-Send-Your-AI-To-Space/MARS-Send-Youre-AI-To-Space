@@ -1,3 +1,8 @@
+import {
+  CLOUD_CHANNEL,
+  type CloudApi,
+  type CloudRequest,
+} from "../shared/cloud";
 import "./preload";
 import { contextBridge, ipcRenderer } from "electron";
 import {
@@ -73,4 +78,11 @@ contextBridge.exposeInMainWorld(
     enroll: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "enroll"),
     signOut: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "signOut"),
   } satisfies AccountApi),
+);
+
+contextBridge.exposeInMainWorld(
+  "marsCloud",
+  Object.freeze({
+    request: (input: CloudRequest) => ipcRenderer.invoke(CLOUD_CHANNEL, input),
+  } satisfies CloudApi),
 );

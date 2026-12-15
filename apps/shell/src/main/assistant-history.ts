@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -49,18 +50,13 @@ export async function saveTurn(
   previousLength: number,
   signal?: AbortSignal,
 ) {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await chmod(dirname(path), 0o700);
-  await (await open(path, "a", 0o600)).close();
-  signal?.throwIfAborted();
-  const db = new DatabaseSync(path);
-  try {
-    db.exec("PRAGMA busy_timeout=2000; BEGIN IMMEDIATE");
-    db.exec(schema);
-    const fresh = list(db);
+  return writeHistory(path, signal, (db, fresh) => {
     const previous = fresh.find((chat) => chat.id === updated.id);
     if (
       (previous?.messages.length ?? 0) !== previousLength ||
+      (previous &&
+        JSON.stringify(previous.messages) !==
+          JSON.stringify(updated.messages.slice(0, previousLength))) ||
       (!previous && fresh.length >= 50)
     ) {
       return null;
@@ -69,9 +65,64 @@ export async function saveTurn(
       updated.id,
       JSON.stringify(updated),
     );
-    db.exec("COMMIT");
     return [updated, ...fresh.filter((chat) => chat.id !== updated.id)];
+  });
+}
+
+async function writeHistory<T>(
+  path: string,
+  signal: AbortSignal | undefined,
+  apply: (db: DatabaseSync, fresh: AssistantSession[]) => T,
+) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await chmod(dirname(path), 0o700);
+  await (await open(path, "a", 0o600)).close();
+  signal?.throwIfAborted();
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout=2000; BEGIN IMMEDIATE");
+    db.exec(schema);
+    const result = apply(db, list(db));
+    if (result) db.exec("COMMIT");
+    return result;
   } finally {
     db.close(); // also rolls back an uncommitted transaction
   }
+}
+
+// Turns are append-only. Keep the longer prefix, or preserve both offline branches.
+export function mergeHistory(
+  path: string,
+  incoming: AssistantSession[],
+  signal?: AbortSignal,
+) {
+  return writeHistory(path, signal, (db, local) => {
+    const merged = new Map(local.map((chat) => [chat.id, chat]));
+    const put = (chat: AssistantSession) => {
+      merged.set(chat.id, chat);
+      db.prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)").run(
+        chat.id,
+        JSON.stringify(chat),
+      );
+    };
+    for (const remote of incoming) {
+      const here = merged.get(remote.id);
+      if (here) {
+        const common = Math.min(here.messages.length, remote.messages.length);
+        if (
+          JSON.stringify(here.messages.slice(0, common)) !==
+          JSON.stringify(remote.messages.slice(0, common))
+        ) {
+          put({
+            ...here,
+            id: randomUUID(),
+            title: ("Offline copy · " + here.title).slice(0, 100),
+          });
+        } else if (common === remote.messages.length) continue;
+      }
+      put(remote);
+    }
+    if (merged.size > 50) throw new RangeError("Chat limit");
+    return [...merged.values()];
+  });
 }

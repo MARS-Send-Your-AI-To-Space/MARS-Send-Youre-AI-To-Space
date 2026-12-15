@@ -21,6 +21,7 @@ import type {
   AssistantSession,
 } from "../shared/assistant";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
+import type { CloudApi, CloudRequest, CloudState } from "../shared/cloud";
 import type { IdeApi } from "../shared/ide";
 import type { MenuAction, MenuApi } from "../shared/menu";
 import type {
@@ -86,6 +87,7 @@ export type DesktopHost = {
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
   marsAccount?: AccountApi;
+  marsCloud?: CloudApi;
   marsWelcome?: WelcomeApi;
   marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
@@ -166,6 +168,34 @@ export function createDesktopUI(host: DesktopHost) {
   let profileOpen = false;
   let accountName: string | null | undefined;
   const accounts = host.marsAccount;
+  let cloud: CloudState | undefined;
+  let syncing = false;
+  let lastSync = 0;
+  async function cloudAction(request: CloudRequest, background = false) {
+    if (!host.marsCloud || !accountName || syncing) return;
+    syncing = true;
+    const previous = cloud;
+    try {
+      cloud = await host.marsCloud.request(request);
+      if (request.action === "status" && cloud?.phase === "connected") {
+        cloud = await host.marsCloud.request({ action: "sync" });
+      }
+      if (cloud?.phase === "connected") lastSync = Date.now();
+    } catch {
+      cloud = { phase: "unavailable", message: "Could not reach cloud sync." };
+    } finally {
+      syncing = false;
+    }
+    if (disposed) return;
+    if (
+      !background ||
+      (page === "sessions" &&
+        JSON.stringify(previous?.tasks) !== JSON.stringify(cloud?.tasks))
+    )
+      render();
+    if (cloud?.phase === "connected") void refresh();
+  }
+
   async function accountAction(action: keyof AccountApi) {
     if (!accounts) return;
     try {
@@ -174,6 +204,7 @@ export function createDesktopUI(host: DesktopHost) {
         return;
       }
       accountName = await accounts[action]();
+      if (accountName) void cloudAction({ action: "status" });
       if (action === "enroll" && accountName)
         notice = "Account created. Use your password next time you open MARS.";
     } catch {
@@ -3875,6 +3906,46 @@ export function createDesktopUI(host: DesktopHost) {
             available: workbenchAvailable,
           }) as unknown as HTMLElement),
       input,
+      !selectedBotId && cloud?.tasks?.length
+        ? el(
+            "section",
+            { class: "settings-section" },
+            el("h2", {}, "From other devices"),
+            el(
+              "p",
+              { class: "muted" },
+              "Open a task request as a new draft. Execution stays on the original device.",
+            ),
+            ...cloud.tasks
+              .filter((t) =>
+                t.title.toLowerCase().includes(search.toLowerCase()),
+              )
+              .map((t) =>
+                button(
+                  t.title + " · " + t.status,
+                  () => {
+                    if (busy) return;
+                    if (
+                      composerDrafts.get("mars") ||
+                      (botId === "mars" && !sessionId && draft)
+                    ) {
+                      notice =
+                        "Save your existing MARS draft before opening a cloud request.";
+                      render();
+                      return;
+                    }
+                    newSession();
+                    mode = "task";
+                    draft = t.request;
+                    notice =
+                      "Cloud request copied to a local draft. Review before running.";
+                    render();
+                  },
+                  "session-table-row",
+                ),
+              ),
+          )
+        : null,
       selectedBotId
         ? folderTree(selectedBotId, false)
         : list.length
@@ -4367,6 +4438,92 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function syncSettings() {
+    if (!accountName || !cloud) return null;
+    const panel = el(
+      "section",
+      { class: "settings-section" },
+      el("h2", {}, "Cloud sync"),
+      el("p", { role: "status", class: "muted" }, cloud.message),
+    );
+    if (cloud.phase === "unavailable") return panel;
+    const on = cloud.phase === "connected" || cloud.phase === "other";
+    panel.append(
+      el(
+        "p",
+        { class: "muted" },
+        "Links one project per local profile to a verified email. On other devices, choose the matching project before linking. MARS stores chat titles and messages, personal task requests, titles and status in the cloud. These may contain pasted code or bot instructions. Files, provider settings, drafts and running agents stay here.",
+      ),
+    );
+    if (on) {
+      if (cloud.phase === "connected")
+        panel.append(
+          button("Sync now", () => void cloudAction({ action: "sync" })),
+        );
+      panel.append(
+        button(
+          "Turn off on this device",
+          () => void cloudAction({ action: "disconnect" }),
+        ),
+      );
+    } else {
+      const code = cloud.phase === "code";
+      const f = el("form", {
+        class: "stack",
+        "aria-label": "Cloud sync",
+        method: "post",
+      });
+      const input = el("input", {
+        type: code ? "text" : "email",
+        name: code ? "code" : "email",
+        autocomplete: code ? "one-time-code" : "email",
+        required: "",
+        maxlength: code ? "10" : "254",
+        "data-focus": "cloud-signin",
+      });
+      if (code) {
+        input.setAttribute("inputmode", "numeric");
+        input.setAttribute("pattern", "[0-9]{6,10}");
+      }
+      f.append(
+        el(
+          "label",
+          { class: "field" },
+          el("span", {}, code ? "Email code" : "Email for this project"),
+          input,
+        ),
+      );
+      formSubmit(
+        f,
+        code ? "Verify and sync this project" : "Send email code",
+        () => {
+          if (code) {
+            if (!chatWorkspace) {
+              notice = "Open a project before enabling sync.";
+              render();
+              return;
+            }
+            void cloudAction({
+              action: "verify",
+              code: input.value.trim(),
+              workspace: chatWorkspace,
+            });
+          } else
+            void cloudAction({ action: "email", email: input.value.trim() });
+        },
+      );
+      if (code)
+        f.append(
+          button(
+            "Use another email",
+            () => void cloudAction({ action: "disconnect" }),
+            "text-button",
+          ),
+        );
+      panel.append(f);
+    }
+    return panel;
+  }
   function profilePage() {
     const name = field("Display name", data.profile.name, 60);
     name.input.required = true;
@@ -4411,6 +4568,7 @@ export function createDesktopUI(host: DesktopHost) {
         ),
         form,
       ),
+      syncSettings(),
       accounts
         ? el(
             "section",
@@ -4460,7 +4618,7 @@ export function createDesktopUI(host: DesktopHost) {
       ],
       [
         "Where is my data stored?",
-        "Bots, profile, drafts, and appearance are stored locally on this device. Task data and chat history are managed by the desktop workbench. API keys are handled by native model settings, not this UI.",
+        "Bots, drafts and appearance stay local. In Profile, you can opt in to sync chat history and personal task requests. API keys stay in native model settings.",
       ],
       [
         "Keyboard shortcuts",
@@ -4732,6 +4890,12 @@ export function createDesktopUI(host: DesktopHost) {
   const timer = setInterval(() => {
     if (!busy && !doc.querySelector(".modal-overlay")) {
       void refresh();
+      if (
+        cloud?.phase === "connected" &&
+        Date.now() - lastSync >= 30000 &&
+        page !== "profile"
+      )
+        void cloudAction({ action: "sync" }, true);
       if (task()?.status === "running") void loadDetails();
     }
   }, 5000);
