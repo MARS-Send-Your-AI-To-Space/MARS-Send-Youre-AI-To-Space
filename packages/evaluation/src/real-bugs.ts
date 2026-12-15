@@ -117,7 +117,308 @@ type ModelSettings = {
   pricing: ModelConfig["pricing"];
   editFormat?: MarsEditFormat;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  limits?: LiveLimits;
+  // Prior scored trials by task id (from --resume): reused verbatim so a
+  // capped pilot never spends budget re-answering a finished case. Shape is
+  // the strictly validated passthrough evidence from the prior report.
+  resume?: Record<
+    string,
+    NonNullable<ParsedRealBugReport["tasks"][number]["trial"]>
+  >;
+  // Requests the prior run already consumed against the same capped budget;
+  // the meter starts here so resume never resets into a fresh budget.
+  resumedRequests?: number;
 };
+
+// Strict shape of a prior report accepted for --resume. Every field later
+// validation relies on is preserved — nothing is stripped before checking —
+// and malformed trial evidence is rejected outright.
+const resumedTrialSchema = z
+  .object({
+    solved: z.boolean().nullable(),
+    category: z
+      .enum(["tool_use", "edits", "context", "verification"])
+      .nullable(),
+    changed: z.boolean(),
+    elapsed_ms: z.number(),
+    verifier: z
+      .object({ status: z.enum(["passed", "failed", "error"]) })
+      // Keep the complete grading evidence (exit_code, stdout, stderr):
+      // validation keys on status; nothing else is stripped.
+      .passthrough(),
+  })
+  // Keep the rest of the evidence (agent detail, request counts) intact:
+  // validation checks the fields scoring relies on; nothing else is stripped.
+  .passthrough();
+const budgetSchema = z.object({
+  max_tokens: z.number(),
+  max_usd: z.number(),
+  max_duration_ms: z.number(),
+  max_depth: z.number(),
+  max_concurrency: z.number(),
+});
+const pricingSchema = z.object({
+  free: z.boolean(),
+  inputPerMTokUsd: z.number().optional(),
+  outputPerMTokUsd: z.number().optional(),
+});
+export const realBugReportSchema = z.object({
+  schema: z.literal("mars.real-bug-report/v1"),
+  mode: z.enum(["dry-run", "live", "replay"]),
+  suite_sha256: z.string(),
+  split_id: z.string(),
+  model: z
+    .object({
+      model: z.string(),
+      baseUrl: z.string(),
+      seed: z.number(),
+      context_window: z.number(),
+      budget: budgetSchema,
+      pricing: pricingSchema,
+      cumulative_requests: z.number().optional(),
+      // Older live reports predate cumulative counting but still recorded
+      // per-run requests; either anchors the resumed meter.
+      requests: z.number().optional(),
+    })
+    .nullable(),
+  tasks: z.array(
+    z.object({
+      task_id: z.string(),
+      trial: resumedTrialSchema.nullable().optional(),
+    }),
+  ),
+});
+export type ParsedRealBugReport = z.infer<typeof realBugReportSchema>;
+
+// What a prior live report must agree with before its scores can be resumed:
+// the suite revision and split, and every live setting that could change what
+// a score means. Anything else would mix stale or foreign scores into a pilot.
+export function validateResumeReport(
+  prior: {
+    suite_sha256: string;
+    split_id: string;
+    model: {
+      model: string;
+      baseUrl: string;
+      seed: number;
+      context_window: number;
+      budget: Budget;
+      pricing: ModelConfig["pricing"];
+    } | null;
+  },
+  current: {
+    suite_sha256: string;
+    split_id: string;
+    model: {
+      model: string;
+      baseUrl: string;
+      seed: number;
+      context_window: number;
+      budget: Budget;
+      pricing: ModelConfig["pricing"];
+    };
+  },
+) {
+  if (!prior.model) throw new Error("Resume report is not a live run");
+  const fields: [string, unknown, unknown][] = [
+    ["suite_sha256", prior.suite_sha256, current.suite_sha256],
+    ["split_id", prior.split_id, current.split_id],
+    ["model.model", prior.model.model, current.model.model],
+    ["model.baseUrl", prior.model.baseUrl, current.model.baseUrl],
+    ["model.seed", prior.model.seed, current.model.seed],
+    [
+      "model.context_window",
+      prior.model.context_window,
+      current.model.context_window,
+    ],
+  ];
+  for (const key of [
+    "max_tokens",
+    "max_usd",
+    "max_duration_ms",
+    "max_depth",
+    "max_concurrency",
+  ] as const)
+    fields.push([
+      `budget.${key}`,
+      prior.model.budget[key],
+      current.model.budget[key],
+    ]);
+  for (const key of ["free", "inputPerMTokUsd", "outputPerMTokUsd"] as const)
+    fields.push([
+      `pricing.${key}`,
+      prior.model.pricing[key],
+      current.model.pricing[key],
+    ]);
+  for (const [name, before, after] of fields)
+    if (before !== after)
+      throw new Error(
+        `Resume mismatch on ${name}: report has ${String(before)}, run wants ${String(after)}`,
+      );
+}
+
+export type LiveLimits = { maxRequests: number; callsPerMinute: number };
+
+// Paces live provider calls and hard-caps total requests including retries,
+// so a run can never exceed its quota. Throws once the cap is reached.
+export function meteredFetch(
+  limits: LiveLimits,
+  inner?: (input: string, init?: RequestInit) => Promise<Response>,
+  // Requests already consumed by prior runs of the same capped budget, so a
+  // resumed pilot never resets into an accidental fresh budget.
+  initialCount = 0,
+) {
+  const base = inner ?? globalThis.fetch;
+  let count = initialCount;
+  let exhausted = false;
+  let rejections = 0;
+  let nextAt = 0;
+  const intervalMs = Math.ceil(60_000 / limits.callsPerMinute);
+  const fetch = async (input: string, init?: RequestInit) => {
+    // Upstream 429s are transient shared-pool overload, not trial outcomes:
+    // retry once, honoring Retry-After; every attempt counts against the
+    // same cap and pacing as a fresh request. One retry keeps a recoverable
+    // blip from wasting a trial without burning scarce capped budget on a
+    // saturated pool.
+    for (let attempt = 0; ; attempt++) {
+      if (count >= limits.maxRequests) {
+        exhausted = true;
+        throw new Error(`Live request cap reached (${limits.maxRequests})`);
+      }
+      const wait = nextAt - Date.now();
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      count++;
+      nextAt = Date.now() + intervalMs;
+      // Refuse redirects: a followed redirect is an uncounted, unpaced request.
+      let response: Response;
+      try {
+        response = await base(input, { ...init, redirect: "manual" });
+      } catch (cause) {
+        // Transport failure before any HTTP response: nothing reached the
+        // provider at all.
+        rejections++;
+        throw cause;
+      }
+      if (response.status !== 429 || attempt >= 1) {
+        // Only an unrecovered failure counts as a rejection: a 429 a retry
+        // recovered from still delivered a model reply. A 200 whose stream
+        // fails validation is a scored model failure, not a rejection.
+        if (response.status >= 400) rejections++;
+        return response;
+      }
+      // Honor the provider's cooldown exactly: Retry-After may be integer
+      // seconds or an HTTP-date, and is never truncated short. A cooldown
+      // long enough to outlive the trial timeout ends retrying instead of
+      // spending the budget on an expired request — an unrecovered
+      // rejection like any final HTTP error, so the trial stays unscored.
+      const delaySeconds = retryAfterSeconds(
+        response.headers.get("retry-after"),
+      );
+      if (delaySeconds > 30) {
+        rejections++;
+        return response;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delaySeconds * 1000));
+    }
+  };
+  return {
+    fetch,
+    count: () => count,
+    exhausted: () => exhausted,
+    rejections: () => rejections,
+  };
+}
+
+// Retry-After as seconds-to-wait: integer seconds or an HTTP-date. A missing
+// or unparsable header falls back to 5s — never zero from coercing null.
+export function retryAfterSeconds(header: string | null) {
+  if (!header) return 5;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const at = Date.parse(header);
+  if (!Number.isNaN(at)) return Math.max(0, (at - Date.now()) / 1000);
+  return 5;
+}
+
+// A trial stopped by infrastructure (the live request cap, or a provider
+// rejection before any answer was generated) keeps its agent/verifier
+// evidence but contributes neither a score nor a failure category, so
+// failure totals reflect scored repairs only.
+export function unscoredTrial<T extends { solved: boolean | null }>(
+  trial: T & { category: string | null },
+) {
+  return trial.solved === true
+    ? trial
+    : { ...trial, solved: null, category: null };
+}
+
+// The pilot preselects the first 12 task ids in lexicographic order, fixed
+// before scoring and independent of any result.
+export const PILOT_SIZE = 12;
+
+// Resolves --pilot / --tasks into a concrete, deduplicated selection and the
+// omitted ids — computed before filtering, so they are always reported.
+export function selectRealBugTasks(
+  allIds: string[],
+  options: { pilot?: boolean; tasks?: string },
+) {
+  if (options.pilot && options.tasks !== undefined)
+    throw new Error("Use either --pilot or --tasks, not both");
+  const requested = options.pilot
+    ? [...allIds].sort().slice(0, PILOT_SIZE)
+    : options.tasks !== undefined
+      ? options.tasks
+          .split(",")
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : undefined;
+  if (!requested) return undefined;
+  if (!requested.length) throw new Error("--tasks must list at least one id");
+  const known = new Set(allIds);
+  for (const id of requested)
+    if (!known.has(id)) throw new Error(`Unknown task: ${id}`);
+  const chosen = [...new Set(requested)].sort();
+  const omitted = allIds.filter((id) => !chosen.includes(id));
+  return { chosen, omitted };
+}
+
+export function formatSelectionMessage(selection: {
+  chosen: string[];
+  omitted: string[];
+}) {
+  return (
+    `Preselected tasks: ${selection.chosen.join(", ")}` +
+    (selection.omitted.length
+      ? ` (omitted: ${selection.omitted.join(", ")})`
+      : "")
+  );
+}
+
+// True when the provider never delivered anything usable: a rejection
+// (HTTP error, transport failure, or an in-stream error before output)
+// leaves no answer, no tool activity and no validated tokens. Any streamed
+// evidence means the model reply itself failed validation — a scored model
+// failure, not a rejection.
+export function isProviderRejection(trial: {
+  solved: boolean | null;
+  agent: {
+    failureCode?: string | undefined;
+    usage?: { output_tokens?: number } | null | undefined;
+    editCalls?: number;
+    toolErrors?: string[];
+    toolCalls?: Record<string, number>;
+  } | null;
+}) {
+  const agent = trial.agent;
+  return (
+    trial.solved !== true &&
+    agent?.failureCode === "provider_error" &&
+    !(agent.usage?.output_tokens ?? 0) &&
+    !(agent.editCalls ?? 0) &&
+    !agent.toolErrors?.length &&
+    !Object.keys(agent.toolCalls ?? {}).length
+  );
+}
 
 async function trialRegistry(state: string, settings: ModelSettings) {
   const { provider, env, contextWindow, pricing } = settings;
@@ -290,6 +591,10 @@ type Row = {
     agent: Omit<Awaited<ReturnType<typeof runRealBugAgent>>, "content"> | null;
     verifier: Verification;
     elapsed_ms: number;
+    // Live only: provider HTTP requests this trial consumed, retries included.
+    requests?: number;
+    // Live only: true when carried over from a prior report via --resume.
+    resumed?: boolean;
   };
   replay?: {
     explicit_root: boolean;
@@ -307,6 +612,14 @@ export async function runRealBugSuite(
     | { kind: "live"; model: ModelSettings }
     | { kind: "replay" },
 ) {
+  const metered =
+    mode.kind === "live"
+      ? meteredFetch(
+          mode.model.limits ?? { maxRequests: 50, callsPerMinute: 20 },
+          mode.model.fetch,
+          mode.model.resumedRequests ?? 0,
+        )
+      : undefined;
   const root = await mkdtemp(join(tmpdir(), "mars-real-bug-eval-"));
   const rows: Row[] = [];
   const prepared: {
@@ -358,14 +671,54 @@ export async function runRealBugSuite(
         oracle.parent.status === "failed" &&
         oracle.upstream_fix.status === "passed",
     );
-    if (mode.kind === "live" && oraclesValidated)
-      for (const item of prepared)
+    let providerErrors = 0;
+    if (mode.kind === "live" && oraclesValidated) {
+      // Carry scored trials over before any live work so an early stop (cap
+      // or provider rejection) can never lose a prior score.
+      for (const item of prepared) {
+        const prior = mode.model.resume?.[item.task.task_id];
+        if (prior && typeof prior.solved === "boolean")
+          item.row.trial = {
+            ...(prior as unknown as NonNullable<Row["trial"]>),
+            resumed: true,
+          };
+      }
+      for (const item of prepared) {
+        if (item.row.trial) continue;
+        if (metered?.exhausted()) break;
+        const rejectionsBefore = metered?.rejections() ?? 0;
+        const requestsBefore = metered?.count() ?? 0;
         item.row.trial = await gradeTrial(
           item,
           suite.oracle,
           join(root, `state-${item.task.task_id}`),
-          mode.model,
+          { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
+        item.row.trial = {
+          ...item.row.trial,
+          requests: (metered?.count() ?? 0) - requestsBefore,
+        };
+        // A rejection is infrastructural only when the trial actually hit an
+        // unrecovered HTTP/transport failure; malformed model replies arrive
+        // as HTTP 200 and stay scored.
+        const unrecovered = (metered?.rejections() ?? 0) > rejectionsBefore;
+        if (
+          item.row.trial &&
+          unrecovered &&
+          isProviderRejection(item.row.trial)
+        ) {
+          providerErrors++;
+          item.row.trial = unscoredTrial(item.row.trial);
+          // The provider is rejecting requests outright; stop rather than
+          // burn the remaining request budget on more rejections.
+          break;
+        }
+        // A trial cut off by the request cap is infrastructural, not a
+        // failed repair: leave it unscored and stop.
+        if (metered?.exhausted() && item.row.trial)
+          item.row.trial = unscoredTrial(item.row.trial);
+      }
+    }
     if (mode.kind === "replay" && oraclesValidated) {
       for (const [index, item] of prepared.entries()) {
         const explicit_root = index % 2 === 0;
@@ -436,15 +789,35 @@ export async function runRealBugSuite(
               context_window: mode.model.contextWindow,
               seed: mode.model.seed,
               pricing: mode.model.pricing,
+              limits: mode.model.limits,
+              // Provider HTTP requests made by this run, retries included;
+              // never conflated with scripted replay, which stays simulated.
+              requests:
+                (metered?.count() ?? 0) - (mode.model.resumedRequests ?? 0),
+              // Requests prior runs of this capped budget already consumed.
+              resumed_requests: mode.model.resumedRequests ?? 0,
+              // Cumulative spend against the same hard cap across all runs.
+              cumulative_requests: metered?.count() ?? 0,
             }
           : null,
       oracle_validated: oraclesValidated,
       solved,
       scored,
+      // Trials marked unscored for infrastructure reasons (cap interruption
+      // or provider rejection) — never counted as repair failures.
+      unscored: trials.filter(({ solved }) => solved === null).length,
+      // Tasks with no trial at all because the run stopped before reaching
+      // them; with scored and unscored this makes partial coverage explicit.
+      unrun:
+        rows.length -
+        rows.filter(({ trial, replay }) => trial || replay?.length).length,
       total: rows.length,
       expected_trials: expectedTrials,
       solve_rate: scored === expectedTrials ? solved / scored : null,
       failure_counts: failureCounts,
+      // Live only: provider rejections before any answer was generated;
+      // these trials are unscored and excluded from failure_counts.
+      provider_errors: mode.kind === "live" ? providerErrors : null,
       tasks: rows,
     };
   } finally {

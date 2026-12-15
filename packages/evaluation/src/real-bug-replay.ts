@@ -21,7 +21,7 @@ export const replaySettings = {
   pricing: { free: true },
 };
 
-function editRegion({ before, after }: SourceChange) {
+export function editRegion({ before, after }: SourceChange) {
   if (before === after) throw new Error("Replay change has identical source");
   const left = before.split("\n");
   const right = after.split("\n");
@@ -39,18 +39,25 @@ function editRegion({ before, after }: SourceChange) {
     end--;
     targetEnd--;
   }
-  // Include adjacent context, expanding if necessary so exact-text matches are unique.
+  // Include adjacent context, expanding if necessary so exact-text matches
+  // are unique. Uniqueness is judged by raw substring occurrence: an empty
+  // first line is line-unique yet matches at every newline boundary when the
+  // replace driver searches the file text.
+  const text = left.join("\n");
   for (;;) {
     if (start > 0) start--;
     if (end < left.length) {
       end++;
       targetEnd++;
     }
-    const needle = left.slice(start, end);
-    const matches = left.filter((_, index) =>
-      needle.every((line, i) => left[index + i] === line),
-    );
-    if (matches.length === 1) break;
+    const needle = left.slice(start, end).join("\n");
+    let occurrences = 0;
+    for (let at = -1; ; ) {
+      at = text.indexOf(needle, at + 1);
+      if (at < 0) break;
+      occurrences++;
+    }
+    if (occurrences === 1) break;
     if (start === 0 && end === left.length)
       throw new Error("No unique replay region");
   }
