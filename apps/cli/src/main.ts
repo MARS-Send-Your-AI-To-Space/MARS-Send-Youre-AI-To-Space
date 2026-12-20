@@ -447,7 +447,8 @@ try {
   process.exitCode = error instanceof CliUsageError ? error.exitCode : 1;
   console.error(message);
   if (process.exitCode === 2 && !message.startsWith("Usage: mars")) {
-    const topic = isCommand(command) ? ` ${command}` : "";
+    const requested = command === "help" ? args[0] : command;
+    const topic = isCommand(requested) ? ` ${requested}` : "";
     console.error(`Run 'mars${topic} --help' for usage.`);
   }
 }

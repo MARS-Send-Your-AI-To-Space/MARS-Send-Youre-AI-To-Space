@@ -98,20 +98,22 @@ test("nested help never requires credentials, opens stores or starts a job", () 
   }
 }, 30000);
 
-test("help rejects unknown subcommands before opening state", () => {
-  for (const path of [
-    "specialists evalute --help",
-    "help bench learing",
-    "models --trust-project ls -h",
-    "commands --source directory lst --help",
-    "memory proposals accepet --help",
-    "help team grnt",
-  ]) {
+test("unknown subcommands point to the same help topic through either alias", () => {
+  for (const [path, topic] of [
+    ["specialists evalute --help", "specialists"],
+    ["help bench learing", "bench"],
+    ["bench learing -h", "bench"],
+    ["models --trust-project ls -h", "models"],
+    ["commands --source directory lst --help", "commands"],
+    ["memory proposals accepet --help", "memory"],
+    ["help memory proposals accepet", "memory"],
+    ["help team grnt", "team"],
+  ] as const) {
     const result = cli(...path.split(" "));
     expect(result.exit, path).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("Unknown");
-    expect(result.stderr).toContain("--help' for usage.");
+    expect(result.stderr).toContain(`Run 'mars ${topic} --help' for usage.`);
   }
 });
 
