@@ -191,6 +191,15 @@ export function startsShellScript(prefix: string) {
   return !!options && /(?:^|\s)-[a-zA-Z]*c[a-zA-Z]*(?:\s|$)/.test(options);
 }
 
+// Decode one layer of outer quoting before reading the inner script.
+function scriptIndex(text: string, index: number, script: string) {
+  return script === '"' &&
+    text.charAt(index) === "\\" &&
+    /["\\]/.test(text.charAt(index + 1))
+    ? index + 1
+    : index;
+}
+
 // A shell word can concatenate bare, escaped and quoted segments. Only
 // an unquoted separator ends the assignment, not one inside a segment.
 function shellWordEnd(text: string, lineStart: number, start: number) {
@@ -208,19 +217,10 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       script = "";
       continue;
     }
-    // Decode one layer of outer quoting before reading inner escapes.
-    // An escaped backslash can itself escape the next decoded quote.
-    if (script === '"' && ch === "\\" && /["\\]/.test(text.charAt(i + 1))) {
-      ch = text.charAt(++i);
-    }
+    i = scriptIndex(text, i, script);
+    ch = text.charAt(i);
     if (ch === "\\" && quote !== "'") {
-      if (
-        script === '"' &&
-        text.charAt(i + 1) === "\\" &&
-        /["\\]/.test(text.charAt(i + 2))
-      )
-        i++;
-      i++;
+      i = scriptIndex(text, i + 1, script);
     } else if (quote) {
       if (ch === quote) {
         // The label's enclosing quote must survive, but the shell word
@@ -309,13 +309,15 @@ function hereDocLines(text: string) {
     if (shellFence.test(source)) quote = script = "";
     let wordStart = true;
     for (let i = 0; i < source.length; i++) {
+      const outer = source.charAt(i) === script;
+      i = scriptIndex(source, i, script);
       const ch = source.charAt(i);
       // An escaped separator belongs to the current word, so a following
       // hash cannot start a comment and hide a real redirection.
       if (ch === "#" && !quote && wordStart) break;
       wordStart = !quote && /[\s;&|()]/.test(ch);
       if (ch === "\\" && quote !== "'") {
-        i++;
+        i = scriptIndex(source, i + 1, script);
         continue;
       }
       if (quote) {
@@ -323,7 +325,7 @@ function hereDocLines(text: string) {
         continue;
       }
       if (ch === "'" || ch === '"') {
-        if (ch === script) script = "";
+        if (outer) script = "";
         else if (!script && startsShellScript(source.slice(0, i))) script = ch;
         else quote = ch;
         continue;

@@ -136,6 +136,16 @@ test("newline escapes in quoted scripts retain shell command boundaries", () => 
   }
 });
 
+test("quoted markers in nested scripts do not open here-documents", () => {
+  const input = [
+    "~~~sh",
+    'bash -c "echo \\"<<EOF\\""',
+    "PASSWORD=inert && echo done",
+    "~~~",
+  ].join("\n");
+  expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+});
+
 test("quoted, commented and arithmetic shifts do not open here-documents", () => {
   for (const marker of [
     '"<<EOF"',
