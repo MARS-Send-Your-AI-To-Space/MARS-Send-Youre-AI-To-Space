@@ -5,6 +5,7 @@ import {
   exceedsUsd,
   hasPromptInjection,
   type ModelConfig,
+  remainingUsd,
 } from "@mars/contracts";
 import {
   type ModelProviderRegistry,
@@ -22,6 +23,7 @@ import {
   type ToolCall,
   toolWireSchema,
 } from "@oh-my-pi/pi-ai";
+import { compactRequest, jsonBytes, minimumRequestBytes } from "./compaction";
 import { OUTLINE_HINT } from "./read-summary";
 
 export interface BudgetLedger {
@@ -131,10 +133,16 @@ function workspaceRedactor(roots: readonly string[] | undefined) {
   ]
     .filter((root) => root.length > 1)
     .sort((a, b) => b.length - a.length);
+  // Command results are serialized JSON, but refusals can be plain text.
+  const commandRoots = [
+    ...new Set(
+      ordered.flatMap((root) => [JSON.stringify(root).slice(1, -1), root]),
+    ),
+  ];
   const canonical = roots?.find((root) => root.length > 1);
   return {
-    redact: (text: string) =>
-      ordered.reduce(
+    redact: (text: string, command = false) =>
+      (command ? commandRoots : ordered).reduce(
         (current, root) => current.split(root).join(WORKSPACE_PLACEHOLDER),
         text,
       ),
@@ -243,7 +251,10 @@ function prepareChatRequest(
   for (const message of context.messages) {
     if (message.role === "toolResult") {
       hasResults = true;
-      const content = redact(textContent(message.content));
+      const content = redact(
+        textContent(message.content),
+        message.toolName === "mars_execute",
+      );
       const evidence = evidenceForScan(
         message.toolName,
         content,
@@ -348,23 +359,13 @@ export interface ModelBridgeOptions {
   workspaceRoots?: readonly string[];
 }
 
-async function reserveAttempt(
-  options: ModelBridgeOptions,
+const INPUT_OVERHEAD = 512;
+
+function modelLimits(
+  { budget, ledger }: ModelBridgeOptions,
   selected: ModelConfig,
-  inputAllowance: number,
   streamOptions?: SimpleStreamOptions,
 ) {
-  const { budget, ledger } = options;
-  if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
-  const remaining = budget.max_tokens - ledger.reserved_tokens;
-  const outputCap = maxOutputTokens(selected);
-  const maxTokens = Math.min(
-    outputCap,
-    streamOptions?.maxTokens ?? outputCap,
-    remaining - inputAllowance,
-    selected.capabilities.contextWindow - inputAllowance,
-  );
-  if (maxTokens <= 0) throw new ExecutionLimitError();
   const inputRate = selected.pricing.free
     ? 0
     : selected.pricing.inputPerMTokUsd;
@@ -373,6 +374,67 @@ async function reserveAttempt(
     : selected.pricing.outputPerMTokUsd;
   if (inputRate === undefined || outputRate === undefined)
     throw new ExecutionLimitError();
+  const capacity = Math.min(
+    budget.max_tokens - ledger.reserved_tokens,
+    selected.capabilities.contextWindow,
+  );
+  const outputCap = Math.min(
+    maxOutputTokens(selected),
+    streamOptions?.maxTokens ?? Infinity,
+  );
+  const reserve = Math.min(
+    outputCap,
+    Math.floor((capacity - INPUT_OVERHEAD) / 4),
+  );
+  // Limit optional history by dollars as well as tokens, then price
+  // the reply against the actual projection at its own rate.
+  function affordableTokens(rate: number, otherCostMicroUsd: number) {
+    if (rate === 0) return Infinity;
+    const available = remainingUsd(
+      budget.max_usd,
+      ledger.reserved_usd + otherCostMicroUsd / 1_000_000,
+    );
+    // An exact fit can divide to just below an integer. Check its
+    // price with the same comparison as the actual reservation.
+    const tokens = Math.ceil((available * 1_000_000) / rate);
+    const cost = (otherCostMicroUsd + tokens * rate) / 1_000_000;
+    return exceedsUsd(ledger.reserved_usd + cost, budget.max_usd)
+      ? Math.max(0, tokens - 1)
+      : tokens;
+  }
+  return {
+    inputRate,
+    outputRate,
+    reserve,
+    inputLimit: (reply: number) =>
+      Math.min(
+        capacity - reply,
+        affordableTokens(inputRate, reply * outputRate),
+      ) - INPUT_OVERHEAD,
+    outputLimit: (input: number) =>
+      Math.min(
+        outputCap,
+        capacity - input,
+        affordableTokens(outputRate, input * inputRate),
+      ),
+  };
+}
+
+async function reserveAttempt(
+  options: ModelBridgeOptions,
+  selected: ModelConfig,
+  inputAllowance: number,
+  streamOptions?: SimpleStreamOptions,
+) {
+  const { budget, ledger } = options;
+  if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+  const { inputRate, outputRate, outputLimit } = modelLimits(
+    options,
+    selected,
+    streamOptions,
+  );
+  const maxTokens = outputLimit(inputAllowance);
+  if (maxTokens <= 0) throw new ExecutionLimitError();
   const reservedCost =
     (inputAllowance * inputRate + maxTokens * outputRate) / 1_000_000;
   if (exceedsUsd(ledger.reserved_usd + reservedCost, budget.max_usd))
@@ -457,13 +519,43 @@ export function createModelBridge(options: ModelBridgeOptions) {
           throw new ExecutionLimitError();
         busy = true;
         ownsReservation = true;
-        const { request, answerOnly } = prepareChatRequest(
+        const { request: fullRequest, answerOnly } = prepareChatRequest(
           context,
           options.workspaceRoots,
         );
-        // Reserve conservatively before dispatch; retain reservations after ambiguous failures.
+        const selection = (minContext: number) => ({
+          model: selected.id,
+          fallbackModelIds,
+          require: {
+            tools: !!fullRequest.tools?.length,
+            freeOnly: selected.pricing.free,
+            ...(sessionRouter ? { minContext } : {}),
+          },
+        });
+        // Only mandatory content can displace the primary. Size one projection
+        // for the first eligible window and keep it identical across retries.
+        const fullBytes = jsonBytes(fullRequest);
+        let sizingModel = selected;
+        const primaryWindow = selected.capabilities.contextWindow;
+        if (sessionRouter && fullBytes + INPUT_OVERHEAD + 1 > primaryWindow) {
+          const minimum = minimumRequestBytes(fullRequest) + INPUT_OVERHEAD + 1;
+          if (minimum > primaryWindow) {
+            const fallback = sessionRouter.firstEligible(selection(minimum));
+            if (!fallback) throw new ExecutionLimitError();
+            sizingModel = fallback;
+          }
+        }
+        const limits = modelLimits(options, sizingModel, streamOptions);
+        const request = compactRequest(
+          fullRequest,
+          limits.inputLimit(1),
+          fullBytes,
+          limits.inputLimit(limits.reserve),
+        );
+        if (!request) throw new ExecutionLimitError();
         const inputAllowance =
-          Buffer.byteLength(JSON.stringify(request), "utf8") + 512;
+          (request === fullRequest ? fullBytes : jsonBytes(request)) +
+          INPUT_OVERHEAD;
         const signals = [
           options.signal,
           AbortSignal.timeout(Math.max(1, ledger.deadline - Date.now())),
@@ -485,15 +577,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
         };
         for await (const event of router.stream(
           routed,
-          {
-            model: selected.id,
-            fallbackModelIds,
-            require: {
-              tools: !!request.tools?.length,
-              freeOnly: selected.pricing.free,
-              ...(sessionRouter ? { minContext: inputAllowance + 1 } : {}),
-            },
-          },
+          selection(inputAllowance + 1),
           signal,
           {
             async prepare(candidate) {
@@ -510,9 +594,11 @@ export function createModelBridge(options: ModelBridgeOptions) {
                 pendingFallback = target.id;
                 const from =
                   lastFailure ??
-                  (model.id === selected.id
-                    ? `${routeLabel(selected)} (cooldown or unavailable)`
-                    : "Original model unavailable");
+                  (sizingModel !== selected
+                    ? `${routeLabel(selected)} (context window too small)`
+                    : model.id === selected.id
+                      ? `${routeLabel(selected)} (cooldown or unavailable)`
+                      : "Original model unavailable");
                 await options.onFallback?.(
                   `${from}; trying ${routeLabel(target)}.`,
                   target.id,

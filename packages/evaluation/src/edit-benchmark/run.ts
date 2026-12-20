@@ -70,6 +70,39 @@ export interface EditBenchmarkRun {
   };
 }
 
+/** Validate the plan before the CLI creates a scripted registry or opens a provider. */
+export function editBenchmarkPlanError(
+  options: Pick<
+    EditBenchmarkRunOptions,
+    | "suite"
+    | "arms"
+    | "repeats"
+    | "budgetPerTask"
+    | "maxTotalUsd"
+    | "maxTotalTokens"
+  >,
+): string | undefined {
+  if (!Number.isInteger(options.repeats) || options.repeats < 1)
+    return "repeats must be a positive integer.";
+  if (options.arms.length === 0) return "No benchmark arms.";
+  if (new Set(options.arms).size !== options.arms.length)
+    return "Benchmark arms must be distinct.";
+  if (!options.arms.includes(OMP_STOCK_ARM))
+    return "The omp-stock baseline arm is required.";
+  if (!options.arms.some((arm) => arm !== OMP_STOCK_ARM))
+    return "At least one mars:<format> arm is required.";
+  const trialsPlanned =
+    options.suite.tasks.length * options.repeats * options.arms.length;
+  const worstUsd = trialsPlanned * options.budgetPerTask.max_usd;
+  if (worstUsd > options.maxTotalUsd + 1e-12)
+    return `budget_cap_too_low: ${trialsPlanned} trials × $${options.budgetPerTask.max_usd} per task exceeds the $${options.maxTotalUsd} cap.`;
+  if (
+    options.maxTotalTokens !== undefined &&
+    trialsPlanned * options.budgetPerTask.max_tokens > options.maxTotalTokens
+  )
+    return `budget_cap_too_low: ${trialsPlanned} trials × ${options.budgetPerTask.max_tokens} tokens per task exceeds the ${options.maxTotalTokens} token cap.`;
+}
+
 /**
  * Runs every task × repeat in every arm under one matched seed, model and
  * per-task budget, then writes `report.json` (sealed: sha256, HMAC when a
@@ -78,15 +111,8 @@ export interface EditBenchmarkRun {
 export async function runEditBenchmark(
   options: EditBenchmarkRunOptions,
 ): Promise<EditBenchmarkRun> {
-  if (!Number.isInteger(options.repeats) || options.repeats < 1)
-    throw new Error("repeats must be a positive integer.");
-  if (options.arms.length === 0) throw new Error("No benchmark arms.");
-  if (new Set(options.arms).size !== options.arms.length)
-    throw new Error("Benchmark arms must be distinct.");
-  if (!options.arms.includes(OMP_STOCK_ARM))
-    throw new Error("The omp-stock baseline arm is required.");
-  if (!options.arms.some((arm) => arm !== OMP_STOCK_ARM))
-    throw new Error("At least one mars:<format> arm is required.");
+  const planError = editBenchmarkPlanError(options);
+  if (planError) throw new Error(planError);
   assertHeldOut(options.suite, options.lineages ?? []);
   const model = selectExecutionModel(options.registry, options.modelId, true);
   // Fixed before any trial: the arm in the model's static default format.
@@ -94,20 +120,6 @@ export async function runEditBenchmark(
     arm: `mars:${defaultEditFormat(model)}`,
     reason: "static_default",
   };
-  const trialsPlanned =
-    options.suite.tasks.length * options.repeats * options.arms.length;
-  const worstUsd = trialsPlanned * options.budgetPerTask.max_usd;
-  if (worstUsd > options.maxTotalUsd + 1e-12)
-    throw new Error(
-      `budget_cap_too_low: ${trialsPlanned} trials × $${options.budgetPerTask.max_usd} per task exceeds the $${options.maxTotalUsd} cap.`,
-    );
-  if (
-    options.maxTotalTokens !== undefined &&
-    trialsPlanned * options.budgetPerTask.max_tokens > options.maxTotalTokens
-  )
-    throw new Error(
-      `budget_cap_too_low: ${trialsPlanned} trials × ${options.budgetPerTask.max_tokens} tokens per task exceeds the ${options.maxTotalTokens} token cap.`,
-    );
   const jobSeed = sha256(
     canonicalJson([
       EDIT_BENCHMARK_SEED_SCHEMA,

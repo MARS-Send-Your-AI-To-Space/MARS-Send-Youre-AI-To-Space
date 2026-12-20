@@ -57,6 +57,7 @@ import {
   ReadSummaryOptionsSchema,
   renderRead,
 } from "./read-summary";
+import { patchPaths, type RunResume, runCheckpoints } from "./run-checkpoints";
 
 export const MAX_RUNTIME_INSTRUCTION_LENGTH = 128 * 1024;
 /** Maximum characters a host-backed tool may return to the model. */
@@ -321,6 +322,8 @@ const ledgerSchema = z
   .strict();
 
 export interface RuntimeTools {
+  /** Reads and searches may dispatch approved repository hooks. */
+  readHooks?: boolean;
   remove?(path: string): Promise<void>;
   grep?(request: WorkspaceSearchRequest): Promise<WorkspaceSearchResult>;
   read(
@@ -751,7 +754,8 @@ export function boundPatchSummary(
 }
 
 export interface RuntimePatch {
-  apply(patch: string): Promise<string>;
+  /** Report each committed write/removal, including both sides of a move. */
+  apply(patch: string, onMutation?: (path: string) => void): Promise<string>;
 }
 
 export interface DelegationRequest {
@@ -807,6 +811,8 @@ export interface RuntimeSessionOptions {
   cwd: string;
   stateDir: string;
   sessionFile?: string;
+  /** Workbench resume, as opposed to a new prompt in a reopened session. */
+  resume?: RunResume;
   registry: ModelProviderRegistry;
   modelId?: string;
   /** Frozen alternatives for a host-selected automatic route. Explicit pins omit these. */
@@ -879,6 +885,10 @@ export function resolveSystemPrompt(override: string | undefined): string {
 export type RuntimeFailureCode = ModelFailureCode | "sdk_error" | "no_response";
 
 export interface RuntimeOutcome {
+  /** Durable run boundary, reused if the host died while publishing the result. */
+  checkpoint_id?: string;
+  /** No prompt was dispatched; retain queued instructions until inspection. */
+  steering_deferred?: true;
   status: "completed" | "paused" | "cancelled" | "failed";
   content: string;
   error?: string;
@@ -1022,6 +1032,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     manager = SessionManager.create(cwd, stateDir);
     manager.appendCustomEntry("mars.binding", binding);
   }
+  const controller = new AbortController();
+  let checkpoints: ReturnType<typeof runCheckpoints>;
   let ledger: BudgetLedger;
   try {
     const previous = manager
@@ -1049,9 +1061,16 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ledger.deadline = Math.min(ledger.deadline, fixed);
     if (
       ledger.reserved_tokens > task.budget.max_tokens ||
-      exceedsUsd(ledger.reserved_usd, task.budget.max_usd) ||
-      Date.now() >= ledger.deadline
+      exceedsUsd(ledger.reserved_usd, task.budget.max_usd)
     )
+      throw new ExecutionLimitError();
+    checkpoints = runCheckpoints(manager, options.resume, {
+      readHooks: options.tools.readHooks === true,
+      abort: (error) => controller.abort(error),
+      check: (signal) => checkTool(null, signal),
+    });
+    // Publishing a durable answer or uncertainty pause dispatches no work.
+    if (!checkpoints.restored && Date.now() >= ledger.deadline)
       throw new ExecutionLimitError();
     // A resumed journal re-asserts its spend so the shared ledger never undercounts it.
     if (options.sessionFile)
@@ -1063,7 +1082,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     await manager.close();
     throw error;
   }
-  const controller = new AbortController();
   const authStorage = await AuthStorage.create(":memory:");
   const models = new ModelRegistry(authStorage);
   let observations = Promise.resolve();
@@ -1238,7 +1256,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     { once: true },
   );
   try {
-    if (options.mcp && selected.capabilities.tools) {
+    if (!checkpoints.restored && options.mcp && selected.capabilities.tools) {
       mcp = await options.mcp(cwd, task.scope);
       const context: RequestContext = {
         schema_version: 1,
@@ -1277,7 +1295,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       promptTemplates: [],
       slashCommands: [],
       preloadedCustomToolPaths: [],
-      customTools,
+      customTools: customTools.map(checkpoints.wrap),
       toolNames: customTools.map((tool) => tool.name),
       restrictToolNames: true,
       allowRestrictedCustomTools: true,
@@ -1385,6 +1403,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   }
   const deadlineTimer = setTimeout(
     () => {
+      if (checkpoints.restored) return;
       controller.abort(new ExecutionLimitError());
       void session.abort().catch(() => undefined);
       void options.tools.stop().catch(() => undefined);
@@ -1437,11 +1456,14 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       };
       activeRun = run;
       try {
+        const restored = checkpoints.begin();
+        if (restored) return { ...restored, usage: { ...ledger } };
         await session.prompt(instruction);
         await observations;
-        await session.flushToDisk();
-        if (observationFailure)
+        if (observationFailure) {
+          await session.flushToDisk();
           throw new Error("Runtime event persistence failed.");
+        }
         const settled = session.getLastAssistantMessage();
         const last =
           run.capped ??
@@ -1477,8 +1499,11 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             : run.sdkFailed || last
               ? "sdk_error"
               : "no_response");
+        const checkpoint_id = checkpoints.end(status);
+        await session.flushToDisk();
         return {
           status,
+          checkpoint_id,
           content,
           usage: { ...ledger },
           ...(status === "failed"
@@ -2813,8 +2838,11 @@ function applyPatchTool(
       // oversized summary is truncated instead of failing the call. Mark the
       // bounded result with pagedSource so Oh My Pi does not middle-elide >50 KiB
       // summaries into unreadable artifact:// references.
+      const paths = new Set<string>();
+      const summary = await patch.apply(input.patch, (path) => paths.add(path));
       return {
-        ...toolResult(boundPatchSummary(await patch.apply(input.patch))),
+        ...toolResult(boundPatchSummary(summary)),
+        [patchPaths]: paths,
         details: { meta: { pagedSource: true } },
       };
     },
@@ -2853,7 +2881,9 @@ function executeTool({ checkTool }: ToolDeps, tools: RuntimeTools): CustomTool {
       const text = JSON.stringify(result);
       if (Buffer.byteLength(text) > 256 * 1024)
         throw new Error("Command output exceeds tool limit.");
-      return toolResult(text);
+      // Keep this bounded JSON intact for the bridge: SDK artifact spill
+      // would elide the middle of stdout and invalidate the exit status.
+      return { ...toolResult(text), details: { meta: { pagedSource: true } } };
     },
   };
 }
