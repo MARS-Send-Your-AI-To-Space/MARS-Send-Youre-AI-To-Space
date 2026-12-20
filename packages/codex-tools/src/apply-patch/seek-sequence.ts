@@ -72,10 +72,11 @@ function foldSpacing(text: string): string {
   const boundary = line.search(/["'`:]/);
   const end = boundary < 0 ? line.length : boundary;
   let prefix = line.slice(0, end).replace(/[ \t]+/g, " ");
-  if (/^(?:const|let|var) /.test(prefix))
-    prefix = prefix
-      .replace(/ ?, ?/g, ",")
-      .replace(/([\p{L}\p{N}_$]) ?= ?(?=[\p{L}\p{N}_$])/gu, "$1=");
+  const declaration = /^(?:const|let|var) /.test(prefix);
+  if (declaration || /^[\p{L}_$][\p{L}\p{N}_$.]* ?\(/u.test(prefix))
+    prefix = prefix.replace(/ ?, ?/g, ",");
+  if (declaration)
+    prefix = prefix.replace(/([\p{L}\p{N}_$]) ?= ?(?=[\p{L}\p{N}_$])/gu, "$1=");
   return prefix + line.slice(end);
 }
 

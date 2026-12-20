@@ -612,6 +612,19 @@ describe("parser leniency", () => {
 });
 
 describe("safe patch retries", () => {
+  test.each(["call", "obj.call"])(
+    "preserves blank context after compact %s arguments ahead of a spaced EOF call",
+    async (call) => {
+      const fs = new MemoryFs({ a: `${call}(x,y);\n\n${call}(x, y);\n` });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: a\n@@\n-${call}(x, y);\n+changed\n \n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ a: `changed\n\n${call}(x, y);\n` });
+    },
+  );
+
   test("only treats a missing blank context line as a terminator at EOF", async () => {
     const patch =
       "*** Begin Patch\n*** Update File: a\n@@\n-old\n+new\n \n*** End Patch";
