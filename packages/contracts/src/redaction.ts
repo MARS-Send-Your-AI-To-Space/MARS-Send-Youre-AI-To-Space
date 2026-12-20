@@ -17,9 +17,17 @@ const pendingCredential = new RegExp(
   "i",
 );
 
-/** A later delta could supply the value for one of these labels. */
+const shellFence =
+  /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:bash|zsh|ksh|sh|shell)[ \t]*\r?$/im;
+
+/** Keep labels and shell delimiters until a later delta supplies the value. */
 export function hasCredentialContext(prefix: string) {
-  return pendingCredential.test(prefix);
+  return (
+    pendingCredential.test(prefix) ||
+    shellFence.test(prefix) ||
+    /^[ \t]*\$[ \t]+/m.test(prefix) ||
+    /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]+$/.test(prefix)
+  );
 }
 const assignedField = String.raw`${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}`;
 // A quoted label closes before the separator. Otherwise the entire
@@ -155,9 +163,7 @@ function inShellFence(text: string, offset: number) {
     text.lastIndexOf("\n", start) + 1,
     text.indexOf("\n", start),
   );
-  return /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:ba|z|k)?sh(?:ell)?[ \t]*\r?$/i.test(
-    line,
-  );
+  return shellFence.test(line);
 }
 
 function maskAssignments(text: string) {
