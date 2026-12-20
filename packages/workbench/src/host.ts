@@ -119,6 +119,7 @@ import {
 } from "./graph-context";
 import { type HostCheckDefinition, summarizeHostChecks } from "./host-checks";
 import { childWorkspaceTaskId, createChildRecords } from "./host-children";
+import { type HostJob, taskCombiner } from "./host-combine";
 import {
   type Launch,
   type LaunchLocation,
@@ -221,6 +222,8 @@ const artifactResponseFits = (bytes: number, mediaType: string) =>
 export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 
 export interface WorkspaceHost extends ExecutionProvider {
+  reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
+  prepareCombined?: LocalWorkspaceProvider["prepare"];
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -340,6 +343,8 @@ export type WorkbenchHostApi = WorkbenchOperations &
     Pick<
       WorkbenchOperations,
       | "gitHandoff"
+      | "changes"
+      | "combine"
       | "memoryProposals"
       | "acceptMemoryProposal"
       | "rejectMemoryProposal"
@@ -436,7 +441,7 @@ export async function createWorkbenchHost(
       candidateBusy.delete(taskId);
     }
   };
-  const jobs = new Map<string, Promise<void>>();
+  const jobs = new Map<string, HostJob>();
   const operations = new Set<Promise<unknown>>();
   let closing = false;
   const checkContext = (context: RequestContext) => {
@@ -1568,7 +1573,7 @@ export async function createWorkbenchHost(
         }
       }
     })();
-    jobs.set(task.task_id, job);
+    jobs.set(task.task_id, { completion: job });
   };
 
   const runtimeTask = (task: Task, frozen?: FrozenCollaboration): Task =>
@@ -2849,7 +2854,7 @@ export async function createWorkbenchHost(
       ),
       skillOutcomes: options.skillOutcomes,
       start: (context, params) => startSession(context, params),
-      completion: (taskId) => jobs.get(taskId),
+      completion: (taskId) => jobs.get(taskId)?.completion,
     });
   const openLaunchRuntime = async (launch: {
     context: RequestContext;
@@ -3066,11 +3071,23 @@ export async function createWorkbenchHost(
     return { candidate, exported, sha256, presentation, verdict };
   }
 
+  const combiner = taskCombiner({
+    options,
+    launchLocation,
+    verificationHost,
+    exclusiveCandidate,
+    jobs,
+    settleFailedRun,
+    assertPublic: async (context, taskId, bytes) =>
+      assertPublicBytes(bytes, await privatePatterns(context, taskId)),
+  });
   const api: WorkbenchOperations &
     Required<
       Pick<
         WorkbenchOperations,
         | "gitHandoff"
+        | "changes"
+        | "combine"
         | "journal"
         | "memoryProposals"
         | "acceptMemoryProposal"
@@ -3091,6 +3108,8 @@ export async function createWorkbenchHost(
       >
     > = {
     scope: options.scope,
+    changes: checked(combiner.changes),
+    combine: checked(combiner.combine),
     listModels: checked(async () => modelCatalog()),
     listFolders: checked((context, botId) =>
       options.store.listFolders(context, botId),
@@ -3175,6 +3194,9 @@ export async function createWorkbenchHost(
         capabilities: {
           execute: options.canExecute,
           checkpoint: true,
+          ...(describeOptions?.include_combine && combiner.enabled
+            ? { combine: true as const }
+            : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
             ? { git_handoff: true as const }
             : {}),
@@ -3895,9 +3917,11 @@ export async function createWorkbenchHost(
     async cancel(context, taskId) {
       checkContext(context);
       const task = await options.store.inspect(context, taskId);
-      if (task.status === "running" && !active.has(taskId))
+      const cancelCheck = jobs.get(taskId)?.cancel;
+      if (task.status === "running" && !active.has(taskId) && !cancelCheck)
         throw new WorkbenchError("conflict");
       await options.store.cancel(context, taskId);
+      cancelCheck?.();
       await active.get(taskId)?.cancel();
       try {
         await closeRecordedRoom(task, "cancel");
@@ -4200,6 +4224,8 @@ export async function createWorkbenchHost(
     journal: track(api.journal),
     artifact: track(api.artifact),
     diff: track(api.diff),
+    changes: track(api.changes),
+    combine: track(api.combine),
     evidence: track(api.evidence),
     checkpoint: track(api.checkpoint),
     verification: track(api.verification),
@@ -4217,10 +4243,13 @@ export async function createWorkbenchHost(
     undoSkillReview: track(api.undoSkillReview),
     async close() {
       closing = true;
+      for (const job of jobs.values()) job.cancel?.();
       if (runnerTimer) clearInterval(runnerTimer);
       await runner?.shutdown().catch(() => undefined);
       await Promise.allSettled([...childSweeps.values()]);
       await Promise.allSettled([...operations]);
+      // Also stop checks that started while in-flight combinations drained.
+      for (const job of jobs.values()) job.cancel?.();
       let cleanupFailed = false;
       await Promise.all(
         [...active].map(async ([taskId, runtime]) => {
@@ -4241,7 +4270,7 @@ export async function createWorkbenchHost(
           }
         }),
       );
-      await Promise.allSettled([...jobs.values()]);
+      await Promise.allSettled([...jobs.values()].map((job) => job.completion));
       if (cleanupFailed) throw new WorkbenchError("unavailable");
     },
   };

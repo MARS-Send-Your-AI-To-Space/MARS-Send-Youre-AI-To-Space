@@ -135,17 +135,28 @@ class CheckTimeoutError extends Error {
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: () => void;
   return Promise.race([
     promise,
     new Promise<never>((_resolve, reject) => {
+      abort = () => reject(signal?.reason);
+      if (signal?.aborted) return abort();
+      signal?.addEventListener("abort", abort, { once: true });
       timer = setTimeout(
         () => reject(new CheckTimeoutError(timeoutMs)),
         timeoutMs,
       );
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  });
 }
 
 /** What host-run required-check verification reads and writes. */
@@ -182,8 +193,14 @@ export async function verifyCandidate(
   runtime: Pick<RuntimeSession, "sessionId">,
   requiredChecks: readonly RequiredCheck[],
   content: string,
+  expected?: {
+    workspace: WorkspaceRef;
+    patch_sha256: string;
+    signal: AbortSignal;
+  },
 ): Promise<VerificationEvidenceRecord | null> {
   const context = internalContext(host.scope);
+  const signal = expected?.signal;
   const textual = textualToolCallDiagnostic(content);
   if (requiredChecks.length === 0) {
     // No verdict to attach it to, but the diagnostic is still evidence.
@@ -231,18 +248,9 @@ export async function verifyCandidate(
         .catch(() => undefined);
     return record;
   };
-  let candidate: WorkspaceRef;
-  try {
-    candidate = WorkspaceRefSchema.parse(
-      await withTimeout(
-        host.workspace.reopen(context, task.task_id),
-        REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
-      ),
-    );
-  } catch {
-    // No candidate can be named, so no check can run; the failure is still
-    // evidence (inconclusive), never silence that reads as "unverified".
-    return persist(
+  // A check that cannot acquire its target still leaves evidence.
+  const missingCandidate = (reason: string) =>
+    persist(
       VerificationEvidenceRecordSchema.parse({
         schema_version: 1,
         operation: VERIFICATION_EVIDENCE_OPERATION,
@@ -253,13 +261,24 @@ export async function verifyCandidate(
         verdict: "inconclusive",
         verified: false,
         checks: [],
-        reasons: [
-          "Candidate revision could not be acquired; required checks did not run",
-        ],
+        reasons: [reason],
         diagnostics,
         duration_ms: Math.max(0, Date.now() - startedAt),
         recorded_at: new Date().toISOString(),
       } satisfies VerificationEvidenceRecord),
+    );
+  let candidate: WorkspaceRef;
+  try {
+    candidate = WorkspaceRefSchema.parse(
+      await withTimeout(
+        host.workspace.reopen(context, task.task_id),
+        REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
+        signal,
+      ),
+    );
+  } catch {
+    return missingCandidate(
+      "Candidate revision could not be acquired; required checks did not run",
     );
   }
   const checks: VerificationCheckResult[] = [];
@@ -270,6 +289,7 @@ export async function verifyCandidate(
       const diff = await withTimeout(
         host.workspace.diff(context, candidate),
         REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
+        signal,
       );
       patch = {
         sha256: patchSha256(diff),
@@ -279,10 +299,22 @@ export async function verifyCandidate(
   } catch {
     patch = null;
   }
+  if (
+    expected &&
+    (candidate.provider !== expected.workspace.provider ||
+      candidate.workspace_id !== expected.workspace.workspace_id ||
+      candidate.revision !== expected.workspace.revision ||
+      patch?.sha256 !== expected.patch_sha256)
+  )
+    return missingCandidate(
+      "Candidate no longer matches the combined patch; required checks did not run",
+    );
   for (const [checkIndex, check] of requiredChecks.entries()) {
+    if (signal?.aborted)
+      return missingCandidate("Combined verification was interrupted");
     const result =
       check.kind === "file_content"
-        ? await runFileContentCheck(host, context, candidate, check)
+        ? await runFileContentCheck(host, context, candidate, check, signal)
         : await runHostTestCheck(
             host,
             context,
@@ -291,10 +323,13 @@ export async function verifyCandidate(
             patch,
             task.task_id,
             (log) => checkLogs.push({ check_index: checkIndex, ...log }),
+            signal,
           );
     if (result.reason) reasons.push(result.reason);
     checks.push(result);
   }
+  if (signal?.aborted)
+    return missingCandidate("Combined verification was interrupted");
   const patchUnreadable = Boolean(host.workspace.diff) && patch === null;
   if (patchUnreadable) {
     reasons.push(
@@ -313,6 +348,7 @@ export async function verifyCandidate(
     const after = await withTimeout(
       host.workspace.reopen(context, task.task_id),
       REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
+      signal,
     );
     if (after.revision !== candidate.revision) {
       verdict = "inconclusive";
@@ -350,6 +386,7 @@ async function runFileContentCheck(
   context: RequestContext,
   candidate: WorkspaceRef,
   check: FileContentCheck,
+  signal?: AbortSignal,
 ): Promise<VerificationCheckResult> {
   const expected = expectedDigest(check);
   const timeoutMs = check.timeout_ms ?? REQUIRED_CHECK_DEFAULT_TIMEOUT_MS;
@@ -361,6 +398,7 @@ async function runFileContentCheck(
     const artifact = await withTimeout(
       host.workspace.read(context, candidate, check.path),
       timeoutMs,
+      signal,
     );
     observed = artifact.sha256;
     if (artifact.sha256 === expected) status = "passed";
@@ -409,6 +447,7 @@ async function runHostTestCheck(
   captureTail: (
     log: Omit<VerificationCheckLogs["checks"][number], "check_index">,
   ) => void,
+  signal?: AbortSignal,
 ): Promise<VerificationCheckResult> {
   const began = Date.now();
   const result = (
@@ -465,6 +504,7 @@ async function runHostTestCheck(
   );
   const controller = new AbortController();
   try {
+    signal?.throwIfAborted();
     const run = await withTimeout(
       host.workspace.runCheck(context, candidate, {
         argv: definition.argv,
@@ -474,9 +514,12 @@ async function runHostTestCheck(
           ? { readonlyMounts: resolved.readonlyMounts }
           : {}),
         timeoutMs,
-        signal: controller.signal,
+        signal: signal
+          ? AbortSignal.any([signal, controller.signal])
+          : controller.signal,
       }),
       timeoutMs + 5_000,
+      signal,
     );
     const digest = createHash("sha256")
       .update(run.stdout)

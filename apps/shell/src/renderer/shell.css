@@ -1441,6 +1441,7 @@ pre {
   margin: 0;
   min-width: 0;
 }
+.change-picker,
 .chat-comparison {
   width: min(1050px, 94vw);
   height: min(760px, 90vh);
@@ -1451,14 +1452,137 @@ pre {
   padding: 20px;
   box-shadow: var(--shadow);
 }
+.change-picker[open],
 .chat-comparison[open] {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
+.change-picker::backdrop,
 .chat-comparison::backdrop {
   background: #15151d48;
   backdrop-filter: blur(2px);
+}
+.change-picker header,
+.change-picker footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+.change-picker h2,
+.change-picker p {
+  margin: 0;
+}
+.change-picker h2 {
+  font-size: 16px;
+  margin-right: auto;
+}
+.change-picker p,
+.change-controls {
+  color: var(--muted);
+  font-size: 12px;
+}
+.change-picker select {
+  max-width: 42%;
+  border-radius: 6px;
+  border: 1px solid var(--borderStrong);
+  padding: 7px;
+  background: var(--infoBg);
+  color: var(--fg);
+}
+.change-columns {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(min(350px, 86%), 1fr);
+  gap: 12px;
+  flex: 1;
+  overflow-x: auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+.change-source {
+  border: 1px solid var(--borderStrong);
+  border-radius: var(--radius);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.change-source header {
+  position: sticky;
+  top: 0;
+  background: var(--infoBg);
+  padding: 10px 12px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--border);
+}
+.change-source p,
+.change-edit {
+  display: block;
+  padding: 10px 12px;
+}
+.change-edit {
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+  scroll-margin-top: 80px;
+}
+.change-edit:has(input:checked) {
+  background: var(--blueSoft);
+}
+.change-edit:has(input:disabled) {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+.change-edit:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.change-edit.conflict {
+  box-shadow: inset 3px 0 var(--error);
+}
+.change-edit.conflict > span::after {
+  content: "Conflict";
+  color: var(--error);
+}
+.change-edit > span,
+.change-controls label:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.change-picker input {
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+.change-edit code {
+  display: block;
+  margin: 6px 0 0 22px;
+  padding: 6px 8px;
+  max-height: 180px;
+  overflow: auto;
+  font: 12px / 1.5 var(--mono);
+  white-space: pre-wrap;
+}
+.change-edit .added {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 7%, var(--cardBg));
+}
+.change-edit .removed {
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 6%, var(--cardBg));
+}
+.change-controls,
+.change-status {
+  overflow-wrap: anywhere;
+  max-height: 18vh;
+  overflow: auto;
+}
+.change-controls summary {
+  cursor: pointer;
+}
+.change-picker footer button {
+  flex-shrink: 0;
 }
 .chat-comparison header,
 .comparison-pair > div {

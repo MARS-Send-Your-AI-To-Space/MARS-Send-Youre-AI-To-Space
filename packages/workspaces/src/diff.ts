@@ -1,3 +1,5 @@
+import type { WorkspaceChange } from "@mars/contracts";
+import { diffArrays } from "diff";
 import { compareStrings, type TreeFile } from "./tree";
 import type { WorkspaceDiff, WorkspaceDiffFile } from "./types";
 
@@ -20,6 +22,7 @@ interface TextLine {
 export function createWorkspaceDiff(
   baseFiles: readonly TreeFile[],
   currentFiles: readonly TreeFile[],
+  changes?: WorkspaceChange[],
 ): WorkspaceDiff {
   const before = new Map(baseFiles.map((file) => [file.path, file]));
   const after = new Map(currentFiles.map((file) => [file.path, file]));
@@ -41,7 +44,7 @@ export function createWorkspaceDiff(
     files.push({
       path,
       status,
-      patch: makePatch(path, status, oldFile, newFile),
+      patch: makePatch(path, status, oldFile, newFile, changes),
     });
   }
   return { files };
@@ -54,6 +57,7 @@ function makePatch(
   status: WorkspaceDiffFile["status"],
   oldFile: TreeFile | undefined,
   newFile: TreeFile | undefined,
+  changes?: WorkspaceChange[],
 ): string {
   const out = [`diff --git a/${path} b/${path}\n`];
   if (status === "added") {
@@ -74,6 +78,14 @@ function makePatch(
   const oldData = oldFile?.data ?? new Uint8Array();
   const newData = newFile?.data ?? new Uint8Array();
   if (isBinary(oldData) || isBinary(newData)) {
+    changes?.push({
+      path,
+      kind: "binary",
+      start: 0,
+      end: 0,
+      before: "",
+      after: "",
+    });
     const oldName = status === "added" ? "/dev/null" : `a/${path}`;
     const newName = status === "deleted" ? "/dev/null" : `b/${path}`;
     // Binary patches carry no bytes, so record both content hashes (git's
@@ -97,8 +109,143 @@ function makePatch(
     oldLines.length * newLines.length > 1_000_000
       ? wholeFileEdits(oldLines, newLines)
       : lcsEdits(oldLines, newLines);
+  if (changes) {
+    if (status !== "modified") {
+      changes.push({
+        path,
+        kind: status,
+        start: 0,
+        end: oldLines.length,
+        before: oldText,
+        after: newText,
+        ...(newFile ? { executable: newFile.mode === 493 } : {}),
+      });
+    } else {
+      if (oldFile?.mode !== newFile?.mode)
+        changes.push({
+          path,
+          kind: "mode",
+          start: 0,
+          end: 0,
+          before: "",
+          after: "",
+          executable: newFile?.mode === 493,
+        });
+      collectChanges(
+        path,
+        oldLines.map(renderLine),
+        newLines.map(renderLine),
+        changes,
+      );
+    }
+  }
   out.push(renderHunks(edits));
   return out.join("");
+}
+
+// Bound the edit search independently of the canonical patch. A time-based
+// cutoff could give the same source different selection indexes on reread.
+function collectChanges(
+  path: string,
+  before: string[],
+  after: string[],
+  changes: WorkspaceChange[],
+) {
+  let start = 0;
+  let newStart = 0;
+  const match = (end: number, newEnd: number, count: number) => {
+    if (start !== end || newStart !== newEnd) {
+      changes.push({
+        path,
+        kind: "modified",
+        start,
+        end,
+        before: before.slice(start, end).join(""),
+        after: after.slice(newStart, newEnd).join(""),
+      });
+    }
+    start = end + count;
+    newStart = newEnd + count;
+  };
+  const runs = diffArrays(before, after, { maxEditLength: 256 });
+  if (runs) {
+    let i = 0;
+    let j = 0;
+    for (const run of runs) {
+      if (!run.removed && !run.added) match(i, j, run.count);
+      if (!run.added) i += run.count;
+      if (!run.removed) j += run.count;
+    }
+    match(before.length, after.length, 0);
+    return;
+  }
+  const limit = Math.min(before.length, after.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < limit && before[prefix] === after[prefix]) prefix++;
+  while (
+    prefix + suffix < limit &&
+    before.at(-suffix - 1) === after.at(-suffix - 1)
+  )
+    suffix++;
+  match(0, 0, prefix);
+  const oldEnd = before.length - suffix;
+  const newEnd = after.length - suffix;
+  const anchors = denseMatches(
+    before.slice(prefix, oldEnd),
+    after.slice(prefix, newEnd),
+  );
+  for (const anchor of anchors)
+    match(prefix + anchor.oldIndex, prefix + anchor.newIndex, 1);
+  match(oldEnd, newEnd, suffix);
+}
+
+interface LineMatch {
+  oldIndex: number;
+  newIndex: number;
+  previous: LineMatch | undefined;
+}
+
+// Hunt–Szymanski: keep the longest ordered chain, not the first matching
+// copy of a line, which can skip an entire unchanged block. Pair very common
+// lines by occurrence to bound the work on files full of repeated rows.
+function denseMatches(before: string[], after: string[]) {
+  const positions = new Map<string, { indices: number[]; seen: number }>();
+  for (const [index, line] of after.entries()) {
+    const row = positions.get(line);
+    if (row) row.indices.push(index);
+    else positions.set(line, { indices: [index], seen: 0 });
+  }
+  const tails: LineMatch[] = [];
+  const consider = (oldIndex: number, newIndex: number) => {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const tail = tails[mid];
+      if (tail && tail.newIndex < newIndex) low = mid + 1;
+      else high = mid;
+    }
+    if (tails[low]?.newIndex !== newIndex)
+      tails[low] = { oldIndex, newIndex, previous: tails[low - 1] };
+  };
+  for (const [oldIndex, line] of before.entries()) {
+    const row = positions.get(line);
+    if (!row) continue;
+    if (row.indices.length > 16) {
+      const newIndex = row.indices[row.seen++];
+      if (newIndex !== undefined) consider(oldIndex, newIndex);
+      continue;
+    }
+    // Visit matches backwards so one old line cannot extend its own chain.
+    for (let i = row.indices.length - 1; i >= 0; i--) {
+      const newIndex = row.indices[i];
+      if (newIndex !== undefined) consider(oldIndex, newIndex);
+    }
+  }
+  const matches: LineMatch[] = [];
+  for (let tail = tails.at(-1); tail; tail = tail.previous) matches.push(tail);
+  return matches.reverse();
 }
 
 // `ignoreBOM` keeps a leading U+FEFF in the decoded text, so adding or
@@ -126,6 +273,28 @@ function splitLines(text: string): TextLine[] {
     value: chunk.endsWith("\n") ? chunk.slice(0, -1) : chunk,
     newline: chunk.endsWith("\n"),
   }));
+}
+
+export function applyChanges(
+  original: string,
+  edits: readonly WorkspaceChange[],
+) {
+  const lines = splitLines(original).map(renderLine);
+  const output: string[] = [];
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.kind === "mode") continue;
+    if (
+      edit.start < cursor ||
+      edit.end > lines.length ||
+      lines.slice(edit.start, edit.end).join("") !== edit.before
+    )
+      throw new Error("Selected change does not match the baseline");
+    output.push(lines.slice(cursor, edit.start).join(""), edit.after);
+    cursor = edit.end;
+  }
+  output.push(lines.slice(cursor).join(""));
+  return output.join("");
 }
 
 function lcsEdits(oldLines: TextLine[], newLines: TextLine[]): Edit[] {

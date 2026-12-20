@@ -23,12 +23,13 @@ import {
   type RequestContext,
   SCHEMA_VERSION,
   ScopeSchema,
+  type WorkspaceChange,
   type WorkspaceRef,
 } from "@mars/contracts";
 import { sha256 } from "@mars/contracts/canonical";
 import { isInsideOrEqual } from "@mars/contracts/path-containment";
 import { z } from "zod";
-import { createWorkspaceDiff } from "./diff";
+import { applyChanges, createWorkspaceDiff } from "./diff";
 import { isSafeDockerWorkspacePath } from "./docker-host";
 import {
   CommandNotApprovedError,
@@ -743,7 +744,7 @@ export async function createLocalWorkspaceProvider(
 
   const provider: LocalWorkspaceProvider = {
     providerId,
-    async prepare(context, taskId) {
+    async prepare(context, taskId, combination) {
       return withMutex(prepareMutex, async () => {
         assertOpen();
         verifyContext(context);
@@ -758,6 +759,7 @@ export async function createLocalWorkspaceProvider(
               meta.workspace_id === context.scope.workspace_id),
         );
         if (existing) {
+          if (combination) throw new RevisionConflictError();
           return withMutex(lockFor(existing.workspace_id), async () => {
             assertOpen();
             const current = await reloadWorkspaceMeta(existing.workspace_id);
@@ -785,6 +787,8 @@ export async function createLocalWorkspaceProvider(
           enforceLimits: true,
           skipped: skippedFiles,
         });
+        if (combination && snapshot.digest !== combination.baseline_sha256)
+          throw new RevisionConflictError();
         const workspaceId = newWorkspaceId();
         const stageName = `${workspaceId}-${newToken()}`;
         const stageDir = join(rootDir, "staging", stageName);
@@ -794,7 +798,10 @@ export async function createLocalWorkspaceProvider(
         const initialRevision = revision(0, snapshot.digest);
         try {
           await mkdir(stageDir, { recursive: false, mode: 0o700 });
-          await materializeSnapshot(stagedTree, snapshot);
+          const stagedSnapshot = combination
+            ? combineFiles(snapshot, combination.files, limits, extraIgnores)
+            : snapshot;
+          await materializeSnapshot(stagedTree, stagedSnapshot);
           await mkdir(dirname(finalTree), { recursive: true, mode: 0o700 });
           const meta: WorkspaceMeta = {
             schema_version: 1,
@@ -824,6 +831,33 @@ export async function createLocalWorkspaceProvider(
           );
           if (checkpoint.checkpoint_id !== meta.baseline_checkpoint_id) {
             throw new IntegrityError("Baseline checkpoint id mismatch");
+          }
+          // Publish only after the entire selection has been reconstructed.
+          // The checkpoint above must continue to name the untouched source.
+          if (combination) {
+            const staged = await snapshotTree(stagedTree, {
+              limits,
+              extraIgnores,
+              enforceLimits: true,
+              includeData: false,
+            });
+            const expected = new Map(
+              stagedSnapshot.files.map((file) => [file.path, file]),
+            );
+            if (
+              staged.files.length !== expected.size ||
+              staged.files.some(
+                (file) =>
+                  expected.get(file.path)?.sha256 !== file.sha256 ||
+                  expected.get(file.path)?.mode !== file.mode,
+              )
+            )
+              throw new IntegrityError(
+                "Staged files do not match the combined changes",
+              );
+            meta.tree_digest = staged.digest;
+            meta.counter = 1;
+            meta.revision = revision(meta.counter, staged.digest);
           }
           await rename(stagedTree, finalTree);
           await saveMeta(rootDir, meta);
@@ -1187,14 +1221,11 @@ export async function createLocalWorkspaceProvider(
               reason: `Binary files have no text patch: ${binary.slice(0, 20).join(", ")}`,
             };
           const tree = join(scratch, "tree");
-          await mkdir(tree, { recursive: true });
-          for (const file of baseFiles) {
-            if (!file.data) continue;
-            const target = join(tree, file.path);
-            await mkdir(dirname(target), { recursive: true });
-            await writeFile(target, file.data, { mode: file.mode });
-            await chmod(target, file.mode);
-          }
+          // Empty subdirectories can prevent Git replacing a directory with a file.
+          await materializeSnapshot(tree, {
+            files: baseFiles,
+            directories: manifest.directories,
+          });
           if (patch.byteLength > 0) {
             const patchFile = join(scratch, "candidate.patch");
             await writeFile(patchFile, patch);
@@ -1526,6 +1557,20 @@ export async function createLocalWorkspaceProvider(
         return currentRef(current);
       });
     },
+    async reviewChanges(context, workspace) {
+      return withWorkspace(context, workspace, async (current) => {
+        if (workspace.revision !== current.revision)
+          throw new RevisionConflictError();
+        const base = await baselineRef(context, current);
+        const { manifest, files } = await getCheckpoint(context, current, base);
+        const snapshot = await treeSnapshot(current, true, true);
+        if (snapshot.digest !== current.tree_digest)
+          throw new WorkspaceModifiedError();
+        const changes: WorkspaceChange[] = [];
+        const diff = createWorkspaceDiff(files, snapshot.files, changes);
+        return { baseline_sha256: manifest.tree_digest, diff, changes };
+      });
+    },
     async diff(context, workspace, diffOptions): Promise<WorkspaceDiff> {
       return withWorkspace(context, workspace, async (current) => {
         const checkpoint =
@@ -1707,6 +1752,7 @@ export async function createLocalWorkspaceProvider(
     checkpoint: (...args) => track(() => provider.checkpoint(...args)),
     restore: (...args) => track(() => provider.restore(...args)),
     diff: (...args) => track(() => provider.diff(...args)),
+    reviewChanges: (...args) => track(() => provider.reviewChanges(...args)),
     collect: (...args) => track(() => provider.collect(...args)),
     discover: (...args) => track(() => provider.discover(...args)),
     inspect: (...args) => track(() => provider.inspect(...args)),
@@ -1714,6 +1760,67 @@ export async function createLocalWorkspaceProvider(
     checkpoints: (...args) => track(() => provider.checkpoints(...args)),
     skipped: (...args) => track(() => provider.skipped(...args)),
     stop: (...args) => track(() => provider.stop(...args)),
+  };
+}
+
+function combineFiles(
+  baseline: TreeSnapshot,
+  selected: ReadonlyMap<string, readonly WorkspaceChange[]>,
+  limits: WorkspaceLimits,
+  extraIgnores: readonly string[],
+) {
+  const files = new Map(baseline.files.map((file) => [file.path, file]));
+  let total = baseline.totalBytes;
+  for (const [path, edits] of selected) {
+    validateRelativePath(path, limits, extraIgnores);
+    const original = files.get(path);
+    if (!edits.length || (edits[0]?.kind === "added") !== !original)
+      throw new RevisionConflictError();
+    total -= original?.size ?? 0;
+    if (edits[0]?.kind === "deleted") {
+      files.delete(path);
+      continue;
+    }
+    const text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(original?.data);
+    const data = new TextEncoder().encode(applyChanges(text, edits));
+    if (data.byteLength > limits.maxFileBytes)
+      throw new LimitExceededError("File exceeds maxFileBytes");
+    const executable =
+      edits.find((edit) => edit.executable !== undefined)?.executable ??
+      original?.mode === 493;
+    files.set(path, {
+      path,
+      data,
+      size: data.byteLength,
+      mode: executable ? 493 : 420,
+      sha256: sha256(data),
+    });
+    total += data.byteLength;
+  }
+  if (total > limits.maxTotalBytes || files.size > limits.maxFiles)
+    throw new LimitExceededError("Combined workspace exceeds limits");
+  // Directory entries are implicit in patches. Only remove an old directory
+  // after checking that none of its files would be silently discarded.
+  const underFile = (path: string) => {
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
+      if (files.has(path.slice(0, i))) return true;
+    }
+    return false;
+  };
+  for (const path of files.keys()) {
+    if (underFile(path)) throw new RevisionConflictError();
+  }
+  const directories = baseline.directories.filter(
+    (path) => !files.has(path) && !underFile(path),
+  );
+  return {
+    ...baseline,
+    files: [...files.values()],
+    totalBytes: total,
+    directories,
   };
 }
 

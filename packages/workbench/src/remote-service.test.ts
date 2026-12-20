@@ -174,14 +174,13 @@ async function fixture(options: { version?: string } = {}) {
     const connection = JSON.parse(
       await readFile(service.connectionFile, "utf8"),
     ) as { token: string };
-    const client = new MarsClient(
-      new HttpRpcTransport({
-        rpcUrl: `${service.url}/v1/rpc`,
-        getToken: async () => connection.token,
-      }),
-    );
+    const transport = new HttpRpcTransport({
+      rpcUrl: `${service.url}/v1/rpc`,
+      getToken: async () => connection.token,
+    });
+    const client = new MarsClient(transport);
     await client.describe();
-    return { service, client };
+    return { service, client, transport };
   }
   return { base, source, remoteRoot, fake, start };
 }
@@ -189,7 +188,7 @@ async function fixture(options: { version?: string } = {}) {
 test("remote provider: a task runs end to end through the host with host checks, exact export, checkpoint/restore (FAKE Agent Server)", async () => {
   const f = await fixture();
   let requests = 0;
-  const { client, service } = await f.start(async () => {
+  const { client, service, transport } = await f.start(async () => {
     requests++;
     if (requests === 1)
       return toolCall("w", "mars_write", {
@@ -203,6 +202,11 @@ test("remote provider: a task runs end to end through the host with host checks,
     return sse({ content: "Repaired." });
   });
   expect(client.server?.capabilities.execute).toBe(true);
+  const description = await transport.send({
+    method: "workbench.describe",
+    params: { include_combine: true },
+  });
+  expect(description).not.toHaveProperty("capabilities.combine");
   expect(service.workspaceIsolation?.os_isolation).toBe("none");
   expect(service.workspaceIsolation?.statement).toContain(
     "not an OS isolation guarantee",

@@ -42,6 +42,7 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
 import {
   type Bot,
@@ -516,7 +517,7 @@ export function createDesktopUI(host: DesktopHost) {
     chatCards.clear();
     render();
   }
-  function openSession(id: string) {
+  function openSession(id: string, tab: typeof detailTab = "overview") {
     if (busy) return;
     if (page === "team") team.close();
     stash();
@@ -531,7 +532,7 @@ export function createDesktopUI(host: DesktopHost) {
     draft = s?.draft ?? "";
     page = "home";
     notice = "";
-    detailTab = "overview";
+    detailTab = tab;
     resetActivity();
     const requestedPaid =
       owned?.status === "pending" &&
@@ -692,8 +693,14 @@ export function createDesktopUI(host: DesktopHost) {
           bridge["workbench.describe"]({
             include_paid_models: true,
             include_git_handoff: true,
+            include_combine: true,
           }).then(async (result) => {
             if (result.ok) return result;
+            const handoff = await bridge["workbench.describe"]({
+              include_paid_models: true,
+              include_git_handoff: true,
+            });
+            if (handoff.ok) return handoff;
             const pricing = await bridge["workbench.describe"]({
               include_paid_models: true,
             });
@@ -2780,6 +2787,43 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function changePickerAction(t: Task) {
+    const bridge = host.marsWorkbench;
+    const current = description;
+    if (
+      !workbenchAvailable ||
+      !current?.capabilities.combine ||
+      t.status !== "completed" ||
+      !bridge?.["tasks.changes"] ||
+      !bridge["tasks.combine"]
+    )
+      return null;
+    const candidates = tasks.filter((task) => task.status === "completed");
+    if (candidates.length < 2) return null;
+    return button(
+      "Combine changes",
+      () => {
+        const generation = workspaceGeneration;
+        showChangePicker(doc, t, candidates, current, bridge, (created) => {
+          if (disposed || generation !== workspaceGeneration) return;
+          tasks = [
+            created,
+            ...tasks.filter((item) => item.task_id !== created.task_id),
+          ];
+          inspectorOpen = true;
+          openSession(created.task_id, "checks");
+          notice =
+            created.status === "running"
+              ? "Patch reconstructed. See Checks for the combined task’s results."
+              : "Patch reconstructed. No required checks were selected.";
+          render();
+        });
+      },
+      "button combine-changes",
+      "split",
+      busy,
+    );
+  }
   function detailPanel() {
     const t = task();
     const evidence = currentReview();
@@ -2857,6 +2901,7 @@ export function createDesktopUI(host: DesktopHost) {
             : el(
                 "div",
                 { class: "stack" },
+                detailTab === "changes" && changePickerAction(t),
                 renderPatchReview(
                   shellDoc,
                   evidence,
@@ -3926,6 +3971,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
   }
   function closeComparison() {
+    doc.querySelector<HTMLDialogElement>("dialog.change-picker[open]")?.close();
     doc
       .querySelector<HTMLDialogElement>("dialog.chat-comparison[open]")
       ?.close();

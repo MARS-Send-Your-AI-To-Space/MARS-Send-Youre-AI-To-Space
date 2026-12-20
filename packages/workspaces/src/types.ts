@@ -5,6 +5,7 @@ import type {
   ExecutionProvider,
   ExecutionResult,
   RequestContext,
+  WorkspaceChange,
   WorkspaceRef,
 } from "@mars/contracts";
 import type { WorkspaceSearchRequest, WorkspaceSearchResult } from "./search";
@@ -161,6 +162,22 @@ export interface PatchExportResult {
 }
 
 export interface LocalWorkspaceProvider extends ExecutionProvider {
+  prepare(
+    context: RequestContext,
+    taskId: string,
+    combination?: {
+      baseline_sha256: string;
+      files: ReadonlyMap<string, readonly WorkspaceChange[]>;
+    },
+  ): Promise<WorkspaceRef>;
+  reviewChanges(
+    context: RequestContext,
+    workspace: WorkspaceRef,
+  ): Promise<{
+    baseline_sha256: string;
+    diff: WorkspaceDiff;
+    changes: WorkspaceChange[];
+  }>;
   collect(
     context: RequestContext,
     workspace: WorkspaceRef,
