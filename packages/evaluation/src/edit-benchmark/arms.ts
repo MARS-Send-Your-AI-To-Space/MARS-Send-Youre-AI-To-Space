@@ -370,9 +370,8 @@ async function loadStockAgent() {
 
 /** Runs one task once in one arm inside a fresh throwaway copy of its tree. */
 export async function runEditTrial(input: TrialInput): Promise<TrialResult> {
-  // Keep SDK startup outside the measured trial and its network guard.
-  const stock =
-    input.arm === OMP_STOCK_ARM ? await loadStockAgent() : undefined;
+  // Both arms use the SDK. Don't charge the first trial for importing it.
+  const stock = await loadStockAgent();
   const scratch = join(input.workRoot, randomUUID());
   const workspace = await materialize(input.task, join(scratch, "workspace"));
   const stateDir = join(scratch, "state");
@@ -402,23 +401,20 @@ export async function runEditTrial(input: TrialInput): Promise<TrialResult> {
     }
   };
   try {
-    const run = stock
-      ? await withoutNetwork((refusals) =>
-          runOmpStock(
-            input,
-            workspace,
-            stateDir,
-            model,
-            countedFetch,
-            stock,
-          ).then((result) => ({ ...result, network_refusals: refusals() })),
-        )
-      : await withoutNetwork((refusals) =>
-          runMars(input, workspace, stateDir, countedFetch).then((result) => ({
-            ...result,
-            network_refusals: refusals(),
-          })),
-        );
+    const run = await withoutNetwork(async (refusals) => {
+      const result =
+        input.arm === OMP_STOCK_ARM
+          ? await runOmpStock(
+              input,
+              workspace,
+              stateDir,
+              model,
+              countedFetch,
+              stock,
+            )
+          : await runMars(input, workspace, stateDir, countedFetch);
+      return { ...result, network_refusals: refusals() };
+    });
     const verification = await verifyWorkspace(workspace, input.task);
     return {
       arm: input.arm,
