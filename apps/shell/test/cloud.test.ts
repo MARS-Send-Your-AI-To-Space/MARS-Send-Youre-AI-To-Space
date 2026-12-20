@@ -554,12 +554,33 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("Password:\n  example=wrapped-canary"),
         ...turn("PASSWORD=\nwrapped=fixture-canary"),
         ...turn("`Password: example} opaque-canary`"),
+        ...turn(
+          'curl -H "Authorization: Bearer header-canary" --request GET https://api.test',
+        ),
+        ...turn(
+          "curl -H 'Proxy-Authorization: MyScheme header-canary' --verbose",
+        ),
+        ...turn(
+          '<gen-ui name="DiffViewer" id="diff">{"diff":"+Authorization: Bearer card-canary","file":"headers.txt"}</gen-ui>',
+        ),
       ],
     };
     seedLegacyHistory(path, chat);
     const { chats } = await mergeHistory(path, []);
     expect(JSON.stringify(chats)).not.toContain("canary");
     expect(chats[0]?.messages[4]?.content).toContain("keep");
+    expect(chats[0]?.messages[8]?.content).toBe(
+      'curl -H "Authorization: [redacted]"',
+    );
+    expect(chats[0]?.messages.at(-6)?.content).toBe(
+      'curl -H "Authorization: [redacted]" --request GET https://api.test',
+    );
+    expect(chats[0]?.messages.at(-4)?.content).toBe(
+      "curl -H 'Proxy-Authorization: [redacted]' --verbose",
+    );
+    expect(chats[0]?.messages.at(-2)?.content).toBe(
+      '<gen-ui name="DiffViewer" id="diff">{"diff":"+Authorization: [redacted]","file":"headers.txt"}</gen-ui>',
+    );
     expect(await mergeHistory(path, chats)).toEqual({ chats, forks: [] });
   } finally {
     await rm(dir, { recursive: true, force: true });

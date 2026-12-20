@@ -22,25 +22,37 @@ export function hasCredentialContext(prefix: string) {
   return pendingCredential.test(prefix);
 }
 const assignment = new RegExp(
-  String.raw`((?:(?:\b|_)(?!cookie:)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
+  String.raw`((?:(?:\b|_)(?!cookie:|authorization:[ \t]*["'\x60])${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
 const negatedStatus =
   /^not[ \t]+(?:required|needed|configured|set|provided)\.?[ \t]*(?:\r?\n|$)/i;
 
-function maskCookies(text: string) {
-  if (!/\bcookie:/i.test(text)) return text;
+function maskHeaders(text: string) {
+  if (!/\b(?:cookie|authorization):/i.test(text)) return text;
   // Delimit quoted examples at word boundaries, not at apostrophes inside
   // prose. A raw header covers its full line and any folded continuations.
   function header(line: string) {
-    return line.replace(
-      /(\bcookie:[ \t]*)([\s\S]*)/i,
-      (match, prefix: string, value: string) =>
-        value.trim() ? prefix + MASK : match,
-    );
+    let out = "";
+    let cursor = 0;
+    // A JSON string can itself contain quoted shell arguments.
+    const names =
+      /(\\?["'\x60])?\b(?:(?:set-)?cookie|(?:proxy-)?authorization):[ \t]*/gi;
+    for (const match of line.matchAll(names)) {
+      if (match.index < cursor) continue;
+      const start = match.index + match[0].length;
+      const quote = match[1];
+      const close = quote ? line.indexOf(quote, start) : -1;
+      const end = close < 0 ? line.length : close;
+      const value = line.slice(start, end);
+      out += line.slice(cursor, start) + (value.trim() ? MASK : value);
+      cursor = end;
+      if (cursor === line.length) break;
+    }
+    return out + line.slice(cursor);
   }
   return text.replace(
-    /(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:set-)?cookie:))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\bcookie:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu,
+    /(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:(?:set-)?cookie|(?:proxy-)?authorization):))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\b(?:cookie|authorization):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu,
     (match, quote: string | undefined) =>
       quote ? quote + header(match.slice(1, -1)) + quote : header(match),
   );
@@ -134,7 +146,7 @@ export function redactSecrets(
   known: readonly string[] = [],
 ): string {
   if (!text) return text;
-  let out = maskCookies(text.replace(privateKey, MASK));
+  let out = maskHeaders(text.replace(privateKey, MASK));
   for (const value of known.length > 1
     ? known.toSorted((a, b) => b.length - a.length)
     : known) {

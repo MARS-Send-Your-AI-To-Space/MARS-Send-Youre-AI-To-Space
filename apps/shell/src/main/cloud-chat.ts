@@ -85,9 +85,10 @@ function redactField(text: string, known: readonly string[] = []) {
     )
       return "[redacted]";
   }
-  const masked = redactChatText(text, known)
-    .replace(/(\b(?:proxy-)?authorization:[ \t]*)[^\r\n]+/gi, "$1[redacted]")
-    .replace(/(\b[a-z][\w+.-]{0,31}:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
+  const masked = redactChatText(text, known).replace(
+    /(\b[a-z][\w+.-]{0,31}:\/\/)[^/\s@]+@/gi,
+    "$1[redacted]@",
+  );
   // Some pasted logs are escaped JSON fragments, not complete literals.
   // Never send the unescaped version as live markup.
   if (masked.includes('\\"')) {
