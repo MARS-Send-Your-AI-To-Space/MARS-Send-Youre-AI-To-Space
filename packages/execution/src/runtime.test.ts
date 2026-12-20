@@ -1541,6 +1541,39 @@ test("cancellation aborts the provider request, stops workspace execution and fo
   }
 }, 30000);
 
+test("serialized command diagnostics redact JSON-escaped workspace roots", () => {
+  const root = "C:\\Users\\private\\project";
+  const request = toChatRequest(
+    {
+      messages: [
+        {
+          role: "toolResult",
+          toolName: "mars_execute",
+          toolCallId: "run",
+          isError: false,
+          timestamp: 1,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                exit_code: 1,
+                stdout: `FAIL ${root}\\test.ts`,
+                stderr: "C:/Users/private/project/src",
+              }),
+            },
+          ],
+        },
+      ],
+    },
+    { workspaceRoots: [root] },
+  );
+  expect(JSON.parse(String(request.messages[0]?.content))).toEqual({
+    exit_code: 1,
+    stdout: `FAIL ${WORKSPACE_PLACEHOLDER}\\test.ts`,
+    stderr: `${WORKSPACE_PLACEHOLDER}/src`,
+  });
+});
+
 test("an oversized command result is compacted for dispatch without rewriting the journal", async () => {
   const f = await fixture(16_000);
   const instruction = `${f.task.request}\n${"x".repeat(10_000)}`;

@@ -108,10 +108,16 @@ function workspaceRedactor(roots: readonly string[] | undefined) {
   ]
     .filter((root) => root.length > 1)
     .sort((a, b) => b.length - a.length);
+  // Command results are serialized JSON, but refusals can be plain text.
+  const commandRoots = [
+    ...new Set(
+      ordered.flatMap((root) => [JSON.stringify(root).slice(1, -1), root]),
+    ),
+  ];
   const canonical = roots?.find((root) => root.length > 1);
   return {
-    redact: (text: string) =>
-      ordered.reduce(
+    redact: (text: string, command = false) =>
+      (command ? commandRoots : ordered).reduce(
         (current, root) => current.split(root).join(WORKSPACE_PLACEHOLDER),
         text,
       ),
@@ -158,7 +164,10 @@ export function toChatRequest(
       messages.push({
         role: "tool",
         tool_call_id: message.toolCallId,
-        content: redact(textContent(message.content)),
+        content: redact(
+          textContent(message.content),
+          message.toolName === "mars_execute",
+        ),
       });
     } else if (message.role === "assistant") {
       messages.push({
