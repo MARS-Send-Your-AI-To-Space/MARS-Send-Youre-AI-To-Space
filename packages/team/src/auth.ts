@@ -3,6 +3,8 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 export interface AuthenticatedUser {
   readonly user_id: string;
   readonly team_ids: readonly string[];
+  /** Local validity check for long-lived streams. Must not retain the bearer. */
+  readonly isExpired?: () => boolean;
 }
 
 /**
@@ -22,11 +24,14 @@ export interface DevUser {
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,256}$/;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const MAX_BEARER_LENGTH = 4096;
+const DEFAULT_GITHUB_TTL_MS = 60_000;
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 function freezeUser(
   userId: string,
   teamIds: readonly string[],
+  now: () => number,
+  expiresAt: number,
 ): AuthenticatedUser | null {
   if (!userId || userId.length > 256) return null;
   const uniqueTeams = [
@@ -36,10 +41,13 @@ function freezeUser(
       ),
     ),
   ];
-  if (uniqueTeams.length === 0) return null;
+  const isExpired = () => !(now() < expiresAt);
+  if (!Number.isFinite(expiresAt) || uniqueTeams.length === 0 || isExpired())
+    return null;
   return Object.freeze({
     user_id: userId,
     team_ids: Object.freeze(uniqueTeams),
+    isExpired,
   });
 }
 
@@ -240,7 +248,7 @@ export function createVerifiedTokenAuthenticator(
             record.team_ids.every((t): t is string => typeof t === "string")
           ? record.team_ids
           : [];
-      return freezeUser(sub, teams);
+      return freezeUser(sub, teams, nowSeconds, exp + skew);
     },
   };
 }
@@ -310,7 +318,7 @@ export function createGitHubAuthenticator(
     );
 
   const timeoutMs = Math.max(250, options.timeoutMs ?? 5000);
-  const cacheTtlMs = Math.max(0, options.cacheTtlMs ?? 60_000);
+  const cacheTtlMs = Math.max(0, options.cacheTtlMs ?? DEFAULT_GITHUB_TTL_MS);
   const maxCacheEntries = Math.max(1, options.maxCacheEntries ?? 1024);
   const nowMs = options.nowMs ?? (() => Date.now());
   const doFetch = options.fetch ?? fetch;
@@ -322,10 +330,7 @@ export function createGitHubAuthenticator(
     : null;
   const allowedIdSet = options.allowedIds ? new Set(options.allowedIds) : null;
 
-  const cache = new Map<
-    string,
-    { user: AuthenticatedUser; expiresAt: number }
-  >();
+  const cache = new Map<string, AuthenticatedUser>();
 
   return {
     async authenticate(bearerToken) {
@@ -338,11 +343,10 @@ export function createGitHubAuthenticator(
         return null;
 
       const tokenHash = digest(bearerToken).toString("hex");
-      const now = nowMs();
       if (cacheTtlMs > 0) {
         const cached = cache.get(tokenHash);
         if (cached) {
-          if (cached.expiresAt > now) return cached.user;
+          if (!cached.isExpired?.()) return cached;
           cache.delete(tokenHash);
         }
       }
@@ -390,7 +394,9 @@ export function createGitHubAuthenticator(
 
       const userId = mapUserId(profile);
       const teams = await options.resolveTeams(profile, userId);
-      const user = freezeUser(userId, teams);
+      // Start the lease after verification. No cache still bounds a stream.
+      const expiresAt = nowMs() + (cacheTtlMs || DEFAULT_GITHUB_TTL_MS);
+      const user = freezeUser(userId, teams, nowMs, expiresAt);
       if (!user) return null;
 
       if (cacheTtlMs > 0) {
@@ -398,7 +404,7 @@ export function createGitHubAuthenticator(
           const oldestKey = cache.keys().next().value;
           if (oldestKey !== undefined) cache.delete(oldestKey);
         }
-        cache.set(tokenHash, { user, expiresAt: now + cacheTtlMs });
+        cache.set(tokenHash, user);
       }
       return user;
     },

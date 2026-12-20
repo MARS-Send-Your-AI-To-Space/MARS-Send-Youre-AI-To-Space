@@ -74,6 +74,7 @@ describe("verified token authenticator", () => {
       expect(principal).toEqual({
         user_id: "user_ada",
         team_ids: ["team_alpha"],
+        isExpired: expect.any(Function),
       });
     } finally {
       store.close();
@@ -102,6 +103,7 @@ describe("verified token authenticator", () => {
     expect(await auth.authenticate(valid)).toEqual({
       user_id: "user_ada",
       team_ids: ["team_alpha"],
+      isExpired: expect.any(Function),
     });
 
     // Tampered signature
@@ -197,18 +199,24 @@ describe("GitHub OAuth authenticator", () => {
     });
 
     const first = await auth.authenticate("gho_valid_ada");
-    expect(first).toEqual({ user_id: "ada", team_ids: ["team_alpha"] });
+    expect(first).toEqual({
+      user_id: "ada",
+      team_ids: ["team_alpha"],
+      isExpired: expect.any(Function),
+    });
     expect(fetchCount).toBe(1);
 
     // Cached within TTL
     const second = await auth.authenticate("gho_valid_ada");
-    expect(second).toEqual({ user_id: "ada", team_ids: ["team_alpha"] });
+    expect(second).toBe(first);
     expect(fetchCount).toBe(1);
 
     // Re-fetches after TTL expires
     now += 31_000;
     const third = await auth.authenticate("gho_valid_ada");
-    expect(third).toEqual({ user_id: "ada", team_ids: ["team_alpha"] });
+    expect(first?.isExpired?.()).toBe(true);
+    expect(third?.isExpired?.()).toBe(false);
+    expect(third).toMatchObject({ user_id: "ada", team_ids: ["team_alpha"] });
     expect(fetchCount).toBe(2);
 
     // Non-allowlisted GitHub user is rejected
@@ -254,6 +262,7 @@ describe("GitHub OAuth authenticator", () => {
     expect(await composite.authenticate(jwt)).toEqual({
       user_id: "user_ada",
       team_ids: ["team_alpha"],
+      isExpired: expect.any(Function),
     });
     expect(await composite.authenticate("dev_token")).toEqual({
       user_id: "user_dev",

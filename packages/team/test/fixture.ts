@@ -5,7 +5,7 @@ import type { RepoRegistry } from "@mars/code-refs";
 import type { TeamDeliveryEvent } from "@mars/contracts";
 import type { TeamAgentOptions } from "../src/agent";
 import type { AgentReferencePort } from "../src/agent-references";
-import { createDevAuthenticator } from "../src/auth";
+import { type Authenticator, createDevAuthenticator } from "../src/auth";
 import type { StreamClose } from "../src/protocol";
 import type { TeamLimits } from "../src/schemas";
 import { serveTeam, type TeamServerLogEntry } from "../src/server";
@@ -51,6 +51,10 @@ export interface OpenStream {
 }
 
 export interface FixtureOptions {
+  identity?: {
+    authenticator: Authenticator;
+    tokens: Partial<Record<User, string>>;
+  };
   limits?: Partial<TeamLimits>;
   /** Host registry; when given, `references.*` are served. */
   repos?: RepoRegistry;
@@ -64,6 +68,7 @@ export interface FixtureOptions {
 
 export function fixture(options: Partial<TeamLimits> | FixtureOptions = {}) {
   const resolved: FixtureOptions =
+    "identity" in options ||
     "limits" in options ||
     "repos" in options ||
     "agent" in options ||
@@ -86,19 +91,22 @@ export function fixture(options: Partial<TeamLimits> | FixtureOptions = {}) {
   for (const user of ["alice", "bob", "carol"])
     store.setTeamMember({ team_id: TEAM, user_id: user, role: "member" });
   store.setTeamMember({ team_id: OTHER_TEAM, user_id: "dave", role: "admin" });
-  const authenticator = createDevAuthenticator([
-    { token: TOKENS.alice, user_id: "alice", team_ids: [TEAM] },
-    { token: TOKENS.bob, user_id: "bob", team_ids: [TEAM] },
-    { token: TOKENS.carol, user_id: "carol", team_ids: [TEAM] },
-    { token: TOKENS.dave, user_id: "dave", team_ids: [OTHER_TEAM] },
-    {
-      token: TOKENS.multi,
-      user_id: "multi",
-      team_ids: [TEAM, OTHER_TEAM],
-    },
-    // Authenticated but never added to the team store.
-    { token: TOKENS.stranger, user_id: "stranger", team_ids: [TEAM] },
-  ]);
+  const tokens = resolved.identity?.tokens ?? TOKENS;
+  const authenticator =
+    resolved.identity?.authenticator ??
+    createDevAuthenticator([
+      { token: TOKENS.alice, user_id: "alice", team_ids: [TEAM] },
+      { token: TOKENS.bob, user_id: "bob", team_ids: [TEAM] },
+      { token: TOKENS.carol, user_id: "carol", team_ids: [TEAM] },
+      { token: TOKENS.dave, user_id: "dave", team_ids: [OTHER_TEAM] },
+      {
+        token: TOKENS.multi,
+        user_id: "multi",
+        team_ids: [TEAM, OTHER_TEAM],
+      },
+      // Authenticated but never added to the team store.
+      { token: TOKENS.stranger, user_id: "stranger", team_ids: [TEAM] },
+    ]);
   const server = serveTeam({
     store,
     authenticator,
@@ -119,7 +127,7 @@ export function fixture(options: Partial<TeamLimits> | FixtureOptions = {}) {
     fetch(url, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${TOKENS.alice}`,
+        authorization: `Bearer ${tokens.alice}`,
         "content-type": "application/json",
         ...headers,
       },
@@ -142,7 +150,7 @@ export function fixture(options: Partial<TeamLimits> | FixtureOptions = {}) {
         },
         params,
       },
-      { authorization: `Bearer ${TOKENS[user]}` },
+      { authorization: `Bearer ${tokens[user]}` },
     );
     return {
       status: response.status,
@@ -173,7 +181,7 @@ export function fixture(options: Partial<TeamLimits> | FixtureOptions = {}) {
     const response = await fetch(streamUrl, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${TOKENS[user]}`,
+        authorization: `Bearer ${tokens[user]}`,
         "content-type": "application/json",
       },
       body: JSON.stringify({
