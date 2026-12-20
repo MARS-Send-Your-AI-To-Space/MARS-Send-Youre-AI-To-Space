@@ -1798,6 +1798,57 @@ test("restoring a parallel read cannot spend the paid reply allowance", async ()
   }
 });
 
+test("paid input and output allow exact decimal fits but not an extra token", async () => {
+  for (const charge of ["input", "output"]) {
+    const id = `fixture/${charge}-only`;
+    const f = await fixture(4096, {
+      id,
+      pricing: {
+        free: false,
+        inputPerMTokUsd: charge === "input" ? 1 : 0,
+        outputPerMTokUsd: charge === "output" ? 1 : 0,
+      },
+    });
+    const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+    const replies: number[] = [];
+    try {
+      const bridge = createModelBridge({
+        registry: f.registry,
+        env: f.env,
+        selected: selectExecutionModel(f.registry, id),
+        budget: { ...f.task.budget, max_usd: 0.000978 },
+        ledger: {
+          deadline: Date.now() + 60_000,
+          reserved_tokens: 0,
+          reserved_usd: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+        },
+        signal: new AbortController().signal,
+        persistLedger: async () => undefined,
+        fetch: async (_url, init) => {
+          replies.push(JSON.parse(String(init?.body)).max_tokens);
+          return sse({ content: "Done." });
+        },
+      });
+      const send = (length: number) =>
+        bridge(model, {
+          messages: [
+            { role: "user", content: "x".repeat(length), timestamp: 1 },
+          ],
+        }).result();
+      // 423 bytes plus the request envelope and overhead costs 978 tokens.
+      if (charge === "input")
+        expect((await send(424)).stopReason).toBe("error");
+      expect((await send(423)).stopReason).toBe("stop");
+      expect(replies).toHaveLength(1);
+      if (charge === "output") expect(replies[0]).toBe(978);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
 test("pre-dispatch reservation and persistence failure fail closed without provider calls", async () => {
   const f = await fixture();
   let calls = 0;

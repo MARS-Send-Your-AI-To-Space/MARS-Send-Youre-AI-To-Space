@@ -309,7 +309,13 @@ export function createModelBridge(options: ModelBridgeOptions) {
             budget.max_usd,
             ledger.reserved_usd + otherCostMicroUsd / 1_000_000,
           );
-          return Math.floor((available * 1_000_000) / rate);
+          // An exact fit can divide to just below an integer. Check its
+          // price with the same comparison as the actual reservation.
+          const tokens = Math.ceil((available * 1_000_000) / rate);
+          const cost = (otherCostMicroUsd + tokens * rate) / 1_000_000;
+          return exceedsUsd(ledger.reserved_usd + cost, budget.max_usd)
+            ? Math.max(0, tokens - 1)
+            : tokens;
         }
         const inputLimit = (reply: number) =>
           Math.min(
