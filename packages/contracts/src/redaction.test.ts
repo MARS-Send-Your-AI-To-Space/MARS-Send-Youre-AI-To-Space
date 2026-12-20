@@ -93,6 +93,8 @@ test("an empty credential does not consume the next setting", () => {
     "password=\r\n \r\nexport service_url=https://example.test",
     "password=\n\nworker_count=4",
     "password:\n\n  username: alice",
+    "password:\n  verify_ssl: false",
+    "password:\n\n  cache: true",
     "password:\n\n  endpoint: https://example.test",
     "password:\n\n  endpoint: example.test",
     "password:\n\n  user: alice\n  enabled: true",
@@ -122,6 +124,7 @@ test("an empty credential does not consume the next setting", () => {
     "Password:\n\n  wrapped-canary",
     "Password:\nMODE=wrapped-canary",
     "PASSWORD=\nwrapped=fixture-canary",
+    "PASSWORD=\nwrapped=false-canary",
     "PASSWORD=\n  MODE=wrapped-canary",
     "PASSWORD=\nwrapped: fixture-canary",
   ]) {
