@@ -212,12 +212,11 @@ describe.skipIf(!GIT)("@mars/team committed code references", () => {
     expect(bob.map((r) => r.repo_id)).toEqual(["repo-a"]);
     expect((await rpc("carol", "repos.list", {})).body.result).toEqual([]);
     expect((await rpc("stranger", "repos.list", {})).status).toBe(403);
-    const described = await f.ok<{ capabilities: { references: boolean } }>(
-      "alice",
-      "team.describe",
-      {},
-    );
+    const described = await f.ok<{
+      capabilities: { references: boolean; reference_tracking: boolean };
+    }>("alice", "team.describe", {});
     expect(described.capabilities.references).toBe(true);
+    expect(described.capabilities.reference_tracking).toBe(true);
   });
 
   test("(a) u1 creates references in A and B, ids are the locator digest and dedupe, and attaches both to one message", async () => {
@@ -327,6 +326,7 @@ describe.skipIf(!GIT)("@mars/team committed code references", () => {
     });
     const previewB = await rpc("bob", "references.resolve", {
       reference_id: refB.reference_id,
+      compare_head: true,
     });
     expect(previewB.status).toBe(200);
     expect(previewB.body.result).toEqual({ state: "restricted" });
@@ -435,6 +435,7 @@ describe.skipIf(!GIT)("@mars/team committed code references", () => {
       "references.resolve",
       {
         reference_id: refA.reference_id,
+        compare_head: true,
       },
     );
     expect(preview).toMatchObject({
@@ -442,6 +443,13 @@ describe.skipIf(!GIT)("@mars/team committed code references", () => {
       commit_sha: shaA,
       path: A_PATH,
       text: `${A_TEXT[1]}\n${A_TEXT[2]}`,
+      comparison: {
+        state: "moved",
+        head_sha: head,
+        path: "src/renamed.ts",
+        line_start: 3,
+        line_end: 4,
+      },
     });
     // The old path at the new commit does not exist: it cannot be attached.
     const gone = await f.rpc("alice", "references.create", {
@@ -468,6 +476,7 @@ describe.skipIf(!GIT)("@mars/team committed code references", () => {
     expect(
       await f.ok("alice", "references.resolve", {
         reference_id: refB.reference_id,
+        compare_head: true,
       }),
     ).toEqual({ state: "restricted" });
     const search = await f.rpc("alice", "references.search_paths", {

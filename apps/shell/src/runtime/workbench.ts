@@ -176,7 +176,7 @@ async function serve(): Promise<void> {
       scope,
       ...(graphify && isAbsolute(graphify)
         ? { knowledgeGraph: { command: [graphify], osWrapper: true } }
-        : { localTypeScriptGraph: process.platform === "linux" }),
+        : { localCodeGraph: process.platform === "linux" }),
       mcp: extensions.runtime,
       port: 0,
       registry,

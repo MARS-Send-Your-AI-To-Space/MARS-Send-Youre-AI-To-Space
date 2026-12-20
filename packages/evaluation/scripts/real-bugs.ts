@@ -1,12 +1,14 @@
+import { statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { assertLearningHoldout } from "../src/learning-suite";
-import { loadRealBugSuite } from "../src/real-bug-suite";
+import { loadRealBugSuite, REAL_BUG_REPOSITORIES } from "../src/real-bug-suite";
 import {
   formatSelectionMessage,
   type ParsedRealBugReport,
+  PILOT_SIZE,
   realBugReportSchema,
   resolveRealBugProvider,
   runRealBugSuite,
@@ -19,10 +21,17 @@ const help = `Usage: bun packages/evaluation/scripts/real-bugs.ts (--dry-run | -
   Live: --model ID [--base-url URL --key-env NAME] (--free | --input-rate USD --output-rate USD --max-usd-per-task USD)
   Optional: --max-tokens N --timeout-ms N --context-window N --seed N
             --training-lineage FILE --lineage-sha256 SHA256
-            --tasks CSV (preselected task ids; default: whole suite)
+            --tasks CSV or --pilot (first ${PILOT_SIZE} ids alphabetically; default: whole suite)
             --resume FILE (prior live report; scored trials are carried over)
             Live pacing: --max-requests N (default 50, hard cap incl. retries)
             --calls-per-minute N (default 20)
+  Offline: --dry-run checks parent/fix controls; --replay exercises all edit formats.
+  Requires Linux, Bubblewrap, delegated cgroup v2, Git, tar and Python 3.
+  Additional runtimes by task: Node.js on PATH, /usr/bin/gcc with libc headers, /usr/bin/perl.
+  Local clones under --repos (no automatic fetch):
+${Object.entries(REAL_BUG_REPOSITORIES)
+  .map(([name, url]) => `    ${name}: ${url}`)
+  .join("\n")}
 `;
 
 async function main() {
@@ -209,9 +218,26 @@ async function main() {
       })()
     : undefined;
 
+  const repos = resolve(values.repos);
+  const needed = new Set(
+    suite.manifest.tasks.map(({ repository }) => repository),
+  );
+  const missing = [...needed].filter(
+    (name) =>
+      !statSync(resolve(repos, name), {
+        throwIfNoEntry: false,
+      })?.isDirectory(),
+  );
+  if (missing.length)
+    throw new Error(
+      `Missing local clones under ${repos}:\n` +
+        missing
+          .map((name) => `  ${name}: ${REAL_BUG_REPOSITORIES[name]}`)
+          .join("\n"),
+    );
   const report = await runRealBugSuite(
     suite,
-    resolve(values.repos),
+    repos,
     live
       ? { kind: "live", model: live }
       : { kind: values.replay ? "replay" : "dry-run" },
@@ -241,7 +267,7 @@ async function main() {
     console.log(
       `Coverage: ${report.scored}/${report.expected_trials} scored, ${report.unscored} unscored (infrastructure, not repair failures), ${report.unrun} unrun` +
         (report.scored !== report.expected_trials
-          ? " — PARTIAL pilot coverage; solve_rate is null and these counts are not a complete benchmark result"
+          ? " — PARTIAL coverage; solve_rate is null and these counts are not a complete benchmark result"
           : ""),
     );
   console.log(`Report: ${resolve(values.out)}`);

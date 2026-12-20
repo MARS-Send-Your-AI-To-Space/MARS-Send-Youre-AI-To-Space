@@ -387,12 +387,52 @@ test.skipIf(!Bun.which("git"))(
         ok: true,
         value: {
           state: "ok",
+          comparison: { state: "unchanged", head_sha: sha },
           lines: [
             { number: 1, text: "first" },
             { number: 2, text: "second" },
           ],
         },
       });
+      const { doc: reader } = await setup(denied);
+      const button = () => node(reader, "data-ref-id", quote.reference_id);
+      const waitFor = async (text: string) => {
+        for (let i = 0; i < 100 && !reader.root.textContent.includes(text); i++)
+          await Bun.sleep(10);
+        expect(reader.root.textContent).toContain(text);
+      };
+      const pin = `${file}:1-2 @ ${sha.slice(0, 7)}`;
+      await waitFor(`Inspect ${pin}`);
+      button().click();
+      await waitFor(`Unchanged at HEAD ${sha.slice(0, 7)}`);
+      expect(button().textContent).toBe(`Refresh ${pin}`);
+      const updateFork = async (text: string) => {
+        await writeFile(join(fork, file), text);
+        git("-C", fork, "commit", "-am", "update fork");
+        button().click();
+        expect(button().attributes.has("disabled")).toBe(true);
+        return git("-C", fork, "rev-parse", "HEAD").slice(0, 7);
+      };
+      const moved = await updateFork("intro\nfirst\nsecond\nthird\n");
+      await waitFor(`Moved to ${file}:2-3 · HEAD ${moved}`);
+      const duplicate = await updateFork("first\nsecond\nfirst\nsecond\n");
+      await waitFor(`No unique match · HEAD ${duplicate}`);
+      await updateFork("binary\0data");
+      await waitFor("HEAD comparison unavailable");
+      expect(reader.root.textContent).toContain("1: first\n2: second");
+      const changed = await updateFork("intro\nreplacement\nsecond\nthird\n");
+      await waitFor(`Changed · HEAD ${changed}`);
+      expect(button().textContent).toBe(`Refresh ${pin}`);
+      expect(node(reader, "class", "untrusted-text").textContent).toBe(
+        "1: first\n2: second",
+      );
+      expect(reader.root.textContent).not.toContain("replacement");
+      store.revokeRepoAccess({ ...observer, repo_id: "repo-fork" });
+      button().click();
+      await waitFor("Restricted code reference");
+      expect(reader.root.textContent).not.toContain("1: first");
+      expect(reader.root.textContent).not.toContain(pin);
+      expect(reader.root.textContent).not.toContain(changed);
       await writeFile(join(root, "new-at-head.ts"), "new\n");
       git("add", "new-at-head.ts");
       git("commit", "-m", "new HEAD");

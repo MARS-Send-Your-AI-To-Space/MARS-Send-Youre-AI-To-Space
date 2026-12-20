@@ -1,3 +1,4 @@
+import type { ReferenceComparison } from "@mars/contracts";
 import type {
   ConversationPage,
   ConversationSummary,
@@ -47,6 +48,7 @@ export interface TeamChatViewState {
   searchQuery: string;
   searchHits?: MessageView[];
   resolvedRefs: Record<string, ReferencePreview>;
+  isResolvingReference?: (key: string) => boolean;
   onClose?: () => void;
   onSelectConversation?: (conversationId: string) => void;
   onDraftChange?: (text: string, references?: ReferenceInput[]) => void;
@@ -92,6 +94,34 @@ function formatMessageTime(value: string): string {
   return Number.isFinite(date.getTime()) ? messageClock.format(date) : value;
 }
 
+function referenceLocation(ref: {
+  path: string;
+  line_start: number | null;
+  line_end: number | null;
+}) {
+  if (ref.line_start === null) return ref.path;
+  return `${ref.path}:${ref.line_start}${ref.line_end === ref.line_start ? "" : `-${ref.line_end}`}`;
+}
+
+function comparisonLabel(comparison: ReferenceComparison, pinnedPath: string) {
+  if (comparison.state === "unavailable") return "HEAD comparison unavailable";
+  const head = `HEAD ${comparison.head_sha.slice(0, 7)}`;
+  switch (comparison.state) {
+    case "unchanged":
+      return `Unchanged at ${head}`;
+    case "moved":
+      return `Moved to ${referenceLocation(comparison)} · ${head}`;
+    case "missing":
+      return `File not found at ${head}`;
+    case "changed":
+    case "ambiguous": {
+      const status =
+        comparison.state === "changed" ? "Changed" : "No unique match";
+      return `${status}${comparison.path === pinnedPath ? "" : ` in ${comparison.path}`} · ${head}`;
+    }
+  }
+}
+
 function renderMessage(
   doc: ShellDocument,
   message: MessageView,
@@ -104,11 +134,13 @@ function renderMessage(
 
   const refNodes = message.references.map((ref) => {
     const key = `${message.message_id}:${ref.reference_id}`;
-    const resolved = state.resolvedRefs[key];
+    const resolved = ref.state === "ok" ? state.resolvedRefs[key] : undefined;
+    const busy = state.isResolvingReference?.(key) ?? false;
+    const action = busy ? "Checking…" : resolved ? "Refresh" : "Inspect";
     const refLabel =
-      ref.state === "ok"
-        ? `Inspect ${ref.path}${ref.line_start === null ? "" : `:${ref.line_start}-${ref.line_end}`} @ ${ref.short_sha}`
-        : `Ref ${ref.reference_id} (restricted)`;
+      ref.state === "ok" && resolved?.state !== "restricted"
+        ? `${action} ${referenceLocation(ref)} @ ${ref.short_sha}`
+        : "Restricted code reference";
     const resolveBtn = h(
       doc,
       "button",
@@ -116,15 +148,33 @@ function renderMessage(
         type: "button",
         class: "team-ref-btn",
         "data-ref-id": ref.reference_id,
+        "data-focus-key": `team-ref:${key}`,
+        disabled: busy || ref.state === "restricted",
       },
-      resolved ? `Ref ${ref.reference_id} (${resolved.state})` : refLabel,
+      refLabel,
     );
     resolveBtn.addEventListener("click", () =>
       state.onResolveReference?.(message.message_id, ref.reference_id),
     );
     let preview: ShellElement | null = null;
+    let status: ShellElement | null = null;
     if (resolved) {
       if (resolved.state === "ok") {
+        const comparison = resolved.comparison;
+        if (comparison)
+          status = h(
+            doc,
+            "div",
+            {
+              class: "team-ref-status",
+              role: "status",
+              "data-comparison": comparison.state,
+              ...("head_sha" in comparison
+                ? { title: comparison.head_sha }
+                : {}),
+            },
+            comparisonLabel(comparison, resolved.path),
+          );
         preview = untrusted(
           doc,
           resolved.lines
@@ -136,18 +186,13 @@ function renderMessage(
             )
             .map((l) => `${l.number}: ${l.text}`)
             .join("\n"),
-          `team chat reference · ${resolved.path} @ ${resolved.short_sha}`,
+          `Pinned to ${resolved.path} @ ${resolved.short_sha}`,
         );
-      } else {
-        preview = h(
-          doc,
-          "p",
-          { class: "muted" },
-          `Reference ${resolved.reference_id}: ${resolved.state}`,
-        );
+      } else if (resolved.state === "unavailable") {
+        preview = h(doc, "p", { class: "muted" }, "Pinned preview unavailable");
       }
     }
-    return h(doc, "div", { class: "team-ref" }, resolveBtn, preview);
+    return h(doc, "div", { class: "team-ref" }, resolveBtn, status, preview);
   });
 
   const reactionBar = state.capabilities?.reactions

@@ -1,3 +1,4 @@
+import { type BlobRead, compareToHead, type GitRead } from "./compare";
 import { gitFailure, verifyCommit } from "./git-probe";
 import { validateLocator } from "./locator";
 import type { RepoRegistry } from "./registry";
@@ -68,6 +69,7 @@ export async function resolveReference(
   registry: RepoRegistry,
   input: unknown,
   limitsInput: ResolveLimitsInput = {},
+  options: { compareHead?: boolean } = {},
 ): Promise<ResolvedReference> {
   const limits: ResolveLimits = ResolveLimitsSchema.parse(limitsInput);
   const checked = validateLocator(input, limits);
@@ -123,15 +125,67 @@ export async function resolveReference(
   if (commit.state === "unavailable")
     return { state: "unavailable", ...located };
 
+  const pinned = await readBlob(run, located, limits);
+  if (pinned.state !== "ok") return pinned;
+  const { blob_sha, lines } = pinned;
+  const total_lines = lines.length;
+  let line_start: number;
+  let line_end: number;
+  let truncated = false;
+  if (locator.line_start !== null && locator.line_end !== null) {
+    if (locator.line_start > total_lines || locator.line_end > total_lines)
+      return {
+        state: "range_out_of_bounds",
+        ...located,
+        blob_sha,
+        total_lines,
+      };
+    line_start = locator.line_start;
+    line_end = locator.line_end;
+  } else {
+    line_start = 1;
+    line_end = Math.min(total_lines, limits.max_range_lines);
+    truncated = total_lines > limits.max_range_lines;
+  }
+  const excerpt =
+    total_lines === 0 ? "" : lines.slice(line_start - 1, line_end).join("\n");
+  const result: ResolvedReference = {
+    state: "ok",
+    ...located,
+    blob_sha,
+    line_start: total_lines === 0 ? 1 : line_start,
+    line_end: total_lines === 0 ? 1 : line_end,
+    total_lines,
+    text: excerpt,
+    text_sha256: sha256Hex(excerpt),
+    truncated,
+  };
+  if (options.compareHead) {
+    result.comparison = await compareToHead(
+      locator,
+      pinned,
+      run,
+      (commit_sha, path) =>
+        readBlob(run, { ...located, commit_sha, path }, limits),
+    );
+  }
+  return result;
+}
+
+async function readBlob(
+  run: GitRead,
+  located: Located,
+  limits: ResolveLimits,
+): Promise<BlobRead> {
   const tree = await run(
-    ["ls-tree", "-z", locator.commit_sha, "--", locator.path],
+    ["ls-tree", "-z", located.commit_sha, "--", located.path],
     64 * 1024,
   );
   const treeFailure = gitFailure(tree);
   if (treeFailure) return { state: "error", ...located, reason: treeFailure };
   if (tree.exit_code !== 0)
     return { state: "error", ...located, reason: "git_error" };
-  const entry = parseTreeEntry(tree.stdout, locator.path);
+  const entry = parseTreeEntry(tree.stdout, located.path);
   if (!entry) return { state: "unavailable", ...located };
   if (entry.mode === MODE_SYMLINK)
     return { state: "unsupported_symlink", ...located };
@@ -177,37 +231,5 @@ export async function resolveReference(
     return { state: "binary", ...located, blob_sha };
   }
 
-  const lines = splitLines(text);
-  const total_lines = lines.length;
-  let line_start: number;
-  let line_end: number;
-  let truncated = false;
-  if (locator.line_start !== null && locator.line_end !== null) {
-    if (locator.line_start > total_lines || locator.line_end > total_lines)
-      return {
-        state: "range_out_of_bounds",
-        ...located,
-        blob_sha,
-        total_lines,
-      };
-    line_start = locator.line_start;
-    line_end = locator.line_end;
-  } else {
-    line_start = 1;
-    line_end = Math.min(total_lines, limits.max_range_lines);
-    truncated = total_lines > limits.max_range_lines;
-  }
-  const excerpt =
-    total_lines === 0 ? "" : lines.slice(line_start - 1, line_end).join("\n");
-  return {
-    state: "ok",
-    ...located,
-    blob_sha,
-    line_start: total_lines === 0 ? 1 : line_start,
-    line_end: total_lines === 0 ? 1 : line_end,
-    total_lines,
-    text: excerpt,
-    text_sha256: sha256Hex(excerpt),
-    truncated,
-  };
+  return { state: "ok", blob_sha, lines: splitLines(text) };
 }

@@ -15,6 +15,12 @@ import type { ParamsFor, ShellBridge } from "../../src/shared/methods";
 import { bridgeFailure } from "../../src/shared/methods";
 
 const fixture = structuredClone(rawFixture) as unknown as FixtureData;
+for (const task of fixture.tasks) {
+  if (task.task_id === "fixture-completed-verified")
+    task.title = "Document the local setup";
+  if (task.task_id === "fixture-completed-unverified")
+    task.title = "Update the quickstart and HTML example";
+}
 const demo = seedBotFixture(fixture);
 const pending = fixture.tasks.find(
   (task) => task.task_id === "fixture-pending",
@@ -65,6 +71,7 @@ const eventCursors: (string | undefined)[] = [];
 let eventPageSize = 1;
 const starts: ParamsFor<"tasks.start">[] = [];
 const handoffs: ParamsFor<"tasks.gitHandoff">[] = [];
+const combinations: ParamsFor<"tasks.combine">[] = [];
 
 const sent: AssistantRequest[] = [];
 let delta: ((value: AssistantDelta) => void) | undefined;
@@ -217,7 +224,13 @@ const bridge = {
       result: {
         scope: { owner_id: "test", project_id: project },
         workspaceLabel: project,
-        capabilities: { execute: false, checkpoint: false, git_handoff: true },
+        capabilities: {
+          execute: true,
+          checkpoint: false,
+          git_handoff: true,
+          combine: params.include_combine,
+        },
+        checks: [{ id: "docs-test", label: "Documentation tests" }],
         policy: { allow_paid: true, allow_screen_capture: false },
         ...(!legacyPricing
           ? {
@@ -251,6 +264,58 @@ const bridge = {
     ok: true,
     result: fixture.details[task_id]?.diff,
   }),
+  "tasks.changes": async ({ task_id }: ParamsFor<"tasks.changes">) => {
+    const left = task_id === "fixture-completed-verified";
+    const edit = {
+      path: "README.md",
+      kind: "modified",
+      start: 0,
+      end: 1,
+      before: "# Quickstart\n",
+      after: left ? "# Local setup\n" : "# Get started with MARS\n",
+    };
+    return {
+      ok: true,
+      result: {
+        task_id,
+        revision: "r1",
+        patch_sha256: (left ? "a" : "b").repeat(64),
+        baseline_sha256: "f".repeat(64),
+        changes: left
+          ? [edit]
+          : [
+              edit,
+              {
+                ...edit,
+                start: 3,
+                end: 4,
+                before: "Paste the code below.\n",
+                after: "Example: `<script>literal</script>`\n",
+              },
+            ],
+        check_ids: [],
+        file_checks: 0,
+      },
+    };
+  },
+  "tasks.combine": async (params: ParamsFor<"tasks.combine">) => {
+    combinations.push(structuredClone(params));
+    const source = fixture.tasks.find(
+      (t) => t.task_id === "fixture-completed-unverified",
+    );
+    const detail = fixture.details["fixture-completed-unverified"];
+    if (!source || !detail) throw new Error("Missing unverified task");
+    const result = {
+      ...source,
+      task_id: "combined-task",
+      session_id: "combined-task",
+      title: "Combined changes",
+      request: "Combined changes",
+    };
+    fixture.tasks.push(result);
+    fixture.details[result.task_id] = { ...detail, events: [] };
+    return { ok: true, result };
+  },
   "tasks.events": async ({
     task_id,
     after_event_id,
@@ -343,6 +408,7 @@ declare global {
       extendActivity(count: number, pageSize: number): void;
       starts: typeof starts;
       handoffs: typeof handoffs;
+      combinations: typeof combinations;
       setReviewStatus(status: "running" | "completed"): void;
       editPatch(): void;
       setPaidOutputRate(value: number): void;
@@ -377,6 +443,7 @@ window.marsUITest = {
   },
   starts,
   handoffs,
+  combinations,
   setReviewStatus(status) {
     const task = fixture.tasks.find(
       (row) => row.task_id === "fixture-completed-verified",

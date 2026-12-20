@@ -1,4 +1,9 @@
-import type { MessageKind, ResultCard, ResultShare } from "@mars/contracts";
+import type {
+  MessageKind,
+  ReferenceComparison,
+  ResultCard,
+  ResultShare,
+} from "@mars/contracts";
 import { cloneFixture, FIXTURE } from "./fixture";
 import {
   type FixtureDataset,
@@ -109,6 +114,7 @@ export type ReferencePreview =
       symbol: string | null;
       lines: { number: number; text: string }[];
       highlight: { start: number; end: number } | null;
+      comparison?: ReferenceComparison;
     }
   | { state: "restricted"; reference_id: string }
   | { state: "unavailable"; reference_id: string };

@@ -9,6 +9,7 @@ import {
 import {
   type ModelProviderRegistry,
   ModelRouter,
+  NoModelAvailableError,
   type OpenAICompatibleChatRequest,
   ProviderError,
 } from "@mars/providers";
@@ -49,8 +50,11 @@ export function selectExecutionModel(
   registry: ModelProviderRegistry,
   requested?: string,
   needsTools = true,
+  fallbackModelIds?: readonly string[],
 ): ModelConfig {
-  const ids = requested ? [requested] : (registry.routes.default ?? []);
+  const ids = requested
+    ? [requested, ...(fallbackModelIds ?? [])]
+    : (registry.routes.default ?? []);
   for (const id of ids) {
     const model = registry.getModel(id);
     if (
@@ -60,7 +64,12 @@ export function selectExecutionModel(
     )
       continue;
     // Automatic selection never opts into paid routing.
-    if (!model.pricing.free && (!requested || !registry.policy.allowPaid))
+    if (
+      !model.pricing.free &&
+      (!requested ||
+        fallbackModelIds !== undefined ||
+        !registry.policy.allowPaid)
+    )
       continue;
     if (
       !model.pricing.free &&
@@ -73,6 +82,19 @@ export function selectExecutionModel(
   throw new Error(
     "No eligible configured model; configure a tool-capable free model or explicitly select a priced, user-authorized paid model.",
   );
+}
+
+export function executionFallbacks(
+  registry: ModelProviderRegistry,
+  selected: ModelConfig,
+): string[] {
+  const route = [...new Set(registry.routes.default)];
+  const start = route.indexOf(selected.id);
+  if (!selected.pricing.free || start < 0) return [];
+  return route.slice(start + 1).filter((id) => {
+    const model = registry.getModel(id);
+    return model?.pricing.free && !registry.unavailableReason(model.providerId);
+  });
 }
 
 function textContent(content: Context["messages"][number]["content"]): string {
@@ -227,6 +249,9 @@ export type ModelFailureCode =
 export interface ModelBridgeOptions {
   registry: ModelProviderRegistry;
   selected: ModelConfig;
+  fallbackModelIds?: readonly string[];
+  onFallback?(summary: string, targetModelId?: string): Promise<void>;
+  onFallbackUsed?(modelId: string): Promise<void>;
   budget: Budget;
   ledger: BudgetLedger;
   persistLedger(ledger: BudgetLedger): Promise<void>;
@@ -242,9 +267,127 @@ export interface ModelBridgeOptions {
   workspaceRoots?: readonly string[];
 }
 
+function modelLimits(
+  { budget, ledger }: ModelBridgeOptions,
+  selected: ModelConfig,
+  streamOptions?: SimpleStreamOptions,
+) {
+  const inputRate = selected.pricing.free
+    ? 0
+    : selected.pricing.inputPerMTokUsd;
+  const outputRate = selected.pricing.free
+    ? 0
+    : selected.pricing.outputPerMTokUsd;
+  if (inputRate === undefined || outputRate === undefined)
+    throw new ExecutionLimitError();
+  const capacity = Math.min(
+    budget.max_tokens - ledger.reserved_tokens,
+    selected.capabilities.contextWindow,
+  );
+  const outputCap = Math.min(
+    maxOutputTokens(selected),
+    streamOptions?.maxTokens ?? Infinity,
+  );
+  const reserve = Math.min(outputCap, Math.floor((capacity - 512) / 4));
+  // Limit optional history by dollars as well as tokens, then price
+  // the reply against the actual projection at its own rate.
+  function affordableTokens(rate: number, otherCostMicroUsd: number) {
+    if (rate === 0) return Infinity;
+    const available = remainingUsd(
+      budget.max_usd,
+      ledger.reserved_usd + otherCostMicroUsd / 1_000_000,
+    );
+    // An exact fit can divide to just below an integer. Check its
+    // price with the same comparison as the actual reservation.
+    const tokens = Math.ceil((available * 1_000_000) / rate);
+    const cost = (otherCostMicroUsd + tokens * rate) / 1_000_000;
+    return exceedsUsd(ledger.reserved_usd + cost, budget.max_usd)
+      ? Math.max(0, tokens - 1)
+      : tokens;
+  }
+  return {
+    inputRate,
+    outputRate,
+    reserve,
+    inputLimit: (reply: number) =>
+      Math.min(
+        capacity - reply,
+        affordableTokens(inputRate, reply * outputRate),
+      ) - 512,
+    outputLimit: (input: number) =>
+      Math.min(
+        outputCap,
+        capacity - input,
+        affordableTokens(outputRate, input * inputRate),
+      ),
+  };
+}
+
+async function reserveAttempt(
+  options: ModelBridgeOptions,
+  selected: ModelConfig,
+  inputAllowance: number,
+  streamOptions?: SimpleStreamOptions,
+) {
+  const { budget, ledger } = options;
+  if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+  const { inputRate, outputRate, outputLimit } = modelLimits(
+    options,
+    selected,
+    streamOptions,
+  );
+  const maxTokens = outputLimit(inputAllowance);
+  if (maxTokens <= 0) throw new ExecutionLimitError();
+  const reservedCost =
+    (inputAllowance * inputRate + maxTokens * outputRate) / 1_000_000;
+  if (exceedsUsd(ledger.reserved_usd + reservedCost, budget.max_usd))
+    throw new ExecutionLimitError();
+  if (options.sharedBudget) {
+    try {
+      await options.sharedBudget.reserve({
+        tokens: ledger.reserved_tokens + inputAllowance + maxTokens,
+        usd: ledger.reserved_usd + reservedCost,
+      });
+    } catch {
+      throw new ExecutionLimitError();
+    }
+  }
+  const before = { ...ledger };
+  ledger.reserved_tokens += inputAllowance + maxTokens;
+  ledger.reserved_usd += reservedCost;
+  await options.persistLedger({ ...ledger });
+  return {
+    before,
+    inputRate,
+    outputRate,
+    maxTokens,
+    timeoutMs: Math.min(
+      selected.requestTimeoutMs ?? DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
+      Math.max(1, ledger.deadline - Date.now()),
+    ),
+  };
+}
+
+function routeLabel(model: ModelConfig) {
+  return `${model.providerId} (${model.id})`
+    .replace(/\p{Cc}/gu, " ")
+    .slice(0, 512);
+}
+
 export function createModelBridge(options: ModelBridgeOptions) {
   const workspace = workspaceRedactor(options.workspaceRoots);
-  const { selected, budget, ledger } = options;
+  const { selected, ledger } = options;
+  const fallbackModelIds = selected.pricing.free
+    ? (options.fallbackModelIds ?? [])
+    : [];
+  const createRouter = () =>
+    new ModelRouter(options.registry, {
+      adapterOptions: {
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+      },
+    });
+  const sessionRouter = fallbackModelIds.length ? createRouter() : undefined;
   let busy = false;
   return (
     model: Model,
@@ -273,6 +416,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
     };
     void (async () => {
       let ownsReservation = false;
+      let lastFailure: string | undefined;
       try {
         if (busy || Date.now() >= ledger.deadline)
           throw new ExecutionLimitError();
@@ -284,79 +428,18 @@ export function createModelBridge(options: ModelBridgeOptions) {
             ? { workspaceRoots: options.workspaceRoots }
             : {},
         );
-        const inputRate = selected.pricing.free
-          ? 0
-          : selected.pricing.inputPerMTokUsd;
-        const outputRate = selected.pricing.free
-          ? 0
-          : selected.pricing.outputPerMTokUsd;
-        if (inputRate === undefined || outputRate === undefined)
-          throw new ExecutionLimitError();
-        const capacity = Math.min(
-          budget.max_tokens - ledger.reserved_tokens,
-          selected.capabilities.contextWindow,
-        );
-        const outputCap = Math.min(
-          maxOutputTokens(selected),
-          streamOptions?.maxTokens ?? Infinity,
-        );
-        const reserve = Math.min(outputCap, Math.floor((capacity - 512) / 4));
-        // Limit optional history by dollars as well as tokens, then price
-        // the reply against the actual projection at its own rate.
-        function affordableTokens(rate: number, otherCostMicroUsd: number) {
-          if (rate === 0) return Infinity;
-          const available = remainingUsd(
-            budget.max_usd,
-            ledger.reserved_usd + otherCostMicroUsd / 1_000_000,
-          );
-          // An exact fit can divide to just below an integer. Check its
-          // price with the same comparison as the actual reservation.
-          const tokens = Math.ceil((available * 1_000_000) / rate);
-          const cost = (otherCostMicroUsd + tokens * rate) / 1_000_000;
-          return exceedsUsd(ledger.reserved_usd + cost, budget.max_usd)
-            ? Math.max(0, tokens - 1)
-            : tokens;
-        }
-        const inputLimit = (reply: number) =>
-          Math.min(
-            capacity - reply,
-            affordableTokens(inputRate, reply * outputRate),
-          ) - 512;
+        // Route one projection; retries must see the same history.
+        const limits = modelLimits(options, selected, streamOptions);
         const fullBytes = jsonBytes(fullRequest);
         const request = compactRequest(
           fullRequest,
-          inputLimit(1),
+          limits.inputLimit(1),
           fullBytes,
-          inputLimit(reserve),
+          limits.inputLimit(limits.reserve),
         );
         if (!request) throw new ExecutionLimitError();
-        // Reserve conservatively before dispatch; retain reservations after ambiguous failures.
         const inputAllowance =
           (request === fullRequest ? fullBytes : jsonBytes(request)) + 512;
-        const maxTokens = Math.min(
-          outputCap,
-          capacity - inputAllowance,
-          affordableTokens(outputRate, inputAllowance * inputRate),
-        );
-        if (maxTokens <= 0) throw new ExecutionLimitError();
-        const reservedCost =
-          (inputAllowance * inputRate + maxTokens * outputRate) / 1_000_000;
-        if (exceedsUsd(ledger.reserved_usd + reservedCost, budget.max_usd))
-          throw new ExecutionLimitError();
-        if (options.sharedBudget) {
-          try {
-            await options.sharedBudget.reserve({
-              tokens: ledger.reserved_tokens + inputAllowance + maxTokens,
-              usd: ledger.reserved_usd + reservedCost,
-            });
-          } catch {
-            throw new ExecutionLimitError();
-          }
-        }
-        const before = { ...ledger };
-        ledger.reserved_tokens += inputAllowance + maxTokens;
-        ledger.reserved_usd += reservedCost;
-        await options.persistLedger({ ...ledger });
         const signals = [
           options.signal,
           AbortSignal.timeout(Math.max(1, ledger.deadline - Date.now())),
@@ -364,24 +447,9 @@ export function createModelBridge(options: ModelBridgeOptions) {
         if (streamOptions?.signal) signals.push(streamOptions.signal);
         const signal = AbortSignal.any(signals);
         signal.throwIfAborted();
-        const requestTimeoutMs = Math.min(
-          selected.requestTimeoutMs ?? DEFAULT_MODEL_REQUEST_TIMEOUT_MS,
-          Math.max(1, ledger.deadline - Date.now()),
-        );
-        const router = new ModelRouter(options.registry, {
-          adapterOptions: {
-            ...(options.env ? { env: options.env } : {}),
-            timeoutMs: requestTimeoutMs,
-            fetch: (input, init) =>
-              (options.fetch ?? fetch)(input, {
-                ...init,
-                signal: AbortSignal.any([
-                  signal,
-                  ...(init?.signal ? [init.signal] : []),
-                ]),
-              }),
-          },
-        });
+        const router = sessionRouter ?? createRouter();
+        let reservation: Awaited<ReturnType<typeof reserveAttempt>> | undefined;
+        let pendingFallback: string | undefined;
         let textIndex = -1;
         let emittedText = "";
         const toolCalls: ToolCall[] = [];
@@ -389,18 +457,78 @@ export function createModelBridge(options: ModelBridgeOptions) {
         stream.push({ type: "start", partial: output });
         const routed: OpenAICompatibleChatRequest = {
           ...request,
-          maxTokens,
           ...(options.seed !== undefined ? { seed: options.seed } : {}),
         };
         for await (const event of router.stream(
           routed,
           {
             model: selected.id,
-            require: { tools: !!context.tools?.length },
+            fallbackModelIds,
+            require: {
+              tools: !!context.tools?.length,
+              freeOnly: selected.pricing.free,
+              ...(sessionRouter ? { minContext: inputAllowance + 1 } : {}),
+            },
           },
           signal,
+          {
+            async prepare(candidate) {
+              const target =
+                candidate.id === selected.id ? selected : candidate;
+              reservation = await reserveAttempt(
+                options,
+                target,
+                inputAllowance,
+                streamOptions,
+              );
+              signal.throwIfAborted();
+              if (sessionRouter && target.id !== model.id) {
+                pendingFallback = target.id;
+                const from =
+                  lastFailure ??
+                  (model.id === selected.id
+                    ? `${routeLabel(selected)} (cooldown or unavailable)`
+                    : "Original model unavailable");
+                await options.onFallback?.(
+                  `${from}; trying ${routeLabel(target)}.`,
+                  target.id,
+                );
+              }
+              lastFailure = undefined;
+              return reservation;
+            },
+            async failed(candidate, error) {
+              const reason = error.timedOut
+                ? "timeout"
+                : error.status
+                  ? `HTTP ${error.status}`
+                  : "provider error";
+              lastFailure = `${routeLabel(candidate)} failed: ${reason}`;
+              // Only a definite rejection releases this attempt's hold.
+              if (error.definitelyNoGeneration && reservation) {
+                Object.assign(ledger, reservation.before);
+                await options.persistLedger({ ...ledger });
+                await options.sharedBudget?.record({
+                  tokens: ledger.reserved_tokens,
+                  usd: ledger.reserved_usd,
+                });
+              }
+            },
+          },
         )) {
           signal.throwIfAborted();
+          if (!reservation) throw new ExecutionLimitError();
+          // An attempted switch isn't authorship. Record the first output before
+          // the SDK can act on it, including a tool call that delegates review.
+          if (
+            pendingFallback &&
+            (event.type === "tool-call" || event.type === "text-delta")
+          ) {
+            await options.onFallbackUsed?.(pendingFallback);
+            signal.throwIfAborted();
+            pendingFallback = undefined;
+          }
+          const { before, inputRate, outputRate, maxTokens } = reservation;
           if (event.type === "text-delta") {
             if (textIndex < 0) {
               textIndex = output.content.length;
@@ -530,6 +658,16 @@ export function createModelBridge(options: ModelBridgeOptions) {
           message: output,
         });
       } catch (error) {
+        if (
+          error instanceof NoModelAvailableError &&
+          lastFailure &&
+          !options.signal.aborted &&
+          !streamOptions?.signal?.aborted
+        ) {
+          await options
+            .onFallback?.(`${lastFailure}; no eligible models remain.`)
+            .catch(() => undefined);
+        }
         output.stopReason =
           options.signal.aborted || streamOptions?.signal?.aborted
             ? "aborted"

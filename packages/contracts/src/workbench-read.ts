@@ -81,6 +81,26 @@ export const WorkbenchDescribeFields = {
   /** Host-defined checks a client may select at Start, by id only. */
   checks: z.array(HostCheckSummarySchema).max(64).optional(),
 };
+export const MAX_RENAME_SITES = 4096;
+const RenameSiteSchema = z
+  .object({
+    target: z.string().min(1).max(512),
+    file: count.max(79),
+    line: count.positive(),
+    column: count.positive(),
+    kind: z.enum([
+      "definition",
+      "call",
+      "import",
+      "export",
+      "reference",
+      "jsx",
+      "shorthand",
+    ]),
+  })
+  .strict();
+export type RenameSite = z.infer<typeof RenameSiteSchema>;
+
 export const WorkbenchInspectFields = {
   /** Bounded, read-only launch provenance and revision-fenced code relationships. */
   context_map: z
@@ -97,8 +117,19 @@ export const WorkbenchInspectFields = {
         .object({
           state: z.enum(["ready", "not_built", "stale", "unavailable"]),
           revision: z.string().max(1024).nullable(),
-          /** Only the in-memory TypeScript index guarantees directed call edges. */
+          /** Only the local display index guarantees directed call edges. */
           typescript_files: count.max(80).optional(),
+          javascript_files: count.max(80).optional(),
+          python_files: count.max(80).optional(),
+          go_files: count.max(80).optional(),
+          /** One-based positions, including repeated uses hidden by edge deduplication. */
+          rename: z
+            .object({
+              files: z.array(z.string().max(1024)).max(80),
+              sites: z.array(RenameSiteSchema).max(MAX_RENAME_SITES),
+            })
+            .strict()
+            .optional(),
           nodes: z
             .array(
               z
