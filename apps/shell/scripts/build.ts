@@ -1,18 +1,40 @@
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { CloudConfig } from "../src/main/cloud-config";
 
+export function desktopBuildId(repo: string): string {
+  // A release dispatch can check out a different commit than GITHUB_SHA.
+  if (!existsSync(resolve(repo, ".git"))) return "local";
+  try {
+    const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))
+      return commit.slice(0, 8);
+  } catch {
+    // Git may be unavailable on a local build machine.
+  }
+  return "local";
+}
+
 export async function buildShell(
   outdir: string,
   cloud?: CloudConfig,
-): Promise<void> {
+): Promise<string> {
   const root = resolve(import.meta.dir, "..");
+  const buildId = desktopBuildId(resolve(root, "../.."));
+  const buildDefine = { __MARS_BUILD_ID__: JSON.stringify(buildId) };
   const rendererDir = resolve(outdir, "renderer");
   await mkdir(rendererDir, { recursive: true });
   const renderer = await Bun.build({
     entrypoints: [resolve(root, "src/renderer/app.ts")],
     outdir: rendererDir,
     naming: "renderer.js",
+    define: buildDefine,
     target: "browser",
     format: "esm",
     minify: false,
@@ -32,7 +54,10 @@ export async function buildShell(
     entrypoints: [resolve(root, "src/main/main.ts")],
     outdir,
     naming: "main.cjs",
-    define: { __MARS_CLOUD_DEFAULTS__: JSON.stringify(cloud) ?? "undefined" },
+    define: {
+      ...buildDefine,
+      __MARS_CLOUD_DEFAULTS__: JSON.stringify(cloud) ?? "undefined",
+    },
     target: "node",
     format: "cjs",
     external: ["electron"],
@@ -118,6 +143,7 @@ export async function buildShell(
       resolve(outdir, family + "-OFL.txt"),
     );
   }
+  return buildId;
 }
 
 if (import.meta.main) {

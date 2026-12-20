@@ -176,13 +176,14 @@ async function smokeWorkbench(runtime: string, scratch: string) {
 async function stageApp(resources: string, scratch: string) {
   const app = join(resources, "app");
   await rm(join(resources, "default_app.asar"), { force: true });
-  await buildShell(app, packageCloudConfig(process.env));
+  const buildId = await buildShell(app, packageCloudConfig(process.env));
   await writeFile(
     join(app, "package.json"),
     JSON.stringify({
       name: "mars",
       productName: "MARS",
       version,
+      buildId,
       main: "main.cjs",
     }),
   );

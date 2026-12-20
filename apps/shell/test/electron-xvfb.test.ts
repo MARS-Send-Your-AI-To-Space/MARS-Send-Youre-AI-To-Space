@@ -25,6 +25,7 @@ import {
   type FixtureData,
   sha256Hex,
 } from "../scripts/fixture-workbench";
+import { buildLabel } from "../src/shared/build-info";
 import { BRIDGE_METHODS } from "../src/shared/methods";
 import { TEAM_CHAT_METHODS } from "../src/shared/team-chat";
 
@@ -669,7 +670,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
     let electronProc: ReturnType<typeof spawn> | undefined;
 
     try {
-      await buildShell(buildDir);
+      const buildId = await buildShell(buildDir);
       const fixtureUrl = new URL("../fixtures/workbench.json", import.meta.url);
       const fixture = JSON.parse(
         await readFile(fixtureUrl, "utf8"),
@@ -1083,6 +1084,13 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           "!!document.querySelector('[aria-label=\"Remove local copy\"]')",
         ),
       ).toBe(true);
+
+      await click("Settings");
+      expect(
+        await cdp.evaluate(
+          `[...document.querySelectorAll('.settings-section')].find(section => section.querySelector('h2')?.textContent === 'About MARS')?.textContent`,
+        ),
+      ).toContain(`Version ${shellManifest.version} · ${buildLabel(buildId)}`);
 
       const finalScriptCount = await cdp.evaluate<number>(
         "document.querySelectorAll('script').length",
