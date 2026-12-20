@@ -159,6 +159,18 @@ test("only hooked reads and searches need replay protection", async () => {
   }
 });
 
+test("watch evidence is refreshed after resumed verification", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  await f.invoke(first, "before", {}, "mars_watch_evidence");
+  const resumed = f.open([]);
+  resumed.begin();
+  await f.invoke(resumed, "verify", { action: "run" }, "mars_verify");
+  await f.invoke(resumed, "after", {}, "mars_watch_evidence");
+  expect(f.calls()).toBe(3);
+});
+
 test("invalid receipts cannot authorize another execution", () => {
   const f = fixture();
   f.open().begin();

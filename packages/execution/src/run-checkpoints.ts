@@ -26,6 +26,7 @@ const readOnly = new Set([
   "mars_results",
   "mars_findings",
   "mars_browse_result",
+  "mars_watch_evidence",
   "mars_proposals",
   "mars_graph_query",
   "mars_team_context",
