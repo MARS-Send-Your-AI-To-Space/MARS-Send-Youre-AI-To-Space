@@ -104,7 +104,7 @@ function locateReplacements(
           ...match,
           blankContext: new Set(
             chunk.context_line_indices
-              .filter(([i]) => pattern[i] === "")
+              .filter(([i]) => /^[ \t]*$/.test(pattern[i] ?? ""))
               .map(([i]) => i),
           ),
         }

@@ -668,6 +668,23 @@ describe("safe patch retries", () => {
     },
   );
 
+  test.each(["  ", "\t", " \t "])(
+    "preserves YAML context when the patch spells a blank line as %j",
+    async (blank) => {
+      const fs = new MemoryFs({
+        "config.yml": "first: 1\n    \nenabled: false\n",
+      });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: config.yml\n@@\n ${blank}\n-enabled: false\n+enabled: true\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({
+        "config.yml": "first: 1\n    \nenabled: true\n",
+      });
+    },
+  );
+
   test("keeps whitespace-only YAML context ahead of a duplicate at EOF", async () => {
     const fs = new MemoryFs({
       "config.yml": "first:\n  value: old\n   \nsecond:\n  value: old\n",
