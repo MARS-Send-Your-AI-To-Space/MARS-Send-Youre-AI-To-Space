@@ -84,6 +84,58 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("a quoted newline escape does not split an unquoted password", () => {
+  for (const value of [
+    'first"opaque-canary\\n"last',
+    'first "opaque-canary\\r\\n" last',
+    'first,"opaque-canary\\n"last',
+  ]) {
+    const input = "PASSWORD=" + value + "\nMODE=debug";
+    const safe = "PASSWORD=[redacted]\nMODE=debug";
+    expect(redactSecrets(input)).toBe(safe);
+    expect(JSON.parse(redactSecrets(JSON.stringify({ diff: input })))).toEqual({
+      diff: safe,
+    });
+  }
+});
+
+test("heredocs after a multiline quoted argument protect the entire value", () => {
+  for (const quote of ["'", '"']) {
+    const nested =
+      "~~~bash\nbash -c " +
+      quote +
+      "cat <<EOF\nPASSWORD=first opaque-canary\nEOF\n" +
+      quote +
+      "\n~~~";
+    expect(redactSecrets(nested)).toBe(
+      nested.replace("first opaque-canary", "[redacted]"),
+    );
+    const input = [
+      "~~~bash",
+      "echo " + quote + "hello",
+      "world" + quote + " <<EOF # don't echo " + quote,
+      "PASSWORD=first opaque-canary",
+      "EOF",
+      "PASSWORD=other && echo done",
+      "~~~",
+    ].join("\n");
+    expect(redactSecrets(input)).toBe(
+      input
+        .replace("first opaque-canary", "[redacted]")
+        .replace("other", "[redacted]"),
+    );
+  }
+});
+
+test("newline escapes in quoted scripts retain shell command boundaries", () => {
+  for (const command of [
+    "$ bash -c \"PASSWORD=inert && printf 'done\\n'\"",
+    "$ sh -ce \"export DB_PASSWORD=inert; printf 'done\\r\\n'\"",
+  ]) {
+    expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
+  }
+});
+
 test("quoted, commented and arithmetic shifts do not open here-documents", () => {
   for (const marker of [
     '"<<EOF"',
@@ -135,6 +187,11 @@ test("a quoted shell label can have a value in adjacent segments", () => {
 test("a shell argument's closing quote is not part of the password", () => {
   for (const quote of ["'", '"']) {
     for (const prefix of ["$ ", "```bash\n"]) {
+      const printed =
+        prefix + "echo bash -ce " + quote + "PASSWORD=first inert-tail" + quote;
+      expect(redactSecrets(printed)).toBe(
+        printed.replace("first inert-tail", "[redacted]"),
+      );
       const example =
         prefix +
         "echo " +
@@ -169,6 +226,8 @@ test("escaped quotes in a double-quoted script delimit the inner password", () =
     for (const word of [
       String.raw`\"first inert-tail\"`,
       String.raw`first\" second inert-tail\"`,
+      String.raw`first\\\"inert-tail`,
+      String.raw`\"first\\\" inert-tail\"`,
     ]) {
       const command =
         prefix + 'bash -c "export PASSWORD=' + word + ' && echo done"';
