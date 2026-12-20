@@ -160,6 +160,30 @@ anchored(
 );
 
 anchored(
+  "global writes break the old binding but read-only global declarations still resolve",
+  async () => {
+    const { calls, sites } = await index({
+      "store.py": [
+        "def save(): pass",
+        "def replace():",
+        "    global save",
+        "    save = lambda: 42",
+        "    save()",
+        "def read():",
+        "    global save",
+        "    save()",
+      ].join("\n"),
+    });
+    expect(calls).toEqual(["read → save @ store.py:8"]);
+    expect(sites("store.py", "save")).toEqual([
+      "store.py:1:5 definition",
+      "store.py:7:12 reference",
+      "store.py:8:5 call",
+    ]);
+  },
+);
+
+anchored(
   "Python lexical scopes, class receivers and nested functions do not link shadowed or dynamic names",
   async () => {
     const { calls, sites } = await index({

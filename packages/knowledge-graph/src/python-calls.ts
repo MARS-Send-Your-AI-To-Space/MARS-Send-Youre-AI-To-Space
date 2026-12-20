@@ -33,14 +33,13 @@ class Scope {
   }
 
   lookup(name: string): Binding | undefined {
+    if (this.names.has(name)) return this.names.get(name);
     if (this.globals.has(name)) {
       let root: Scope = this;
       while (root.parent) root = root.parent;
       return root.names.get(name);
     }
-    return this.names.has(name)
-      ? this.names.get(name)
-      : this.parent?.lookup(name);
+    return this.parent?.lookup(name);
   }
 }
 
