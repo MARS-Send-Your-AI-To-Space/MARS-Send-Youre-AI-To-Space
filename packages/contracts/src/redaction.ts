@@ -28,7 +28,7 @@ const assignment = new RegExp(
 const negatedStatus =
   /^not[ \t]+(?:required|needed|configured|set|provided)\.?[ \t]*(?:\r?\n|$)/i;
 
-function maskHeaders(text: string) {
+function maskHeaders(text: string): string {
   if (!/\b(?:cookie|authorization):/i.test(text)) return text;
   // Delimit quoted examples at word boundaries, not at apostrophes inside
   // prose. A raw header covers its full line and any folded continuations.
