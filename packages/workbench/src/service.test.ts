@@ -320,6 +320,82 @@ test("Team Chat handoff against the real service: a replayed launch creates one 
   expect(evidence.verify_records).toEqual([]);
 });
 
+test("automatic workbench execution recovers from HTTP 429 then 503 over loopback", async () => {
+  const f = await fixture();
+  const calls: string[] = [];
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { model } = (await request.json()) as { model: string };
+      calls.push(model);
+      if (model === "primary")
+        return new Response("private rate-limit details", {
+          status: 429,
+          headers: { "Retry-After": "60" },
+        });
+      if (model === "alternate")
+        return new Response("private outage details", { status: 503 });
+      return sse({ content: "Recovered on the last free model." });
+    },
+  });
+  cleanup.push(async () => gateway.stop(true));
+  const models = ["primary", "sibling", "alternate", "backup"].map(
+    (model, i) => ({
+      id: `test/${model}`,
+      model,
+      providerId: i < 2 ? "first" : "second",
+      capabilities: { tools: true, vision: false, contextWindow: 32_000 },
+      pricing: { free: true },
+    }),
+  );
+  const registry = f.registry.extend({
+    providers: ["first", "second"].map((id) => ({
+      id,
+      kind: "openai-compatible" as const,
+      baseUrl: new URL(id, gateway.url).href,
+    })),
+    models,
+    routes: { default: models.map(({ id }) => id) },
+  });
+  const { client } = await f.start(fetch, undefined, registry);
+  const created = await client.create({
+    ...task(),
+    request: "Report availability.",
+    acceptance_criteria: ["Respond with a status."],
+  });
+  await client.start(created.task_id, {
+    expectedRevision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const finished = await eventually(
+    () => client.inspect(created.task_id),
+    (value) => value.status !== "running",
+  );
+  expect(calls).toEqual(["primary", "alternate", "backup"]);
+  expect(finished.status).toBe("completed");
+  const final = finished.artifacts.find(
+    (ref) => ref.media_type === "text/plain",
+  );
+  if (!final) throw new Error("Missing answer");
+  expect(
+    new TextDecoder().decode(
+      (await client.artifact(created.task_id, final)).bytes,
+    ),
+  ).toBe("Recovered on the last free model.");
+  const switches: string[] = [];
+  for (const event of await client.events(created.task_id, undefined)) {
+    if (event.event_type !== "execution.observed") continue;
+    const artifact = await client.artifact(created.task_id, event.payload);
+    const payload = JSON.parse(new TextDecoder().decode(artifact.bytes));
+    if (payload.kind === "model_fallback") switches.push(payload.summary);
+  }
+  expect(switches).toEqual([
+    "first (test/primary) failed: HTTP 429; trying second (test/alternate).",
+    "second (test/alternate) failed: HTTP 503; trying second (test/backup).",
+  ]);
+});
+
 test("HTTP reports actionable model setup errors and the same pending task starts after configuration is fixed", async () => {
   const f = await fixture();
   const unavailable = await loadModelRegistry({
