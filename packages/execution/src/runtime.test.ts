@@ -599,13 +599,23 @@ async function fixture(
   };
 }
 
-function fallbackRegistry(f: Awaited<ReturnType<typeof fixture>>) {
+function fallbackRegistry(
+  f: Awaited<ReturnType<typeof fixture>>,
+  {
+    tinyWindow = 1,
+    backupWindow,
+  }: { tinyWindow?: number; backupWindow?: number } = {},
+) {
   const first = selectExecutionModel(f.registry);
   const backup = {
     ...first,
     id: "backup/free",
     providerId: "backup",
     model: "second",
+    capabilities: {
+      ...first.capabilities,
+      contextWindow: backupWindow ?? first.capabilities.contextWindow,
+    },
     maxOutputTokens: 512,
   };
   return f.registry.extend({
@@ -628,7 +638,7 @@ function fallbackRegistry(f: Awaited<ReturnType<typeof fixture>>) {
         ...backup,
         id: "backup/tiny",
         model: "tiny",
-        capabilities: { ...first.capabilities, contextWindow: 1 },
+        capabilities: { ...first.capabilities, contextWindow: tinyWindow },
       },
       backup,
     ],
@@ -690,6 +700,136 @@ test("automatic execution recovers from HTTP 429, reports the switch and respect
     const journal = await readFile(runtime.journalPath, "utf8");
     expect(journal).toContain("mars.model_fallback");
     expect(journal).not.toContain("private upstream detail");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a larger fallback can take an instruction that cannot fit the primary", async () => {
+  const f = await fixture(8192);
+  const instruction = `Keep this instruction intact. ${"x".repeat(10_000)}`;
+  const calls: { model: string; messages: unknown[]; max_tokens: number }[] =
+    [];
+  const attempts: string[] = [];
+  try {
+    const runtime = await f.open({
+      registry: fallbackRegistry(f, { backupWindow: 32_768 }),
+      onEvent: async (event) => {
+        if (event.fallback_model_id) attempts.push(event.fallback_model_id);
+      },
+      fetch: async (_, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return sse({ content: "Done." });
+      },
+    });
+    expect(await runtime.run(instruction)).toMatchObject({
+      status: "completed",
+    });
+    expect(attempts).toEqual(["backup/free"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ model: "second", max_tokens: 512 });
+    expect(JSON.stringify(calls[0]?.messages)).toContain(instruction);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("larger windows cannot bypass a pinned model or the task budget", async () => {
+  for (const pinned of [true, false]) {
+    const f = await fixture(8192);
+    let calls = 0;
+    try {
+      const runtime = await f.open({
+        registry: fallbackRegistry(f, { backupWindow: 32_768 }),
+        ...(pinned
+          ? { modelId: "fixture/free" }
+          : {
+              task: {
+                ...f.task,
+                budget: { ...f.task.budget, max_tokens: 9000 },
+              },
+            }),
+        fetch: async () => {
+          calls++;
+          return sse({ content: "Unexpected." });
+        },
+      });
+      expect(await runtime.run("x".repeat(10_000))).toMatchObject({
+        failure_code: "budget_exhausted",
+        usage: { reserved_tokens: 0 },
+      });
+      expect(calls).toBe(0);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
+test("a fallback too small for the compacted history is skipped rather than sent less context", async () => {
+  const f = await fixture(4096);
+  const tinyWindow = 680;
+  const registry = fallbackRegistry(f, { tinyWindow, backupWindow: 32_768 });
+  const selected = selectExecutionModel(registry);
+  const model = {
+    api: "fixture",
+    provider: "fixture",
+    id: selected.id,
+  } as Model;
+  const requests: {
+    model: string;
+    messages: { role: string }[];
+    max_tokens: number;
+  }[] = [];
+  const attempts: string[] = [];
+  const decision = "We chose tenant-scoped invoice keys.";
+  try {
+    const bridge = createModelBridge({
+      registry,
+      selected,
+      env: f.env,
+      budget: f.task.budget,
+      fallbackModelIds: ["backup/tiny", "backup/free"],
+      ledger: {
+        deadline: Date.now() + 60_000,
+        reserved_tokens: 0,
+        reserved_usd: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+      },
+      signal: new AbortController().signal,
+      persistLedger: async () => undefined,
+      onFallback: async (_, id) => {
+        if (id) attempts.push(id);
+      },
+      fetch: async (_, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        if (requests.length === 1)
+          return sse({ content: `${decision}\n${"noise ".repeat(1000)}` });
+        if (requests.length === 2) return new Response(null, { status: 429 });
+        return sse({ content: "Recovered." });
+      },
+    });
+    const user = { role: "user" as const, content: "Continue.", timestamp: 1 };
+    const previous = await bridge(model, { messages: [user] }).result();
+    expect(previous.stopReason).toBe("stop");
+    const result = await bridge(model, {
+      messages: [user, previous, user],
+    }).result();
+    expect(result.stopReason).toBe("stop");
+    expect(requests.map((r) => r.model)).toEqual(["stub", "stub", "second"]);
+    expect(attempts).toEqual(["backup/free"]);
+    const history = requests[1]?.messages ?? [];
+    expect(JSON.stringify(history)).toContain(decision);
+    expect(JSON.stringify(history)).not.toContain("noise");
+    // The tiny model can fit both user turns, but not the retained decision.
+    const required = (messages: unknown) =>
+      Buffer.byteLength(JSON.stringify({ messages })) + 512 + 1;
+    const pinned = history.filter((message) => message.role === "user");
+    expect(pinned).toHaveLength(2);
+    expect(required(pinned)).toBeLessThanOrEqual(tinyWindow);
+    expect(required(history)).toBeGreaterThan(tinyWindow);
+    expect(requests[2]?.messages).toEqual(history);
+    expect(requests[2]?.max_tokens).toBe(512);
   } finally {
     await f.cleanup();
   }
@@ -1882,6 +2022,314 @@ test("cancellation aborts the provider request, stops workspace execution and fo
     await f.cleanup();
   }
 }, 30000);
+
+test("serialized command diagnostics redact JSON-escaped workspace roots", () => {
+  const root = "C:\\Users\\private\\project";
+  const request = toChatRequest(
+    {
+      messages: [
+        {
+          role: "toolResult",
+          toolName: "mars_execute",
+          toolCallId: "run",
+          isError: false,
+          timestamp: 1,
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                exit_code: 1,
+                stdout: `FAIL ${root}\\test.ts`,
+                stderr: "C:/Users/private/project/src",
+              }),
+            },
+          ],
+        },
+      ],
+    },
+    { workspaceRoots: [root] },
+  );
+  expect(JSON.parse(String(request.messages[0]?.content))).toEqual({
+    exit_code: 1,
+    stdout: `FAIL ${WORKSPACE_PLACEHOLDER}\\test.ts`,
+    stderr: `${WORKSPACE_PLACEHOLDER}/src`,
+  });
+});
+
+test("an oversized command result is compacted for dispatch without rewriting the journal", async () => {
+  const f = await fixture(16_000);
+  const instruction = `${f.task.request}\n${"x".repeat(10_000)}`;
+  const requests: Record<string, unknown>[] = [];
+  const task = { ...f.task, budget: { ...f.task.budget, max_tokens: 100_000 } };
+  try {
+    const session = await f.open({
+      task,
+      approvals: { read: false, write: false, execute: true },
+      tools: {
+        ...f.tools,
+        execute: async () => ({
+          exit_code: 1,
+          stdout: `${"building\n".repeat(9000)}journal-only-marker\nFAIL concurrent payment\n${"running\n".repeat(9000)}`,
+          stderr: `(fail) invoice replay at ${f.cwd}/test.ts`,
+        }),
+      },
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return requests.length === 1
+          ? sse(
+              {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "check",
+                    type: "function",
+                    function: {
+                      name: "mars_execute",
+                      arguments: JSON.stringify({ argv: ["bun", "test"] }),
+                    },
+                  },
+                ],
+              },
+              "tool_calls",
+            )
+          : sse({ content: "The test failed." });
+      },
+    });
+    const result = await session.run(instruction);
+    expect(result.status).toBe("completed");
+    expect(requests).toHaveLength(2);
+    const wire = JSON.stringify(requests[1]);
+    expect(wire).toContain("x".repeat(10_000));
+    expect(Number(requests[1]?.max_tokens)).toBeLessThan(3_872);
+    expect(wire).toContain("FAIL concurrent payment");
+    expect(wire).toContain(
+      `(fail) invoice replay at ${WORKSPACE_PLACEHOLDER}/test.ts`,
+    );
+    expect(wire).not.toContain(f.cwd);
+    expect(wire).not.toContain("journal-only-marker");
+    expect(JSON.stringify(session.journalSnapshot())).toContain(
+      "journal-only-marker",
+    );
+    expect(result.usage.reserved_tokens).toBeLessThan(32_000);
+    await session.dispose();
+    const resumed = await f.open({
+      task,
+      sessionFile: session.journalPath,
+      approvals: { read: false, write: false, execute: true },
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        return sse({ content: "Investigating." });
+      },
+    });
+    const next = await resumed.run("Investigate without changing the tests.");
+    expect(next.status).toBe("completed");
+    const replay = JSON.stringify(requests[2]);
+    expect(replay).toContain(f.task.request);
+    expect(replay).toContain("Investigate without changing the tests.");
+    expect(replay).toContain("(fail) invoice replay");
+    expect(replay).toContain("FAIL concurrent payment");
+    expect(replay).not.toContain("journal-only-marker");
+    expect(next.usage.reserved_tokens).toBeGreaterThan(
+      result.usage.reserved_tokens,
+    );
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
+test("compaction cannot spend freed input space on an unaffordable paid reply", async () => {
+  const f = await fixture(4096);
+  const selected = selectExecutionModel(f.registry, "fixture/paid");
+  const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+  const ledger: BudgetLedger = {
+    deadline: Date.now() + 60_000,
+    reserved_tokens: 0,
+    reserved_usd: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+  };
+  const budget = { ...f.task.budget, max_usd: 0.008 };
+  const reservations: number[] = [];
+  const replies: number[] = [];
+  try {
+    const bridge = createModelBridge({
+      registry: f.registry,
+      env: f.env,
+      selected,
+      budget,
+      ledger,
+      signal: new AbortController().signal,
+      persistLedger: async () => undefined,
+      sharedBudget: {
+        reserve: async ({ usd }) => {
+          reservations.push(usd);
+        },
+        record: async () => undefined,
+      },
+      fetch: async (_url, init) => {
+        replies.push(JSON.parse(String(init?.body)).max_tokens);
+        return replies.length === 1
+          ? sse({ content: "x".repeat(3000) }, "stop", 1000)
+          : sse({ content: "Done." });
+      },
+    });
+    const user = { role: "user" as const, content: "Continue.", timestamp: 1 };
+    const previous = await bridge(model, { messages: [user] }).result();
+    expect(previous.stopReason).toBe("stop");
+    const context = { messages: [user, previous, user] };
+    const next = await bridge(model, context).result();
+    expect(next.stopReason).toBe("stop");
+    expect(replies[1]).toBeGreaterThan(2000);
+    expect(replies[1]).toBeLessThan(3000);
+    expect(reservations[1]).toBeLessThanOrEqual(budget.max_usd);
+    expect(reservations[1]).toBeGreaterThan(budget.max_usd - 2 / 1_000_000);
+    ledger.reserved_usd = budget.max_usd;
+    expect((await bridge(model, context).result()).stopReason).toBe("error");
+    expect(replies).toHaveLength(2);
+    expect(reservations).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("restoring a parallel read cannot spend the paid reply allowance", async () => {
+  const f = await fixture(4096);
+  const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+  const ledger: BudgetLedger = {
+    deadline: Date.now() + 60_000,
+    reserved_tokens: 0,
+    reserved_usd: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+  };
+  const budget = { ...f.task.budget, max_usd: 0.0026 };
+  const results = [
+    { name: "mars_read", args: { path: "invoice.ts" }, text: "x".repeat(1500) },
+    {
+      name: "mars_execute",
+      args: { argv: ["bun", "test"] },
+      text: JSON.stringify({
+        exit_code: 1,
+        stdout: `FAIL invoice\n${"x".repeat(8000)}`,
+        stderr: "",
+      }),
+    },
+  ];
+  const requests: Record<string, unknown>[] = [];
+  const holds: number[] = [];
+  try {
+    const bridge = createModelBridge({
+      registry: f.registry,
+      env: f.env,
+      selected: selectExecutionModel(f.registry, "fixture/paid"),
+      ledger,
+      budget,
+      signal: new AbortController().signal,
+      persistLedger: async (entry) => {
+        holds.push(entry.reserved_usd);
+      },
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        if (requests.length > 1) return sse({ content: "Tests failed." });
+        return sse(
+          {
+            tool_calls: results.map(({ name, args }, index) => ({
+              index,
+              id: name,
+              type: "function",
+              function: { name, arguments: JSON.stringify(args) },
+            })),
+          },
+          "tool_calls",
+        );
+      },
+    });
+    const user = {
+      role: "user" as const,
+      content: "Check invoice.",
+      timestamp: 1,
+    };
+    const calls = await bridge(
+      model,
+      { messages: [user] },
+      { maxTokens: 128 },
+    ).result();
+    expect(calls.stopReason).toBe("toolUse");
+    const next = await bridge(model, {
+      messages: [
+        user,
+        calls,
+        ...results.map(({ name, text }) => ({
+          role: "toolResult" as const,
+          toolCallId: name,
+          toolName: name,
+          content: [{ type: "text" as const, text }],
+          isError: false,
+          timestamp: 3,
+        })),
+      ],
+    }).result();
+    expect(next.stopReason).toBe("stop");
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).toContain("FAIL invoice");
+    expect(JSON.stringify(requests[1])).toContain("re-read before editing");
+    expect(requests[1]?.max_tokens).toBeGreaterThan(12);
+    expect(Math.max(...holds)).toBeLessThanOrEqual(budget.max_usd);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("paid input and output allow exact decimal fits but not an extra token", async () => {
+  for (const charge of ["input", "output"]) {
+    const id = `fixture/${charge}-only`;
+    const f = await fixture(4096, {
+      id,
+      pricing: {
+        free: false,
+        inputPerMTokUsd: charge === "input" ? 1 : 0,
+        outputPerMTokUsd: charge === "output" ? 1 : 0,
+      },
+    });
+    const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+    const replies: number[] = [];
+    try {
+      const bridge = createModelBridge({
+        registry: f.registry,
+        env: f.env,
+        selected: selectExecutionModel(f.registry, id),
+        budget: { ...f.task.budget, max_usd: 0.000978 },
+        ledger: {
+          deadline: Date.now() + 60_000,
+          reserved_tokens: 0,
+          reserved_usd: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+        },
+        signal: new AbortController().signal,
+        persistLedger: async () => undefined,
+        fetch: async (_url, init) => {
+          replies.push(JSON.parse(String(init?.body)).max_tokens);
+          return sse({ content: "Done." });
+        },
+      });
+      const send = (length: number) =>
+        bridge(model, {
+          messages: [
+            { role: "user", content: "x".repeat(length), timestamp: 1 },
+          ],
+        }).result();
+      // 423 bytes plus the request envelope and overhead costs 978 tokens.
+      if (charge === "input")
+        expect((await send(424)).stopReason).toBe("error");
+      expect((await send(423)).stopReason).toBe("stop");
+      expect(replies).toHaveLength(1);
+      if (charge === "output") expect(replies[0]).toBe(978);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
 
 test("pre-dispatch reservation and persistence failure fail closed without provider calls", async () => {
   const f = await fixture();
