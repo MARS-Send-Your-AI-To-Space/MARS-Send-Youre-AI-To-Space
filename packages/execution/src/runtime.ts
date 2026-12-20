@@ -55,6 +55,7 @@ import {
   ReadSummaryOptionsSchema,
   renderRead,
 } from "./read-summary";
+import { type RunResume, runCheckpoints } from "./run-checkpoints";
 
 export const MAX_RUNTIME_INSTRUCTION_LENGTH = 128 * 1024;
 /** Maximum characters a host-backed tool may return to the model. */
@@ -803,6 +804,8 @@ export interface RuntimeSessionOptions {
   cwd: string;
   stateDir: string;
   sessionFile?: string;
+  /** Workbench resume, as opposed to a new prompt in a reopened session. */
+  resume?: RunResume;
   registry: ModelProviderRegistry;
   modelId?: string;
   /**
@@ -871,6 +874,8 @@ export function resolveSystemPrompt(override: string | undefined): string {
 export type RuntimeFailureCode = ModelFailureCode | "sdk_error" | "no_response";
 
 export interface RuntimeOutcome {
+  /** Durable run boundary, reused if the host died while publishing the result. */
+  checkpoint_id?: string;
   status: "completed" | "paused" | "cancelled" | "failed";
   content: string;
   error?: string;
@@ -1168,6 +1173,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ...(approvals.execute ? [executeTool(deps, options.tools)] : []),
   ];
   let created: Awaited<ReturnType<typeof createAgentSession>>;
+  let checkpoints: ReturnType<typeof runCheckpoints>;
   let mcp: Awaited<ReturnType<RuntimeMcp>> | undefined;
   let mcpClose: Promise<void> | undefined;
   const closeMcp = () => {
@@ -1193,6 +1199,10 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ...(await admittedMcpTools(deps, mcp, context, controller.signal)),
       );
     }
+    checkpoints = runCheckpoints(manager, options.resume, {
+      abort: (error) => controller.abort(error),
+      check: (signal) => checkTool(null, signal),
+    });
     await persistLedger(ledger);
     const model = models.find(providerId, selected.id);
     if (!model)
@@ -1221,7 +1231,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       promptTemplates: [],
       slashCommands: [],
       preloadedCustomToolPaths: [],
-      customTools,
+      customTools: customTools.map(checkpoints.wrap),
       toolNames: customTools.map((tool) => tool.name),
       restrictToolNames: true,
       allowRestrictedCustomTools: true,
@@ -1352,11 +1362,14 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       };
       activeRun = run;
       try {
+        const restored = checkpoints.begin();
+        if (restored) return { ...restored, usage: { ...ledger } };
         await session.prompt(instruction);
         await observations;
-        await session.flushToDisk();
-        if (observationFailure)
+        if (observationFailure) {
+          await session.flushToDisk();
           throw new Error("Runtime event persistence failed.");
+        }
         const settled = session.getLastAssistantMessage();
         const last =
           run.capped ??
@@ -1389,8 +1402,11 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             : run.sdkFailed || last
               ? "sdk_error"
               : "no_response");
+        const checkpoint_id = checkpoints.end(status);
+        await session.flushToDisk();
         return {
           status,
+          checkpoint_id,
           content,
           usage: { ...ledger },
           ...(status === "failed"

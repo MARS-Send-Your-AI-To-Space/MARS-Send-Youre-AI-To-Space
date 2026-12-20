@@ -1,0 +1,135 @@
+import { expect, spyOn, test } from "bun:test";
+import { type CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
+import { runCheckpoints } from "./run-checkpoints";
+
+function fixture() {
+  const manager = SessionManager.inMemory();
+  const abort = new AbortController();
+  const open = (ids?: string[]) =>
+    runCheckpoints(
+      manager,
+      ids ? { steeringIds: ids, reviewedInterruption: false } : undefined,
+      {
+        abort: (error) => abort.abort(error),
+        check: async () => abort.signal.throwIfAborted(),
+      },
+    );
+  let calls = 0;
+  const tool: CustomTool = {
+    name: "mars_execute",
+    label: "execute",
+    description: "test command",
+    parameters: {},
+    async execute(_id, params) {
+      calls++;
+      if (typeof params === "object" && params !== null && "fail" in params)
+        throw new Error("Host rejected command.");
+      return { content: [{ type: "text", text: "Saved output" }] };
+    },
+  };
+  const invoke = (
+    session: ReturnType<typeof open>,
+    id: string,
+    params: Record<string, unknown>,
+  ) =>
+    session
+      .wrap(tool)
+      .execute(
+        id,
+        params,
+        undefined,
+        {} as Parameters<CustomTool["execute"]>[3],
+      );
+  return { manager, open, abort, invoke, calls: () => calls };
+}
+
+test("receipts repair the pre-SDK-result gap once and survive a second crash", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  await f.invoke(first, "cmd1", { argv: ["publish"], flags: { a: 1, b: 2 } });
+  const second = f.open([]);
+  expect(second.begin()).toBeUndefined();
+  const replay = await f.invoke(second, "cmd2", {
+    flags: { b: 2, a: 1 },
+    argv: ["publish"],
+  });
+  expect(replay.content).toEqual([
+    { type: "text", text: expect.stringContaining("Saved output") },
+  ]);
+  const third = f.open([]);
+  third.begin();
+  await f.invoke(third, "cmd3", { argv: ["publish"], flags: { a: 1, b: 2 } });
+  expect(f.calls()).toBe(1);
+  const messages = f.manager.getBranch().filter((e) => e.type === "message");
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).toMatchObject({
+    message: {
+      role: "toolResult",
+      toolCallId: "cmd1",
+      isError: false,
+      content: [{ type: "text", text: "Saved output" }],
+    },
+  });
+  await f.invoke(third, "cmd1", { argv: ["different"] });
+  expect(f.calls()).toBe(2);
+});
+
+test("a new prompt may intentionally repeat a command, but a failed effect is never replayed after a crash", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  await f.invoke(first, "cmd1", { argv: ["cmd"] });
+  first.end("completed");
+  const next = f.open();
+  next.begin();
+  await f.invoke(next, "cmd2", { argv: ["cmd"] });
+  await expect(f.invoke(next, "cmd3", { fail: true })).rejects.toThrow(
+    "Host rejected",
+  );
+  const resumed = f.open([]);
+  resumed.begin();
+  await expect(f.invoke(resumed, "cmd4", { fail: true })).rejects.toThrow(
+    "unknown",
+  );
+  expect(f.calls()).toBe(3);
+});
+
+test("a failed intent flush aborts before dispatch; stale steering cannot unlock an uncertain step", async () => {
+  const f = fixture();
+  const first = f.open(["earlier"]);
+  first.begin();
+  const flush = spyOn(f.manager, "flush").mockRejectedValueOnce(
+    new Error("storage failed"),
+  );
+  try {
+    await expect(
+      f.invoke(first, "cmd1", { argv: ["publish"] }),
+    ).rejects.toThrow("checkpoint persistence");
+    expect(f.abort.signal.aborted).toBe(true);
+    expect(f.calls()).toBe(0);
+    expect(f.open(["earlier"]).begin()?.status).toBe("paused");
+    expect(f.open(["later"]).begin()).toBeUndefined();
+  } finally {
+    flush.mockRestore();
+  }
+});
+
+test("ordinary pause with a new instruction can repeat an earlier command", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  await f.invoke(first, "cmd1", { argv: ["build"] });
+  first.end("paused");
+  const next = f.open(["rebuild"]);
+  next.begin();
+  await f.invoke(next, "cmd2", { argv: ["build"] });
+  expect(f.calls()).toBe(2);
+});
+
+test("invalid receipts cannot authorize another execution", () => {
+  const f = fixture();
+  f.open().begin();
+  f.manager.appendCustomEntry("mars.receipt", { step: "missing", text: "ok" });
+  expect(() => f.open()).toThrow("Invalid execution checkpoint");
+});
