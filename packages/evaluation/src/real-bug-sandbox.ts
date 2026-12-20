@@ -8,6 +8,9 @@ const OUTPUT_BYTES = 24 * 1024;
 // Whole-trial aggregate limits, enforced by cgroup v2 across every descendant.
 const MEMORY_MAX_BYTES = 512 * 1024 * 1024;
 const PIDS_MAX = 128;
+// Node 24 reserves >600 MiB of virtual address space even with --jitless.
+// The cgroup still caps actual memory across the command tree at 512 MiB.
+const JS_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024;
 
 function failClosed(cause: unknown): never {
   throw new Error(
@@ -141,7 +144,7 @@ export async function runBugSandbox(
         "/workspace",
         "--",
         "/usr/bin/prlimit",
-        "--as=536870912",
+        `--as=${node ? JS_ADDRESS_SPACE_BYTES : MEMORY_MAX_BYTES}`,
         "--fsize=4194304",
         "--cpu=10",
         "--",
