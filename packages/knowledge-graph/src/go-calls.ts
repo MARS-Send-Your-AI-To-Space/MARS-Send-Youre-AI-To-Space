@@ -71,6 +71,13 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
   for (const { file, root, text, names, owners } of units) {
     graph.check();
     // Local bindings hide package names, but declared concrete types allow method resolution.
+    const concreteType = (
+      node: SyntaxNode,
+      locals: Map<string, string | undefined>,
+    ) => {
+      const type = parameterType(node);
+      return type && !locals.has(text(type)) ? text(type) : undefined;
+    };
     const visit = (
       node: SyntaxNode,
       owner: CallOwner,
@@ -91,9 +98,7 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
           }
           for (const args of node.getChildren("Parameters"))
             for (const param of args.getChildren("Parameter")) {
-              const type = parameterType(param);
-              const concrete =
-                type && !locals.has(text(type)) ? text(type) : undefined;
+              const concrete = concreteType(param, locals);
               for (const name of param.getChildren("DefName"))
                 locals.set(text(name), concrete);
             }
@@ -113,13 +118,25 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         case "IfStatement":
         case "ForStatement":
         case "SwitchStatement":
+        case "TypeSwitchStatement":
           locals = new Map(locals);
           break;
         case "SwitchBlock":
         case "SelectBlock": {
+          const guard =
+            node.parent?.name === "TypeSwitchStatement"
+              ? node.parent.getChild("DefName")
+              : null;
           let branch = new Map(locals);
           for (const child of children(node)) {
-            if (child.name === "Case") branch = new Map(locals);
+            if (child.name === "Case") {
+              branch = new Map(locals);
+              if (guard)
+                branch.set(
+                  text(guard),
+                  child.getChild(",") ? undefined : concreteType(child, locals),
+                );
+            }
             visit(child, owner, branch);
           }
           return;

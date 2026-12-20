@@ -415,6 +415,39 @@ anchored(
 );
 
 anchored(
+  "Go type switches bind each case separately and restore the original parameter",
+  async () => {
+    const { calls, sites } = await index({
+      "service.go":
+        "package p\ntype Service struct{}\nfunc (s Service) Run(){}",
+      "writer.go": "package p\ntype Writer struct{}\nfunc (w Writer) Run(){}",
+      "use.go": [
+        "package p",
+        "func Apply(s Service, u interface{ Run() }){",
+        " switch s := u.(type) {",
+        " case Writer: s.Run()",
+        " case *Service: s.Run()",
+        " case Service, *Writer: s.Run()",
+        " default: s.Run()",
+        " }",
+        " s.Run()",
+        "}",
+      ].join("\n"),
+    });
+    expect(calls).toEqual(["Apply → Run @ use.go:4", "Apply → Run @ use.go:5"]);
+    expect(sites("service.go", "Run")).toEqual([
+      "service.go:3:18 definition",
+      "use.go:5:19 call",
+      "use.go:9:4 call",
+    ]);
+    expect(sites("writer.go", "Run")).toEqual([
+      "use.go:4:17 call",
+      "writer.go:3:17 definition",
+    ]);
+  },
+);
+
+anchored(
   "Go package types declared before parameters in the same file are not shadowed",
   async () => {
     const { calls, sites } = await index({
