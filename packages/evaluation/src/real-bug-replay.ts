@@ -1,4 +1,5 @@
 import type { MarsEditFormat } from "@mars/execution";
+import type { RealBugTask } from "./real-bug-suite";
 
 export type SourceChange = { path: string; before: string; after: string };
 
@@ -87,10 +88,30 @@ function response(delta: Record<string, unknown>, reason = "stop") {
 type Stage = "tool_use" | "context" | "edits" | "verification";
 type Evidence = { path: string; stage: Stage; status: "passed" | "failed" };
 
+function smokeCommand(language: RealBugTask["language"], path: string) {
+  switch (language) {
+    case "python":
+      return [
+        "python3",
+        "-B",
+        "-c",
+        "import importlib, sys; importlib.import_module(sys.argv[1])",
+        path.replace(/\.py$/, "").replaceAll("/", "."),
+      ];
+    case "javascript":
+      return ["node", "--jitless", "-e", "require('./underscore.js')"];
+    case "c":
+      return ["gcc", "-std=c99", "-fsyntax-only", "cJSON.c"];
+    case "perl":
+      return ["perl", "-Ilib", "-MYAML::Tiny", "-e", "1"];
+  }
+}
+
 export function createRealBugReplay(
   format: MarsEditFormat,
   changes: SourceChange[],
   explicitRoot: boolean,
+  language: RealBugTask["language"],
 ) {
   if (!changes.length) throw new Error("Replay requires a source change");
   const evidence: Evidence[] = [];
@@ -204,29 +225,17 @@ export function createRealBugReplay(
         return stop();
       state = "done";
       return call("mars_execute", {
-        argv: [
-          "python3",
-          "-B",
-          "-c",
-          "import importlib, sys; importlib.import_module(sys.argv[1]); print('replay import ok')",
-          path.replace(/\.py$/, "").replaceAll("/", "."),
-        ],
+        argv: smokeCommand(language, path),
       });
     }
-    if (
-      !stage(
-        path,
-        "verification",
-        text.includes("replay import ok") && text.includes('"exit_code":0'),
-      )
-    )
+    if (!stage(path, "verification", text.includes('"exit_code":0')))
       return stop();
     if (++index < edits.length) {
       state = "search";
       return fetch(_url, init);
     }
     return response({
-      content: "The scripted upstream edit and import smoke check completed.",
+      content: "The scripted upstream edit and smoke check completed.",
     });
   };
   return { fetch, evidence };
