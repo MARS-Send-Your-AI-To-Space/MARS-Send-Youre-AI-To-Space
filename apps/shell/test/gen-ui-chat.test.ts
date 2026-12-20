@@ -31,6 +31,17 @@ test("ordinary punctuation does not stall a streaming answer", () => {
   expect(deltas.join("")).toBe("Review: x = 3. ");
 });
 
+test("an introduction and complete card in one delta do not stall the stream", () => {
+  for (const intro of ["Here is the diff:\n", "Review this: "]) {
+    const chunks: string[] = [];
+    const emit = chatDeltaFilter([], (text) => chunks.push(text));
+    emit(intro + card);
+    expect(chunks).toEqual([intro + card]);
+    emit("\nNext sentence. ");
+    expect(chunks.at(-1)).toBe("\nNext sentence. ");
+  }
+});
+
 test("blank credential assignments preserve diff JSON, closing tags and actions", () => {
   for (const diff of ["+API_TOKEN=", "-old\n+PASSWORD= ", "+api_key:"]) {
     const reply = card.replace(

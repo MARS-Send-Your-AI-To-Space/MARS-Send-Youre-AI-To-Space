@@ -31,14 +31,24 @@ export function redactChatText(text: string, known: readonly string[] = []) {
   return redactSecrets(checked, known);
 }
 
-// Only a complete JSON object can end a card early. Tag text inside a string
-// or an unrelated header must not discard its credential context.
+function canStream(text: string) {
+  return (
+    !/["\\]|<gen-ui\s/i.test(text) &&
+    !hasCredentialContext(text.replaceAll("'", ""))
+  );
+}
+
+// Check the introduction separately from the JSON: a closing tag inside
+// a string or a credential header is not a safe place to flush.
 function completeCard(text: string) {
-  if (!text.endsWith("</gen-ui>")) return false;
-  const body = text
-    .slice(0, -"</gen-ui>".length)
-    .replace(/^<gen-ui name="[a-z]+" id="[\w-]+">/i, "")
-    .trim();
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith("</gen-ui>")) return false;
+  const header = /<gen-ui\s+name="[a-z]\w*"(?:\s+id="[\w-]+")?\s*>/i.exec(
+    trimmed,
+  );
+  if (header && !canStream(trimmed.slice(0, header.index))) return false;
+  const start = header ? header.index + header[0].length : 0;
+  const body = trimmed.slice(start, -"</gen-ui>".length).trim();
   if (!body.startsWith("{") || !body.endsWith("}")) return false;
   try {
     JSON.parse(body);
@@ -67,12 +77,7 @@ export function chatDeltaFilter(
         const beforeHeader = pending
           .slice(0, end)
           .replace(/(?:^|\n)<gen-ui name="[a-z]+" id="[\w-]+">\s*$/i, "");
-        if (
-          !end ||
-          /["\\]|<gen-ui\s/i.test(beforeHeader) ||
-          hasCredentialContext(beforeHeader.replaceAll("'", ""))
-        )
-          return;
+        if (!end || !canStream(beforeHeader)) return;
       }
       // A known value can span several words or even a card boundary.
       for (const value of known) {
