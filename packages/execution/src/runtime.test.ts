@@ -1639,6 +1639,42 @@ test("a run never outlives the task's fixed deadline, even when resumed", async 
   }
 }, 30000);
 
+test("a reviewed crash can publish a saved answer after the deadline but cannot run another turn", async () => {
+  const f = await fixture();
+  try {
+    const first = await f.open({
+      fetch: async () => sse({ content: "Already finished" }),
+    });
+    const result = await first.run("Finish the task");
+    await first.dispose();
+    const deadline = Date.now() - 1;
+    const options = { sessionFile: first.journalPath, deadline };
+    const resume = { steeringIds: [], reviewedInterruption: true };
+    let requests = 0;
+    const restored = await f.open({
+      ...options,
+      resume,
+      fetch: async () => {
+        requests++;
+        return sse({ content: "Unexpected" });
+      },
+    });
+    await Bun.sleep(10);
+    expect(await restored.run("Resume")).toEqual({
+      ...result,
+      usage: { ...result.usage, deadline },
+    });
+    expect(requests).toBe(0);
+    await restored.dispose();
+    await expect(f.open(options)).rejects.toThrow("budget exhausted");
+    await expect(
+      f.open({ ...options, resume: { ...resume, steeringIds: ["new"] } }),
+    ).rejects.toThrow("budget exhausted");
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
 test("a stopped SDK session reopens its original journal and retains budget and conversation", async () => {
   const f = await fixture();
   let requests = 0;

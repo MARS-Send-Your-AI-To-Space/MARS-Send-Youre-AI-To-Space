@@ -7044,14 +7044,17 @@ test("mars_apply_patch is declared only with read and write approval and writes,
   await api_start(api, "task", { read: true, write: true, execute: false });
   const writable = required(f.sessions[0]);
   const patch = required(writable.options.patch);
+  const mutations: string[] = [];
   expect(
     await patch.apply(
       "*** Begin Patch\n*** Add File: added.txt\n+new\n*** End Patch",
+      (path) => mutations.push(path),
     ),
   ).toBe(
     "apply_patch failed at hunk 3: Failed to find expected lines in missing.txt:\nold\nHunks before it were applied:\nA added.txt\nD obsolete.txt",
   );
   expect(seen).toHaveLength(1);
+  expect(mutations).toEqual(["added.txt", "obsolete.txt"]);
   expect(f.writes).toEqual(["added.txt"]);
   expect(f.removes).toEqual(["obsolete.txt"]);
   writable.finish("completed");
