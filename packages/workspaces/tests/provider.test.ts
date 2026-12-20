@@ -58,6 +58,33 @@ import {
 
 const digest = "a".repeat(64);
 
+test("recovery collection checks the revision and actual bytes of the same snapshot", async () => {
+  const fixture = await makeFixture({ git: false });
+  try {
+    const { provider } = fixture;
+    const workspace = await provider.prepare(context, "recovery");
+    const collect = (revision: string) =>
+      provider.collect(
+        context,
+        { ...workspace, revision },
+        { requireCurrentRevision: true },
+      );
+    expect(await collect(workspace.revision)).toEqual(
+      await provider.collect(context, workspace),
+    );
+    await expect(collect("stale")).rejects.toBeInstanceOf(
+      RevisionConflictError,
+    );
+    const tree = await provider.workspacePath(context, workspace);
+    await writeFile(join(tree, "tracked.txt"), "out-of-band edit");
+    await expect(collect(workspace.revision)).rejects.toBeInstanceOf(
+      WorkspaceModifiedError,
+    );
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("path filters compare ignore and secret names case-insensitively", () => {
   expect(isIgnored(".Git")).toBe(true);
   expect(isIgnored("Node_Modules")).toBe(true);

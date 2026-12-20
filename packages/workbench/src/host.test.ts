@@ -341,10 +341,12 @@ function required<T>(value: T | undefined): T {
 async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
   const root = await mkdtemp(join(tmpdir(), "mars-host-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const store = await createTaskStore({
-    rootDir: join(root, "store"),
-    workspaceRoots: [],
-  });
+  const openStore = () =>
+    createTaskStore({
+      rootDir: join(root, "store"),
+      workspaceRoots: [],
+    });
+  let store = await openStore();
   cleanup.push(() => store.close());
   const ref: WorkspaceRef = {
     provider: "test",
@@ -682,7 +684,14 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
   return {
     root,
     registry,
-    store,
+    get store() {
+      return store;
+    },
+    async interrupt() {
+      // Stop the runner's SQLite instance without the host's graceful pause.
+      await store.close();
+      store = await openStore();
+    },
     artifact,
     workspace,
     sessions,
@@ -1811,6 +1820,190 @@ test("a paused legacy-runtime task resumes with an audited current-version bindi
     "completed",
   );
   await replacement.close();
+});
+
+async function interruptCollection(withChecks = false) {
+  const f = await fixture();
+  f.workspace.collectRecovered = (ctx, ref) => f.workspace.collect(ctx, ref);
+  const collecting = deferred<void>();
+  const release = deferred<void>();
+  f.workspace.collect = async () => {
+    collecting.resolve();
+    await release.promise;
+    return [];
+  };
+  const host = await f.makeHost();
+  await host.create(context(), task());
+  await host.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: true, execute: false },
+    required_checks: withChecks
+      ? [{ kind: "file_content", path: "example", content: "ok" }]
+      : [],
+  });
+  const session = required(f.sessions[0]);
+  session.finish("completed", { input_tokens: 21, output_tokens: 5 });
+  await collecting.promise;
+  await f.interrupt();
+  release.resolve();
+  await session.disposed;
+  await host.close();
+  return f;
+}
+
+test("dead runner with a completed local result finishes collection exactly once across restarts", async () => {
+  const f = await interruptCollection();
+  let collections = 0;
+  f.workspace.collect = async () => {
+    collections++;
+    return [f.artifact, f.artifact];
+  };
+  const first = await f.makeHost();
+  const done = await first.inspect(context(), "task");
+  expect(done).toMatchObject({
+    status: "completed",
+    revision: 2,
+    usage_totals: { input_tokens: 21, output_tokens: 5, cost_usd: 0 },
+  });
+  expect(done.artifacts).toHaveLength(2);
+  expect(done.artifacts[0]).toEqual(f.artifact);
+  expect(
+    new TextDecoder().decode(
+      await f.store.artifacts.get(context(), required(done.artifacts[1])),
+    ),
+  ).toBe("fixture result");
+  const events = await first.events(context(), "task");
+  await first.close();
+  await f.interrupt();
+  const second = await f.makeHost();
+  expect(await second.inspect(context(), "task")).toEqual(done);
+  expect(await second.events(context(), "task")).toEqual(events);
+  expect(f.sessions).toHaveLength(1);
+  expect(f.prepareCalls).toBe(1);
+  expect(collections).toBe(1);
+  await second.close();
+});
+
+for (const reason of [
+  "moved workspace",
+  "pending checks",
+  "nonlocal provider",
+  "changed event tail",
+  "failed collection",
+]) {
+  test(`interrupted completed turn stays paused on ${reason}`, async () => {
+    const f = await interruptCollection(reason === "pending checks");
+    if (reason === "moved workspace") f.revision = "r2";
+    if (reason === "nonlocal provider") delete f.workspace.collectRecovered;
+    let collections = 0;
+    f.workspace.collect = async () => {
+      collections++;
+      if (reason === "failed collection") throw new Error("fixture failure");
+      await f.store.steer(context(), "task", "Stop here");
+      return [f.artifact];
+    };
+    const api = await f.makeHost();
+    expect((await api.list(context()))[0]).toMatchObject({
+      status: "paused",
+      recovery: "review_required",
+      artifacts: [],
+    });
+    expect(collections).toBe(
+      ["changed event tail", "failed collection"].includes(reason) ? 1 : 0,
+    );
+    expect(f.sessions).toHaveLength(1);
+    await api.cancel(context(), "task");
+    expect((await api.inspect(context(), "task")).recovery).toBeUndefined();
+    await api.close();
+  });
+}
+
+test("recovery requires review, excludes the dispatched batch and preserves remaining steering and limits", async () => {
+  const f = await fixture();
+  const api = await f.makeHost();
+  const approvals = { read: true, write: false, execute: false };
+  await api.create(context(), task());
+  await api.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals,
+  });
+  const first = required(f.sessions[0]);
+  first.finish("paused");
+  await first.disposed;
+  for (let index = 0; index < 8; index++)
+    await api.steer(
+      context(),
+      "task",
+      `instruction-${index}:`.padEnd(16 * 1024, "x"),
+    );
+  const running = await api.resume(context(), "task", 2);
+  const interrupted = required(f.sessions[1]);
+  expect(interrupted.instructions[0]).toContain("instruction-6:");
+  expect(interrupted.instructions[0]).not.toContain("instruction-7:");
+  await f.interrupt();
+  interrupted.finish("cancelled");
+  await interrupted.disposed;
+  await api.close();
+  const replacement = await f.makeHost();
+  const paused = await replacement.inspect(context(), "task");
+  expect(paused).toMatchObject({
+    status: "paused",
+    recovery: "review_required",
+    revision: running.revision + 1,
+  });
+  await replacement.close();
+  await f.interrupt();
+  const again = await f.makeHost();
+  await expect(
+    again.resume(context(), "task", paused.revision),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await expect(
+    again.resume(context(), "task", running.revision, true),
+  ).rejects.toMatchObject({ code: "conflict" });
+  await expect(
+    f.store.resume(context(), "task", paused.revision),
+  ).rejects.toMatchObject({ code: "invalid_transition" });
+  await expect(
+    f.store.update(context(), "task", paused.revision, { status: "running" }),
+  ).rejects.toMatchObject({ code: "invalid_transition" });
+  expect(f.sessions).toHaveLength(2);
+  await again.steer(context(), "task", "New instruction after review");
+  const resumed = await again.resume(context(), "task", paused.revision, true);
+  expect(resumed.recovery).toBeUndefined();
+  const session = required(f.sessions[2]);
+  expect(session.options.sessionFile).toBe(interrupted.options.sessionFile);
+  expect(session.options.approvals).toEqual(approvals);
+  expect(session.options.deadline).toBe(first.options.deadline);
+  expect(session.options.task.budget).toEqual(first.options.task.budget);
+  expect(session.instructions[0]).not.toContain("instruction-0:");
+  expect(session.instructions[0]).not.toContain("instruction-6:");
+  expect(session.instructions[0]).toContain("instruction-7:");
+  expect(session.instructions[0]).toContain("New instruction after review");
+  session.finish("completed");
+  await session.disposed;
+  await expect(
+    again.resume(context(), "task", paused.revision, true),
+  ).rejects.toMatchObject({ code: "conflict" });
+  expect(f.sessions).toHaveLength(3);
+  await again.close();
+});
+
+test("a crash before session binding is cancel-only", async () => {
+  const f = await fixture();
+  await f.store.create(context(), task());
+  await f.store.update(context(), "task", 0, { status: "running" });
+  await f.interrupt();
+  const api = await f.makeHost();
+  expect((await api.inspect(context(), "task")).recovery).toBe("no_session");
+  await expect(api.resume(context(), "task", 2, true)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await api.cancel(context(), "task");
+  expect((await api.inspect(context(), "task")).status).toBe("cancelled");
+  expect(f.sessions).toHaveLength(0);
+  await api.close();
 });
 
 test("paused steering survives host restart, is consumed on resume, and usage counts only new tokens", async () => {

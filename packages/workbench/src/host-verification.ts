@@ -36,7 +36,7 @@ const CHECK_LOGS_OPERATION = "verification.check_logs";
 /** Fragments of the text-form tool-call syntax some models emit instead of a structured call. */
 const TEXTUAL_TOOL_CALL = /<function=[A-Za-z0-9_]+>|<\/?tool_call>/;
 
-function textualToolCallDiagnostic(content: string): string | null {
+export function textualToolCallDiagnostic(content: string): string | null {
   const match = TEXTUAL_TOOL_CALL.exec(content);
   if (!match) return null;
   return `Assistant text contains a tool call written as text (${match[0]}); it was never executed. Tools run only through validated structured calls.`;

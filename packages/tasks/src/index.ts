@@ -129,6 +129,8 @@ export interface TaskPatch
  * task running (a resumed specialist session that fell back to another target).
  */
 export interface TaskResumePatch {
+  reviewed_interruption?: true;
+  steering_through?: string;
   specialist_revision?: string | null;
   upstream_package_version?: { from: string; to: string };
 }
@@ -217,7 +219,14 @@ export interface DurableTaskStore extends TaskService {
   ): Promise<UpstreamSessionBinding | null>;
   recoverInterrupted(
     context: RequestContext,
-    options: { reason: string },
+    options: {
+      reason: string;
+      /** Only for dead runners. May reconstruct a finished result, never run the job. */
+      finish?: (
+        task: Task,
+        tail: EventEnvelope,
+      ) => Promise<ArtifactRef[] | null>;
+    },
   ): Promise<Task[]>;
   /**
    * Shared per-task budget ledger. Each spender (foreground run, research,
@@ -400,12 +409,25 @@ function resumePatch(input: unknown): TaskResumePatch | undefined {
     keys.length === 0 ||
     keys.some(
       (key) =>
-        key !== "specialist_revision" && key !== "upstream_package_version",
+        key !== "specialist_revision" &&
+        key !== "upstream_package_version" &&
+        key !== "reviewed_interruption" &&
+        key !== "steering_through",
     )
   )
     throw invalidInput("Resume patch must contain supported fields");
   const values = input as Record<string, unknown>;
   const patch: TaskResumePatch = {};
+  if ("reviewed_interruption" in values) {
+    if (values.reviewed_interruption !== true)
+      throw invalidInput("Invalid interruption review");
+    patch.reviewed_interruption = true;
+  }
+  if ("steering_through" in values) {
+    const cursor = nonempty.safeParse(values.steering_through);
+    if (!cursor.success) throw invalidInput("Invalid steering cursor");
+    patch.steering_through = cursor.data;
+  }
   if ("specialist_revision" in values) {
     const value = values.specialist_revision;
     if (value !== null && (typeof value !== "string" || value.length === 0))
@@ -1890,6 +1912,12 @@ export async function createTaskStore(
         fail("invalid_transition", "Task status transition is not allowed");
       }
       if ("folder_id" in actualChanges) validateTaskFolder(key, next);
+      if (current.recovery && next.status === "running")
+        fail(
+          "invalid_transition",
+          "Interrupted tasks require a reviewed resume",
+        );
+      if (next.status !== "paused") delete next.recovery;
       if (
         current.status !== "pending" &&
         ("requested_model_id" in actualChanges ||
@@ -1939,6 +1967,7 @@ export async function createTaskStore(
       }
       if (
         task.status !== "pending" ||
+        task.recovery !== undefined ||
         task.revision !== 0 ||
         !scopeMatches(task.scope, parsedContext.scope)
       ) {
@@ -2219,6 +2248,12 @@ export async function createTaskStore(
         to: "running",
         from_revision: snapshot.revision,
         to_revision: snapshot.revision + 1,
+        ...(patch?.reviewed_interruption
+          ? { reviewed_interruption: true }
+          : {}),
+        ...(patch?.steering_through
+          ? { steering_through: patch.steering_through }
+          : {}),
         ...(patch?.upstream_package_version
           ? { upstream_package_version: patch.upstream_package_version }
           : {}),
@@ -2246,6 +2281,15 @@ export async function createTaskStore(
           fail("stale_revision", "Task revision is stale");
         if (current.status !== "paused")
           fail("invalid_transition", "Only paused tasks can be resumed");
+        if (
+          current.recovery === "no_session" ||
+          (current.recovery === "review_required") !==
+            Boolean(patch?.reviewed_interruption)
+        )
+          fail(
+            "invalid_transition",
+            "Interruption review does not match this task",
+          );
         if (patch?.upstream_package_version) {
           const binding = readBinding(key, taskId);
           if (
@@ -2269,6 +2313,7 @@ export async function createTaskStore(
           status: "running",
           revision: current.revision + 1,
         });
+        delete updated.recovery;
         insertArtifactRow(key, prepared.ref);
         saveTaskRecord(key, updated);
         setRunner(key, taskId);
@@ -2358,6 +2403,7 @@ export async function createTaskStore(
                   status: "cancelled",
                   revision: current.revision + 1,
                 });
+          delete next.recovery;
           if (current.status !== "cancelled") {
             if (!prepared)
               fail("corrupt_record", "Missing cancellation payload");
@@ -2734,16 +2780,32 @@ export async function createTaskStore(
           }
         };
         if (!shouldRecover(runner)) continue;
+        const tail = verifiedEventTail(key, candidate.task_id);
+        const bound = readBinding(key, candidate.task_id) !== null;
+        const artifacts =
+          bound && tail && optionsInput.finish
+            ? await optionsInput.finish(candidate, tail).catch(() => null)
+            : null;
         const payload = {
           change: "recovered",
           previous_status: "running",
-          status: "paused",
           reason: optionsInput.reason,
           interrupted_instance_id: runner?.instance_id ?? null,
           from_revision: candidate.revision,
           to_revision: candidate.revision + 1,
         };
-        const prepared = preparePayloadArtifact(candidate.scope, payload);
+        const paused = preparePayloadArtifact(candidate.scope, {
+          ...payload,
+          status: "paused",
+        });
+        const completed =
+          artifacts && tail
+            ? preparePayloadArtifact(candidate.scope, {
+                ...payload,
+                status: "completed",
+                result_event_id: tail.event_id,
+              })
+            : null;
         const transaction = db.transaction(() => {
           const current = readTask(key, candidate.task_id);
           if (
@@ -2759,11 +2821,24 @@ export async function createTaskStore(
           ) {
             return null;
           }
+          // Steering and observations can advance the event log without a revision change.
+          const finish =
+            completed &&
+            artifacts &&
+            verifiedEventTail(key, current.task_id)?.event_id ===
+              tail?.event_id;
+          const prepared = finish ? completed : paused;
           const next = TaskSchema.parse({
             ...current,
-            status: "paused",
+            ...(finish
+              ? { status: "completed", artifacts }
+              : {
+                  status: "paused",
+                  recovery: bound ? "review_required" : "no_session",
+                }),
             revision: current.revision + 1,
           });
+          if (finish) validateTaskArtifacts(key, next);
           insertArtifactRow(key, prepared.ref);
           saveTaskRecord(key, next);
           clearRunner(key, current.task_id);

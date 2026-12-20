@@ -1539,8 +1539,13 @@ export async function createLocalWorkspaceProvider(
         return createWorkspaceDiff(baseFiles, currentSnapshot.files);
       });
     },
-    async collect(context, workspace) {
+    async collect(context, workspace, collection) {
       return withWorkspace(context, workspace, async (current) => {
+        if (
+          collection?.requireCurrentRevision &&
+          workspace.revision !== current.revision
+        )
+          throw new RevisionConflictError();
         const base = await baselineRef(context, current);
         const { files: baseFiles } = await getCheckpoint(
           context,
@@ -1548,6 +1553,11 @@ export async function createLocalWorkspaceProvider(
           base,
         );
         const snapshot = await treeSnapshot(current, true, true);
+        if (
+          collection?.requireCurrentRevision &&
+          snapshot.digest !== current.tree_digest
+        )
+          throw new WorkspaceModifiedError();
         const diff = createWorkspaceDiff(baseFiles, snapshot.files);
         const patch = diff.files.map((file) => file.patch).join("");
         const result: ArtifactRef[] = [

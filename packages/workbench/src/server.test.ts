@@ -541,6 +541,50 @@ test("RPC fixes scope to its host binding, including omitted workspace scope", a
   expect(calls).toEqual([]);
 });
 
+test("desktop clients see interruption metadata and only a literal review acknowledgement reaches resume", async () => {
+  const paused = { ...task, status: "paused" as const, revision: 2 };
+  const recovered = { ...paused, recovery: "review_required" as const };
+  const reviews: (true | undefined)[] = [];
+  const { send } = fixture({
+    async list() {
+      return [recovered];
+    },
+    async inspect() {
+      return recovered;
+    },
+    async resume(_context, _id, _revision, review) {
+      reviews.push(review);
+      if (!review) throw new WorkbenchError("conflict");
+      return { ...task, status: "running", revision: 3 };
+    },
+  });
+  for (const method of ["tasks.list", "tasks.inspect"]) {
+    const params = method === "tasks.list" ? {} : { task_id: "task" };
+    const legacy = await send({ method, context, params });
+    expect(await legacy.json()).toEqual({
+      result: method === "tasks.list" ? [paused] : paused,
+    });
+    const desktop = await send({
+      method,
+      context,
+      params: { ...params, include_session_metadata: true },
+    });
+    expect(await desktop.json()).toEqual({
+      result: method === "tasks.list" ? [recovered] : recovered,
+    });
+  }
+  const resume = (params: object) =>
+    send({
+      method: "tasks.resume",
+      context,
+      params: { task_id: "task", expected_revision: 2, ...params },
+    });
+  expect((await resume({})).status).toBe(409);
+  expect((await resume({ reviewed_interruption: "true" })).status).toBe(400);
+  expect((await resume({ reviewed_interruption: true })).status).toBe(200);
+  expect(reviews).toEqual([undefined, true]);
+});
+
 test("all frozen client methods dispatch and return contract-shaped result envelopes", async () => {
   const { send, calls } = fixture();
   const methods: [string, unknown][] = [

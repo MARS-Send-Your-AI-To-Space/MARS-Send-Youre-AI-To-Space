@@ -738,6 +738,14 @@ export async function createWorkbenchService(
         ...(graphRoot ? [graphRoot] : []),
       ],
       workspace: {
+        ...(!remoteProvider
+          ? {
+              collectRecovered: (context, ref) =>
+                provider.collect(context, ref, {
+                  requireCurrentRevision: true,
+                }),
+            }
+          : {}),
         prepare: provider.prepare.bind(provider),
         read: provider.read.bind(provider),
         write: provider.write.bind(provider),

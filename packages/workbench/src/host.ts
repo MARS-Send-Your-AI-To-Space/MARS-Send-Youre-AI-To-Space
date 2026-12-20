@@ -127,6 +127,7 @@ import {
   taskStateDir,
   writeLaunch,
 } from "./host-launch";
+import { finishInterruptedResult, resultArtifacts } from "./host-recovery";
 import {
   errorCodeOf,
   internalContext,
@@ -137,6 +138,7 @@ import {
   freezeRequiredChecks,
   patchSha256,
   RequiredCheckRejected,
+  textualToolCallDiagnostic,
   type VerificationHost,
   verificationRecords,
   verifyCandidate,
@@ -218,6 +220,8 @@ const artifactResponseFits = (bytes: number, mediaType: string) =>
 export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 
 export interface WorkspaceHost extends ExecutionProvider {
+  /** Local only. Collect an immutable snapshot matching the supplied revision. */
+  collectRecovered?: ExecutionProvider["collect"];
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -876,6 +880,7 @@ export async function createWorkbenchHost(
   const runtimeResults = async (context: RequestContext, taskId: string) => {
     const queued = new Map<string, string>();
     const applied = new Set<string>();
+    let dispatchedThrough: string | undefined;
     let input = 0;
     let output = 0;
     for await (const event of options.store.events(context, taskId)) {
@@ -886,6 +891,22 @@ export async function createWorkbenchHost(
         continue;
       const bytes = await options.store.artifacts.get(context, event.payload);
       const payload = JSON.parse(new TextDecoder().decode(bytes));
+      if (
+        event.producer === "mars.tasks" &&
+        event.event_type === "task.updated"
+      ) {
+        if (payload.change === "status" && payload.to === "running")
+          dispatchedThrough = payload.steering_through;
+        if (payload.change === "recovered") {
+          // The interrupted batch may already have caused effects. Quarantine it,
+          // but keep later, undispatched batches. Legacy runs lack a boundary.
+          for (const id of queued.keys()) {
+            queued.delete(id);
+            if (id === dispatchedThrough) break;
+          }
+          dispatchedThrough = undefined;
+        }
+      }
       const steering = z
         .object({
           change: z.literal("steered"),
@@ -918,6 +939,7 @@ export async function createWorkbenchHost(
     runtime: RuntimeSession,
     outcome: RuntimeOutcome,
     steeringEventIds: string[],
+    checkpoint?: { workspace: WorkspaceRef; answer: ArtifactRef },
   ) => {
     const context = internalContext(options.scope);
     const previous = await runtimeResults(context, task.task_id);
@@ -928,6 +950,15 @@ export async function createWorkbenchHost(
         {
           operation: EVENT_OPERATIONS.runtimeResult,
           status: outcome.status,
+          ...(checkpoint
+            ? {
+                checkpoint: {
+                  ...checkpoint,
+                  task_revision: task.revision,
+                  session_id: runtime.sessionId,
+                },
+              }
+            : {}),
           ...(outcome.failure_code === undefined
             ? {}
             : { failure_code: outcome.failure_code }),
@@ -1426,22 +1457,41 @@ export async function createWorkbenchHost(
           }
         }
         stage = "publish";
+        const context = internalContext(options.scope);
+        const saveAnswer = () =>
+          options.store.artifacts.put(
+            context,
+            new TextEncoder().encode(outcome.content),
+            "text/plain",
+          );
+        // A failed checkpoint must not suppress usage or steering acknowledgements.
+        const checkpoint =
+          options.workspace.collectRecovered &&
+          outcome.status === "completed" &&
+          !remainingSteering &&
+          !collaboration &&
+          !requiredChecks.length &&
+          !textualToolCallDiagnostic(outcome.content)
+            ? await options.workspace
+                .reopen(context, task.task_id)
+                .then(async (workspace) => ({
+                  workspace,
+                  answer: await saveAnswer(),
+                }))
+                .catch(() => undefined)
+            : undefined;
         await publishResult(
           task,
           runtime,
           outcome,
           outcome.status === "cancelled" ? [] : steeringEventIds,
+          checkpoint,
         );
-        const context = internalContext(options.scope);
         let current = await options.store.inspect(context, task.task_id);
         if (current.status !== "running") return;
         stage = "collect";
         const collected = await options.workspace.collect(context, workspace);
-        const artifact = await options.store.artifacts.put(
-          context,
-          new TextEncoder().encode(outcome.content),
-          "text/plain",
-        );
+        const artifact = checkpoint?.answer ?? (await saveAnswer());
         current = await options.store.inspect(context, task.task_id);
         if (current.status !== "running") return;
         const status =
@@ -1464,14 +1514,7 @@ export async function createWorkbenchHost(
         stage = "update";
         await options.store.update(context, task.task_id, current.revision, {
           status,
-          artifacts: [
-            ...new Map(
-              [...current.artifacts, ...collected, artifact].map((ref) => [
-                ref.artifact_id,
-                ref,
-              ]),
-            ).values(),
-          ],
+          artifacts: resultArtifacts(current, collected, artifact),
         });
         if (status !== "paused")
           await closeRoom(status === "cancelled" ? "cancel" : "drain");
@@ -1906,10 +1949,21 @@ export async function createWorkbenchHost(
     };
   };
 
-  // Interrupted tasks come back paused and resumable, so their rooms stay open.
-  await options.store.recoverInterrupted(internalContext(options.scope), {
+  const recoveryContext = internalContext(options.scope);
+  const recovered = await options.store.recoverInterrupted(recoveryContext, {
     reason: "Workbench process interrupted.",
+    finish: (task, tail) =>
+      finishInterruptedResult(
+        recoveryContext,
+        options.store,
+        launchLocation,
+        options.workspace,
+        task,
+        tail,
+      ),
   });
+  for (const task of recovered)
+    if (task.status === "completed") await reconcileResearch(task.task_id);
 
   // Children run under the host's own runner, in private workspaces prepared
   // for their child task id, with tools bound to the child's clamped approvals
@@ -3609,11 +3663,17 @@ export async function createWorkbenchHost(
         throw error;
       }
     },
-    async resume(context, taskId, revision) {
+    async resume(context, taskId, revision, reviewedInterruption) {
       checkContext(context);
       if (active.has(taskId)) throw new WorkbenchError("conflict");
       const task = await options.store.inspect(context, taskId);
       if (task.revision !== revision || task.status !== "paused")
+        throw new WorkbenchError("conflict");
+      if (
+        task.recovery === "no_session" ||
+        (task.recovery === "review_required") !==
+          (reviewedInterruption === true)
+      )
         throw new WorkbenchError("conflict");
       const binding = await options.store.upstreamSession(context, taskId);
       if (!binding) throw new WorkbenchError("conflict");
@@ -3622,6 +3682,9 @@ export async function createWorkbenchHost(
         throw new WorkbenchError("forbidden");
       const { queued } = await runtimeResults(context, taskId);
       let instruction = "Continue the task from the saved session.";
+      if (reviewedInterruption)
+        instruction +=
+          " The last run was interrupted. Check saved progress first. Do not repeat completed actions or retry any action whose outcome is uncertain; ask for guidance instead.";
       const steeringEventIds: string[] = [];
       for (const [eventId, text] of queued) {
         const addition = `${steeringEventIds.length ? "\n\n" : "\n\nQueued steering instructions:\n"}${text}`;
@@ -3659,28 +3722,29 @@ export async function createWorkbenchHost(
         throw new WorkbenchError("conflict");
       const cwd = await options.workspace.cwd(context, workspace);
       if (cwd !== launch.cwd) throw new WorkbenchError("conflict");
+      const through = steeringEventIds.at(-1);
+      const patch = {
+        ...(reviewedInterruption
+          ? { reviewed_interruption: reviewedInterruption }
+          : {}),
+        ...(through ? { steering_through: through } : {}),
+        ...(specialistRevision !== task.specialist_revision
+          ? { specialist_revision: specialistRevision }
+          : {}),
+        ...(binding.package_version !== EXECUTION_PACKAGE_VERSION
+          ? {
+              upstream_package_version: {
+                from: binding.package_version,
+                to: EXECUTION_PACKAGE_VERSION,
+              },
+            }
+          : {}),
+      };
       const running = await options.store.resume(
         context,
         taskId,
         revision,
-        ...(specialistRevision !== task.specialist_revision ||
-        binding.package_version !== EXECUTION_PACKAGE_VERSION
-          ? [
-              {
-                ...(specialistRevision !== task.specialist_revision
-                  ? { specialist_revision: specialistRevision }
-                  : {}),
-                ...(binding.package_version !== EXECUTION_PACKAGE_VERSION
-                  ? {
-                      upstream_package_version: {
-                        from: binding.package_version,
-                        to: EXECUTION_PACKAGE_VERSION,
-                      },
-                    }
-                  : {}),
-              },
-            ]
-          : []),
+        Object.keys(patch).length ? patch : undefined,
       );
       let runtime: RuntimeSession | undefined;
       try {
