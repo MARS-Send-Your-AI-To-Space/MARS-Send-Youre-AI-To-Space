@@ -94,6 +94,7 @@ const RenameSiteSchema = z
       "import",
       "export",
       "reference",
+      "jsx",
       "shorthand",
     ]),
   })

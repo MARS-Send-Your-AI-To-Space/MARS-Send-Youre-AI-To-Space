@@ -169,6 +169,16 @@ export async function indexScripts(sources: CallSource[], graph: CallIndex) {
       const call = isCall(name);
       if (call) graph.call(source, offset, owner, found.target);
       if (!found.rename) return;
+      // JSX treats a bare lowercase tag as an intrinsic, unlike <namespace.member />.
+      if (
+        (ts.isJsxOpeningElement(parent) ||
+          ts.isJsxSelfClosingElement(parent) ||
+          ts.isJsxClosingElement(parent)) &&
+        parent.tagName === name
+      ) {
+        graph.site(source, offset, found.target, "jsx");
+        return;
+      }
       const kind = definition
         ? "definition"
         : call

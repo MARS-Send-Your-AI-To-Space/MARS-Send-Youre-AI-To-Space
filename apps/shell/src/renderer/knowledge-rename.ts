@@ -49,11 +49,13 @@ export function renderRenamePreview(
 ): ShellElement | null {
   const groups = new Map<number, RenameSite[]>();
   let count = 0;
+  let jsxTag = false;
   for (const site of rename.sites) {
     if (`code:${site.target}` !== symbol.id || !rename.files[site.file])
       continue;
     const group = groups.get(site.file) ?? [];
     group.push(site);
+    if (site.kind === "jsx") jsxTag = true;
     groups.set(site.file, group);
     count++;
   }
@@ -112,12 +114,19 @@ export function renderRenamePreview(
   const preview = () => {
     const next = draft.value;
     results.replaceChildren();
-    if (next === symbol.label || !validName(next, symbol.file ?? "")) {
+    const intrinsic = jsxTag && /^[a-z]/.test(next);
+    if (
+      next === symbol.label ||
+      !validName(next, symbol.file ?? "") ||
+      intrinsic
+    ) {
       input.setAttribute("aria-invalid", "true");
       status.textContent =
         next === symbol.label
           ? "Choose a different name."
-          : "Enter a valid identifier for this language.";
+          : intrinsic
+            ? "Start with an uppercase letter to keep JSX tags linked to this component."
+            : "Enter a valid identifier for this language.";
       input.focus();
       return;
     }
@@ -136,7 +145,12 @@ export function renderRenamePreview(
             doc,
             "li",
             {},
-            h(doc, "small", {}, `${site.line}:${site.column} · ${site.kind}`),
+            h(
+              doc,
+              "small",
+              {},
+              `${site.line}:${site.column} · ${site.kind === "jsx" ? "JSX tag" : site.kind}`,
+            ),
             h(
               doc,
               "code",

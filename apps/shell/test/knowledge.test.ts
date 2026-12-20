@@ -386,6 +386,43 @@ test("multilingual rename lists all occurrences independent of caller edges, fil
   expect(find(refreshed, "id", "knowledge-rename").value).toBe("");
 });
 
+test("JSX component rename rejects intrinsic tags, not ordinary lowercase JS function names", async () => {
+  const { state, graph } = await renameFixture();
+  const component = graph.nodes.find((node) => node.id === "load");
+  if (!component || !graph.rename) throw new Error("Missing component");
+  component.label = "Card";
+  graph.rename.files.push("use.jsx");
+  graph.rename.sites.push({
+    target: "load",
+    file: 4,
+    line: 2,
+    column: 10,
+    kind: "jsx",
+  });
+  const view = renderKnowledge(new MiniDocument(), state) as MiniElement;
+  find(view, "data-knowledge-list-node", "code:load").click();
+  const input = find(view, "id", "knowledge-rename");
+  const submit = (value: string) => {
+    input.value = value;
+    input.dispatch("input");
+    find(view, "aria-label", "Rename preview").dispatch("submit");
+  };
+  submit("article");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(view.textContent).toContain("uppercase letter");
+  expect(view.textContent).not.toContain("Card → article");
+  submit("Article");
+  expect(view.textContent).toContain("Card → Article");
+  expect(view.textContent).toContain("2:10 · JSX tag");
+  graph.rename.sites.pop();
+  const normal = renderKnowledge(new MiniDocument(), state) as MiniElement;
+  const next = find(normal, "id", "knowledge-rename");
+  next.value = "article";
+  next.dispatch("input");
+  find(normal, "aria-label", "Rename preview").dispatch("submit");
+  expect(normal.textContent).toContain("Card → article");
+});
+
 test("rename is symbol scoped, preserves object keys and is hidden without current local evidence", async () => {
   const { state, graph } = await renameFixture();
   const doc = new MiniDocument();

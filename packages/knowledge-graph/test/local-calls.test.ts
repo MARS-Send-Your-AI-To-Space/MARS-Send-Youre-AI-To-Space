@@ -281,6 +281,33 @@ anchored(
 );
 
 anchored(
+  "bare JSX tags carry rename constraints across files; namespace properties stay ordinary calls",
+  async () => {
+    const { calls, sites } = await index({
+      "card.ts": "export function Card(){return null}",
+      "use.jsx": [
+        'import {Card} from "./card";',
+        'import * as ui from "./card";',
+        "function Show(){return <Card><Card /></Card>}",
+        "function Namespaced(){return <ui.Card />}",
+      ].join("\n"),
+    });
+    expect(calls).toEqual([
+      "Namespaced → Card @ use.jsx:4",
+      "Show → Card @ use.jsx:3",
+    ]);
+    expect(sites("card.ts", "Card")).toEqual([
+      "card.ts:1:17 definition",
+      "use.jsx:1:9 import",
+      "use.jsx:3:25 jsx",
+      "use.jsx:3:31 jsx",
+      "use.jsx:3:40 jsx",
+      "use.jsx:4:34 call",
+    ]);
+  },
+);
+
+anchored(
   "Go resolves same-package calls, not fields, parameters, shadowing declarations or unrelated directories",
   async () => {
     const { artifact, calls, sites } = await index({
