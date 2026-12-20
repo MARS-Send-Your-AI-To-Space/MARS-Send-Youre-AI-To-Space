@@ -7,7 +7,11 @@ import { children, parsedFiles } from "./syntax";
 function parameterType(param: SyntaxNode | null | undefined) {
   if (!param || param.getChild("...")) return;
   const value = param.getChild("PointerType") ?? param;
-  return (value.getChild("ParameterizedType") ?? value).getChild("TypeName");
+  return value.getChild("ParameterizedType") ?? value;
+}
+
+function receiverType(method: SyntaxNode) {
+  return parameterType(method.getChild("Parameters")?.getChild("Parameter"));
 }
 
 function isCall(name: SyntaxNode) {
@@ -51,7 +55,7 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         if (label === "_") continue;
         const initializer = !method && label === "init";
         const type = method
-          ? parameterType(fn.getChild("Parameters")?.getChild("Parameter"))
+          ? receiverType(fn)?.getChild("TypeName")
           : undefined;
         if (method && !type) continue;
         const key = type ? `${text(type)}.${label}` : label;
@@ -75,7 +79,7 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
       node: SyntaxNode,
       locals: Map<string, string | undefined>,
     ) => {
-      const type = parameterType(node);
+      const type = parameterType(node)?.getChild("TypeName");
       return type && !locals.has(text(type)) ? text(type) : undefined;
     };
     const visit = (
@@ -90,6 +94,12 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         case "FunctionLiteral":
           owner = owners.get(node.from);
           locals = new Map(locals);
+          // Receiver type arguments declare names, unlike ordinary parameter type arguments.
+          if (node.name === "MethodDecl")
+            for (const name of receiverType(node)
+              ?.getChild("TypeArgs")
+              ?.getChildren("TypeName") ?? [])
+              locals.set(text(name), undefined);
           for (const param of node
             .getChild("TypeParams")
             ?.getChildren("TypeParam") ?? []) {

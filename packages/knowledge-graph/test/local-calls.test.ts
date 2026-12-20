@@ -472,6 +472,33 @@ anchored(
 );
 
 anchored(
+  "Go generic receiver type parameters shadow unrelated package types",
+  async () => {
+    const { calls, sites } = await index({
+      "service.go":
+        "package p\ntype Service struct{}\nfunc (s Service) Run(){}",
+      "box.go": [
+        "package p",
+        "type Box[T interface{ Run() }] struct{}",
+        "func (b Box[Service]) Apply(s Service){ s.Run(); b.Close() }",
+        "func (b *Box[Service]) Flush(s Service){ s.Run(); b.Close() }",
+        "func (b Box[T]) Close(){}",
+        "func (b Box[T]) Concrete(s Service){ s.Run() }",
+      ].join("\n"),
+    });
+    expect(calls).toEqual([
+      "Apply → Close @ box.go:3",
+      "Concrete → Run @ box.go:6",
+      "Flush → Close @ box.go:4",
+    ]);
+    expect(sites("service.go", "Run")).toEqual([
+      "box.go:6:40 call",
+      "service.go:3:18 definition",
+    ]);
+  },
+);
+
+anchored(
   "Go concrete value and pointer parameters resolve local methods but unrelated types do not",
   async () => {
     const { calls, sites } = await index({
