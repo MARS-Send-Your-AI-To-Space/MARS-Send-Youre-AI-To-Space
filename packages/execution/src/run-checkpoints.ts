@@ -6,12 +6,22 @@ const stepSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
   name: z.string().min(1),
   call: z.string().min(1),
+  file: z
+    .string()
+    .regex(/^file:[a-f0-9]{64}$/)
+    .optional(),
 });
 const receiptSchema = z.object({
   step: z.string(),
   text: z.string().nullable(),
 });
 const verificationLookup = z.object({ action: z.enum(["show", "checks"]) });
+const fileMutations = new Set([
+  "mars_write",
+  "mars_delete",
+  "mars_edit",
+  "mars_replace",
+]);
 
 const uncertain =
   "Interrupted during tool execution. Its effects are unknown. Inspect the workspace or external service before continuing; do not repeat this action.";
@@ -116,7 +126,18 @@ export function runCheckpoints(
   const continuing = start >= 0 && (!finished || resume?.reviewedInterruption);
   const pending = [...steps].filter(([, step]) => step.text === undefined);
   if (continuing) {
-    for (const step of steps.values()) replay.set(step.key, step);
+    for (const step of steps.values()) {
+      // New instructions may restore an earlier version. Only the latest
+      // successful write still describes the file; failed calls stay blocked.
+      if (newSteering.length && step.file && step.text != null) {
+        if (step.name === "mars_write") {
+          replay.set(step.file, step);
+          continue;
+        }
+        replay.delete(step.file);
+      }
+      replay.set(step.key, step);
+    }
     for (const step of missing.values()) {
       manager.appendMessage({
         role: "toolResult",
@@ -194,8 +215,16 @@ export function runCheckpoints(
           // Provider call IDs may change on retry. Suppress only calls from
           // the interrupted run, never intentional repeats within a live run.
           const key = sha256(canonicalJson([tool.name, params]));
-          const prior = replay.get(key);
-          if (prior) {
+          const file =
+            fileMutations.has(tool.name) &&
+            typeof params === "object" &&
+            params !== null &&
+            "path" in params &&
+            typeof params.path === "string"
+              ? `file:${sha256(params.path)}`
+              : undefined;
+          const prior = replay.get(key) ?? (file && replay.get(file));
+          if (prior && prior.key === key) {
             if (prior.text == null) throw new Error(uncertain);
             // The original result belongs in history, not as fresh evidence
             // about a workspace that may have changed since the interruption.
@@ -216,6 +245,7 @@ export function runCheckpoints(
             key,
             name: tool.name,
             call,
+            ...(file ? { file } : {}),
           });
           let result: Awaited<ReturnType<CustomTool["execute"]>>;
           try {
@@ -231,6 +261,7 @@ export function runCheckpoints(
                 .map((part) => part.text)
                 .join("");
           await persist("mars.receipt", { step, text });
+          if (file && text !== null) replay.delete(file);
           return result;
         },
       };

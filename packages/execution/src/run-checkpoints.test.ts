@@ -132,6 +132,51 @@ test("a resumed edit cannot make an old test run look like fresh evidence", asyn
   expect(f.calls()).toBe(2);
 });
 
+test("new steering can restore a superseded write but cannot replay the current write", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  const original = { path: "a", content: "original" };
+  const replacement = { path: "a", content: "replacement" };
+  const other = { path: "b", content: "original" };
+  await f.invoke(first, "1", original, "mars_write");
+  await f.invoke(first, "2", other, "mars_write");
+  await f.invoke(first, "3", replacement, "mars_write");
+  const retry = f.open([]);
+  retry.begin();
+  await f.invoke(retry, "4", original, "mars_write");
+  expect(f.calls()).toBe(3);
+  const restore = f.open(["restore"]);
+  restore.begin();
+  await f.invoke(restore, "5", other, "mars_write");
+  await f.invoke(restore, "6", replacement, "mars_write");
+  expect(f.calls()).toBe(3);
+  await f.invoke(restore, "7", original, "mars_write");
+  expect(f.calls()).toBe(4);
+  const restart = f.open(["restore"]);
+  restart.begin();
+  await f.invoke(restart, "8", original, "mars_write");
+  expect(f.calls()).toBe(4);
+});
+
+test("only successful changes to the same file invalidate a steered write receipt", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  const original = { path: "a", content: "original" };
+  await f.invoke(first, "1", original, "mars_write");
+  await expect(
+    f.invoke(first, "2", { path: "a", fail: true }, "mars_delete"),
+  ).rejects.toThrow("Host rejected");
+  const restore = f.open(["restore"]);
+  restore.begin();
+  await f.invoke(restore, "3", original, "mars_write");
+  expect(f.calls()).toBe(2);
+  await f.invoke(restore, "4", { path: "a" }, "mars_delete");
+  await f.invoke(restore, "5", original, "mars_write");
+  expect(f.calls()).toBe(4);
+});
+
 test("ordinary pause with a new instruction can repeat an earlier command", async () => {
   const f = fixture();
   const first = f.open();
