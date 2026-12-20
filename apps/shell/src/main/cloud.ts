@@ -110,20 +110,6 @@ type Options = {
     | undefined;
 };
 
-export function cloudOrigin(value: string | undefined) {
-  try {
-    const url = new URL(value ?? "");
-    if (
-      url.protocol === "https:" &&
-      !url.username &&
-      !url.password &&
-      url.href === url.origin + "/"
-    )
-      return url.origin;
-  } catch {}
-  return undefined;
-}
-
 class Problem extends Error {}
 
 export function serializeSnapshot(payload: z.infer<typeof snapshot>) {

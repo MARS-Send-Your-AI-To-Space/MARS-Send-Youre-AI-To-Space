@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createBridge } from "../src/main/bridge";
+import { packageCloudConfig } from "../src/main/cloud-config";
 import {
   bundledBunName,
   startLocalWorkbench,
@@ -175,7 +176,7 @@ async function smokeWorkbench(runtime: string, scratch: string) {
 async function stageApp(resources: string, scratch: string) {
   const app = join(resources, "app");
   await rm(join(resources, "default_app.asar"), { force: true });
-  await buildShell(app);
+  await buildShell(app, packageCloudConfig(process.env));
   await writeFile(
     join(app, "package.json"),
     JSON.stringify({

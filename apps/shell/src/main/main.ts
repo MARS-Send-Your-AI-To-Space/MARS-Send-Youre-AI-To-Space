@@ -20,8 +20,8 @@ import { CLOUD_CHANNEL } from "../shared/cloud";
 import { promptAccount } from "./account-window";
 import { type Account, openAccounts } from "./accounts";
 import { createAssistant } from "./assistant";
-import { cloudOrigin, openCloud } from "./cloud";
-import { configuredProviders } from "./cloud-oauth";
+import { openCloud } from "./cloud";
+import { type CloudConfig, launchCloudConfig } from "./cloud-config";
 import { explicitConnection, resolveConnection } from "./connection";
 import { canStoreKey, createDesktop } from "./desktop";
 import { createIde } from "./ide";
@@ -67,6 +67,8 @@ const indexPage = `${trustedOrigin}/index.html`;
 const recoveryPage = `${trustedOrigin}/recovery.html`;
 const INTRO_STARTUP_TIMEOUT_MS = 10_000;
 const INTRO_PLAYBACK_TIMEOUT_MS = 10_000;
+declare const __MARS_CLOUD_DEFAULTS__: CloudConfig | undefined;
+
 let desktop: Awaited<ReturnType<typeof createDesktop>> | undefined;
 const teamChat = createDesktopTeamChat(process.env, () => {
   const root = desktop?.ideContext()?.root;
@@ -427,23 +429,22 @@ app.on("ready", async () => {
   }
   if (managed && desktop) {
     const managedDesktop = desktop;
-    const origin = cloudOrigin(process.env.MARS_SUPABASE_URL);
-    const publishableKey = process.env.MARS_SUPABASE_PUBLISHABLE_KEY;
+    const config = launchCloudConfig(process.env, __MARS_CLOUD_DEFAULTS__);
     let cloud: ReturnType<typeof openCloud> | undefined;
     ipcMain.handle(CLOUD_CHANNEL, async (event, input) => {
       if (!trustedSender(event, senderPolicy) || !active || shuttingDown)
         return null;
-      if (!origin || !publishableKey?.startsWith("sb_publishable_"))
+      if (!config)
         return {
           phase: "unavailable",
           message: "Cloud sync is not configured for this installation.",
         };
       try {
         cloud ??= openCloud({
-          origin,
-          publishableKey,
+          origin: config.origin,
+          publishableKey: config.publishableKey,
           oauth: {
-            providers: configuredProviders(process.env.MARS_SUPABASE_PROVIDERS),
+            providers: config.providers,
             open: (url) => shell.openExternal(url),
             async confirm(email, project) {
               if (!active || shuttingDown || window.isDestroyed()) return false;

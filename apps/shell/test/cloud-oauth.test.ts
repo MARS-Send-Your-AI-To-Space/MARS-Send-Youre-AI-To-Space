@@ -4,7 +4,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openCloud } from "../src/main/cloud";
-import { browserCode, configuredProviders } from "../src/main/cloud-oauth";
+import { configuredProviders } from "../src/main/cloud-config";
+import { browserCode } from "../src/main/cloud-oauth";
 
 test("only configured supported providers can be shown", () => {
   expect(configuredProviders(undefined)).toEqual([]);

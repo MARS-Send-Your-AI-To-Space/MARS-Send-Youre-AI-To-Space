@@ -1,7 +1,11 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { CloudConfig } from "../src/main/cloud-config";
 
-export async function buildShell(outdir: string): Promise<void> {
+export async function buildShell(
+  outdir: string,
+  cloud?: CloudConfig,
+): Promise<void> {
   const root = resolve(import.meta.dir, "..");
   const rendererDir = resolve(outdir, "renderer");
   await mkdir(rendererDir, { recursive: true });
@@ -28,6 +32,7 @@ export async function buildShell(outdir: string): Promise<void> {
     entrypoints: [resolve(root, "src/main/main.ts")],
     outdir,
     naming: "main.cjs",
+    define: { __MARS_CLOUD_DEFAULTS__: JSON.stringify(cloud) ?? "undefined" },
     target: "node",
     format: "cjs",
     external: ["electron"],
