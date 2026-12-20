@@ -180,6 +180,26 @@ test("usage failures are actionable on stderr only, with no private values", () 
   expect(errors.join("\n\n")).toMatchSnapshot();
 }, 30000);
 
+test("invalid remote workspace flags get safe usage errors, not startup failures", () => {
+  for (const [options, message] of [
+    ["--workspace-provider remote", "requires --agent-server URL"],
+    ["--workspace-provider PRIVATE", "must be local or remote"],
+    [
+      "--workspace-provider local --agent-server PRIVATE",
+      "requires --workspace-provider remote",
+    ],
+    ["--agent-server https://user:PRIVATE@host", "must not carry credentials"],
+    ["--agent-server=", "requires a URL"],
+  ] as const) {
+    const result = cli("serve", ...options.split(" "));
+    expect(result.exit, options).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(message);
+    expect(result.stderr).toContain("mars serve --help");
+    expect(result.stderr).not.toContain("PRIVATE");
+  }
+}, 30000);
+
 test("option terminator protects literal file names and I/O errors exit 1", () => {
   expect(cli("render", "--", "--help")).toEqual({
     exit: 1,

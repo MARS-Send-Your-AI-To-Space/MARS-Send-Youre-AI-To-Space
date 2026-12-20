@@ -24,7 +24,10 @@ import {
   type WorkbenchBrowserOptions,
   type WorkbenchResearchOptions,
 } from "@mars/workbench";
-import { remoteWorkspaceFromFlags } from "@mars/workspaces-remote";
+import {
+  type RemoteWorkspaceFlags,
+  remoteWorkspaceFromFlags,
+} from "@mars/workspaces-remote";
 import { parseArgs } from "./cli-args";
 import { ServeUsageError } from "./cli-errors";
 import { openRuntimeMcp } from "./mcp";
@@ -242,6 +245,18 @@ export function conventionsAdapters(): Pick<
   };
 }
 
+function parseRemoteWorkspace(flags: RemoteWorkspaceFlags) {
+  if (flags.agentServer !== undefined && !flags.agentServer.trim())
+    throw new ServeUsageError("--agent-server requires a URL.");
+  try {
+    return remoteWorkspaceFromFlags(flags, process.env);
+  } catch (error) {
+    // Only this synchronous flag parser emits fixed diagnostics. Startup errors stay redacted.
+    if (!(error instanceof Error)) throw error;
+    throw new ServeUsageError(error.message);
+  }
+}
+
 export async function runServer(
   args: string[],
   options: { vllm?: VllmServeFlags } = {},
@@ -358,26 +373,23 @@ export async function runServer(
       ? { allow: values["omniroute-allow"] }
       : {}),
   });
-  const remoteWorkspace = remoteWorkspaceFromFlags(
-    {
-      ...(values["workspace-provider"] !== undefined
-        ? { provider: values["workspace-provider"] }
-        : {}),
-      ...(values["agent-server"] !== undefined
-        ? { agentServer: values["agent-server"] }
-        : {}),
-      ...(values["agent-server-key-env"] !== undefined
-        ? { keyEnv: values["agent-server-key-env"] }
-        : {}),
-      ...(values["agent-server-root"] !== undefined
-        ? { remoteRoot: values["agent-server-root"] }
-        : {}),
-      ...(values["agent-server-allow-insecure-http"]
-        ? { allowInsecureHttp: true }
-        : {}),
-    },
-    process.env,
-  );
+  const remoteWorkspace = parseRemoteWorkspace({
+    ...(values["workspace-provider"] !== undefined
+      ? { provider: values["workspace-provider"] }
+      : {}),
+    ...(values["agent-server"] !== undefined
+      ? { agentServer: values["agent-server"] }
+      : {}),
+    ...(values["agent-server-key-env"] !== undefined
+      ? { keyEnv: values["agent-server-key-env"] }
+      : {}),
+    ...(values["agent-server-root"] !== undefined
+      ? { remoteRoot: values["agent-server-root"] }
+      : {}),
+    ...(values["agent-server-allow-insecure-http"]
+      ? { allowInsecureHttp: true }
+      : {}),
+  });
   const { source, project, state } = await resolveWorkbenchLocation({
     source: values.source,
     project: values.project,
