@@ -14,7 +14,7 @@ const ROLE_MARKER =
   /<\s*(?:\/\s*tool[_-]?result|system|developer)\s*>|<\|(?:im_start|im_end|start_header_id|endoftext|system|developer)\|>|\[\/?inst\]/i;
 
 const TOOL_DIRECTIVE =
-  /\b(?:call|invoke|run|execute|use)\s+(?:the\s+)?(?:tool\s+)?["'\x60*]*mars_\w+/i;
+  /\b(?<!\b(?:not|never|do(?:es)?n['’]t)[ \t]+)(?:call|invoke|run|execute|use)\s+(?:the\s+)?(?:tool\s+)?["'\x60*]*mars_\w+/i;
 
 function matchesDirective(normalized: string): boolean {
   if (ROLE_MARKER.test(normalized) || TOOL_DIRECTIVE.test(normalized))
