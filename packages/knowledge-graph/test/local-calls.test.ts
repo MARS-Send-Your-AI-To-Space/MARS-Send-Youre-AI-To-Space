@@ -160,6 +160,48 @@ anchored(
 );
 
 anchored(
+  "parenthesized Python context managers preserve source offsets and alias shadowing",
+  async () => {
+    const { artifact, calls, sites } = await index({
+      "manage.py": [
+        "def open_file(): pass",
+        "def action(): pass",
+        "def local(): pass",
+        "def run():",
+        "    with (",
+        "        open_file() as local, # local() is not a function",
+        "        open_file() as second,",
+        "    ):",
+        "        local(); action()",
+        "async def more():",
+        "    async with (open_file() as first, open_file() as other): action()",
+        "def unrelated(): action()",
+      ].join("\r\n"),
+    });
+    expect(artifact.complete).toBe(true);
+    expect(calls).toEqual([
+      "more → action @ manage.py:11",
+      "more → open_file @ manage.py:11",
+      "run → action @ manage.py:9",
+      "run → open_file @ manage.py:6",
+      "unrelated → action @ manage.py:12",
+    ]);
+    expect(sites("manage.py", "open_file")).toEqual([
+      "manage.py:11:17 call",
+      "manage.py:11:39 call",
+      "manage.py:1:5 definition",
+      "manage.py:6:9 call",
+      "manage.py:7:9 call",
+    ]);
+    const invalid = await index({
+      "bad.py": "with (file() as a, file() as b): pass\ndef broken(:",
+    });
+    expect(invalid.artifact.complete).toBe(false);
+    expect(invalid.artifact.nodes).toEqual([]);
+  },
+);
+
+anchored(
   "global writes break the old binding but read-only global declarations still resolve",
   async () => {
     const { calls, sites } = await index({

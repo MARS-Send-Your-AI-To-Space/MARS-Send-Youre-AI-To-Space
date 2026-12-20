@@ -1,4 +1,4 @@
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { parser } from "@lezer/python";
 import type { CallIndex, CallOwner, CallSource } from "./call-index";
 import type { GraphNode } from "./schema";
@@ -116,6 +116,36 @@ function isCall(node: SyntaxNode) {
   );
 }
 
+// Lezer expects ungrouped with-items. Retry only recognized Python 3.10+
+// grouped headers, preserving every token offset into the original file.
+function ungroupWithHeaders(file: CallSource, tree: Tree) {
+  const chars = file.text.split("");
+  let changed = false;
+  tree.iterate({
+    enter(ref) {
+      if (ref.name !== "WithStatement") return;
+      const node = ref.node;
+      const start = node.getChild("with")?.to;
+      const end = node.getChild("Body")?.from;
+      if (start === undefined || !end || !node.getChild("as")) return;
+      const header = file.text.slice(start, end).trim();
+      if (!header.startsWith("(") || !header.endsWith(")")) return;
+      const open = file.text.indexOf("(", start);
+      const close = file.text.lastIndexOf(")", end - 1);
+      for (const comment of node.getChildren("Comment"))
+        if (comment.to <= close) chars.fill(" ", comment.from, comment.to);
+      for (let i = open; i < close; i++)
+        if (chars[i] === "\n" || chars[i] === "\r") chars[i] = " ";
+      chars[open] = chars[close] = " ";
+      let last = close - 1;
+      while (last > open && /\s/.test(chars[last] ?? "")) last--;
+      if (chars[last] === ",") chars[last] = " ";
+      changed = true;
+    },
+  });
+  return changed ? chars.join("") : undefined;
+}
+
 export function indexPython(files: CallSource[], graph: CallIndex) {
   const modules = new Map<string, Scope | undefined>();
   const packages = new Set<string>();
@@ -149,7 +179,12 @@ export function indexPython(files: CallSource[], graph: CallIndex) {
       return { kind: "module", path: child };
   };
 
-  for (const { file, root, text } of parsedFiles(files, parser, graph)) {
+  for (const { file, root, text } of parsedFiles(
+    files,
+    parser,
+    graph,
+    ungroupWithHeaders,
+  )) {
     graph.check();
     const module = new Scope(undefined, null);
     const path = modulePath(file);
