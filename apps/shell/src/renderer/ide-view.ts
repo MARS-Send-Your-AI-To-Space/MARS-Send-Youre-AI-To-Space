@@ -22,6 +22,12 @@ export type IdeRun = {
   exitCode?: number | null;
   stopped?: boolean;
 };
+export type IdeCheckpoint = {
+  text: string;
+  expectedHash: string;
+  source: "save" | "refresh" | "restore";
+};
+export type IdeDiff = { path: string; text: string; rewind?: IdeCheckpoint };
 export type IdeViewState = {
   workspace?: IdeWorkspace;
   loading: boolean;
@@ -48,7 +54,8 @@ export type IdeViewState = {
   branch?: string;
   changesLoaded: boolean;
   changesIncomplete?: boolean;
-  diff?: { path: string; text: string };
+  checkpoints: WeakMap<IdeTab, IdeCheckpoint>;
+  diff?: IdeDiff;
   terminal: boolean;
   command: string;
   running: boolean;
@@ -73,6 +80,8 @@ export type IdeActions = {
   quick(open: boolean): void;
   find(query?: string): void;
   diff(path: string): void;
+  previewRewind(): void;
+  restoreFile(preview: IdeDiff): void;
   editor(): void;
   terminal(): void;
   command(command: string): void;
@@ -302,6 +311,7 @@ function changes(doc: ShellDocument, state: IdeViewState, actions: IdeActions) {
 function editor(doc: ShellDocument, state: IdeViewState, actions: IdeActions) {
   const tab = state.tabs.find((item) => item.path === state.active);
   if (state.diff) {
+    const preview = state.diff;
     const code = h(doc, "pre", { class: "ide-diff-code" });
     let previousKind: string | undefined;
     let run: string[] = [];
@@ -332,15 +342,47 @@ function editor(doc: ShellDocument, state: IdeViewState, actions: IdeActions) {
       {
         class: "ide-diff",
         "aria-label": `Changes to ${state.diff.path}`,
-        "data-scroll-key": `ide-diff-${state.diff.path}`,
+        "data-scroll-key": `ide-${preview.rewind ? "rewind" : "diff"}-${preview.path}`,
       },
       h(
         doc,
         "div",
         { class: "ide-breadcrumb" },
-        state.diff.path,
+        h(
+          doc,
+          "span",
+          { class: "ide-file-path", title: preview.path },
+          preview.path,
+        ),
         button(doc, "Back to editor", "back-editor", actions.editor),
       ),
+      preview.rewind
+        ? h(
+            doc,
+            "div",
+            { class: "ide-rewind-summary" },
+            h(
+              doc,
+              "span",
+              {},
+              `Rewind to before the last ${preview.rewind.source}. Only this file will change.`,
+              state.writable ? "" : " Choose Edit files to enable restore.",
+            ),
+            button(
+              doc,
+              "Restore file",
+              "restore-file",
+              () => actions.restoreFile(preview),
+              {
+                class: "ide-button ide-take-control",
+                disabled: !state.writable || state.saving || state.running,
+                title: state.writable
+                  ? "Replace only this file with the previewed checkpoint"
+                  : "Choose Edit files to enable restore",
+              },
+            ),
+          )
+        : null,
       code,
     );
   }
@@ -463,7 +505,34 @@ function editor(doc: ShellDocument, state: IdeViewState, actions: IdeActions) {
       doc,
       "div",
       { class: "ide-breadcrumb" },
-      tab.path.split("/").join("  ›  "),
+      h(
+        doc,
+        "span",
+        { class: "ide-file-path", title: tab.path },
+        tab.path.split("/").join("  ›  "),
+      ),
+      state.checkpoints.has(tab)
+        ? button(
+            doc,
+            "Preview rewind",
+            "preview-rewind",
+            actions.previewRewind,
+            {
+              title:
+                "Compare with the previous saved version of this open file",
+              disabled: state.saving || state.running,
+            },
+          )
+        : h(
+            doc,
+            "span",
+            {
+              class: "ide-read-mode",
+              title:
+                "Keep this file open and refresh after applying a patch to preview a rewind.",
+            },
+            tab.recovered ? "Recovered draft" : "Checkpoint ready",
+          ),
       h(
         doc,
         "span",
@@ -773,7 +842,7 @@ export function renderIde(
               doc,
               "span",
               { class: "ide-diff-tab" },
-              `${nameOf(state.diff.path)} · Changes`,
+              `${nameOf(state.diff.path)} · ${state.diff.rewind ? "Rewind" : "Changes"}`,
             )
           : null,
       ),
