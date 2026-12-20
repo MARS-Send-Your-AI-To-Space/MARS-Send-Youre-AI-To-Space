@@ -101,6 +101,8 @@ test("credential contexts survive arbitrary delta cuts, including whitespace and
     "hello token = opaque-canary\n",
     "hello X-API-Key: opaque-canary\n",
     "hello OPENAI_API_KEY = opaque-canary\n",
+    "DB_PASSWORD=part; opaque-canary\nMODE=debug",
+    "export PASSWORD=part && opaque-canary\n",
     "hello --token opaque-canary\n",
     "hello API key: opaque-canary\n",
     "**Password**: not required opaque-canary\n",
