@@ -16,7 +16,10 @@ const resume = [
   "resume",
   "confirm",
   "queued",
+  "queued-after",
+  "queued-dispatched",
   "pause-published",
+  "pause-unpublished",
   "drain",
 ].includes(phase);
 const scope = { owner_id: "owner", project_id: "project" };
@@ -80,7 +83,12 @@ const api = await createWorkbenchHost({
     async write(...args) {
       await workspace.write(...args);
       await appendFile(join(root, "writes"), `${args[2]}\n`);
-      if (phase === "during" || phase === "queued") crash();
+      if (
+        phase === "during" ||
+        phase === "queued" ||
+        phase === "queued-dispatched"
+      )
+        crash();
     },
   },
   async runtimeFactory(options) {
@@ -93,6 +101,7 @@ const api = await createWorkbenchHost({
       ...options,
       async fetch(_url, init) {
         requests++;
+        if (phase === "queued-after" && requests === 2) crash();
         if (phase === "after" && requests === 3) crash();
         if (resume && phase !== "queued" && requests === 1)
           await writeFile(join(root, "history"), String(init?.body));
@@ -157,6 +166,7 @@ const api = await createWorkbenchHost({
       async run(instruction) {
         const outcome = await runtime.run(instruction);
         if (phase === "final" && outcome.status === "completed") crash();
+        if (phase === "pause-unpublished" && outcome.steering_deferred) crash();
         return outcome;
       },
       async dispose() {
@@ -169,7 +179,7 @@ const api = await createWorkbenchHost({
 if (phase === "reopen") {
   assert.equal((await api.inspect(context(), "task")).status, "completed");
 } else if (resume) {
-  if (phase === "queued") {
+  if (phase === "queued" || phase === "queued-after") {
     // Seven instructions fit this dispatch. Later batches survive a crash.
     for (let i = 0; i < Number(queueLength); i++)
       await api.steer(
@@ -186,7 +196,7 @@ if (phase === "reopen") {
     );
   const paused = await api.inspect(context(), "task");
   if (paused.status !== "paused") throw new Error("Expected crash recovery");
-  if (phase === "resume" || phase === "pause-published") {
+  if (phase === "resume" || phase.startsWith("pause-")) {
     assert.equal(paused.recovery, "review_required");
     await assert.rejects(api.resume(context(), "task", paused.revision), {
       code: "conflict",

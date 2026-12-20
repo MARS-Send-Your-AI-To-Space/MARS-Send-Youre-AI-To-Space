@@ -155,6 +155,42 @@ test(
 );
 
 test(
+  "SIGKILL after dispatching a recovered batch: do not resend it on the next restart",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      await worker(root, "queued-after", true);
+      await worker(root, "queued-dispatched", true);
+      await worker(root, "confirm");
+      const history = await read("history");
+      for (let i = 0; i < 8; i++)
+        expect(history.split(`instruction-${i}:`)).toHaveLength(2);
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("results")).toBe("paused,completed");
+    }),
+  30000,
+);
+
+test(
+  "SIGKILL before publishing the first uncertainty pause: never discard the undispatched batch",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      await worker(root, "queued", true);
+      await worker(root, "pause-unpublished", true);
+      await worker(root, "resume");
+      expect(await read("status")).toBe("paused");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      await worker(root, "confirm");
+      const history = await read("history");
+      expect(history.split("instruction-7:")).toHaveLength(2);
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("results")).toBe("paused,paused,completed");
+    }),
+  30000,
+);
+
+test(
   "SIGKILL publishing an uncertainty pause: another restart does not publish it twice",
   () =>
     withTask(async (root, read) => {

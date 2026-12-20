@@ -899,24 +899,36 @@ export async function createWorkbenchHost(
     let input = 0;
     let output = 0;
     for await (const event of options.store.events(context, taskId)) {
+      const observingDispatch =
+        awaitingGuidance &&
+        event.event_type === "execution.observed" &&
+        event.producer === "@mars/execution";
       if (
+        !observingDispatch &&
         event.event_type !== "task.updated" &&
         event.producer !== WORKBENCH_PRODUCER
       )
         continue;
       const bytes = await options.store.artifacts.get(context, event.payload);
       const payload = JSON.parse(new TextDecoder().decode(bytes));
+      if (observingDispatch) {
+        // Runtime startup also emits observations. Only a prompt starts
+        // the agent, and that event is persisted before model dispatch.
+        if (payload.kind === "agent_start") awaitingGuidance = false;
+        continue;
+      }
       if (
         event.producer === "mars.tasks" &&
         event.event_type === "task.updated"
       ) {
         if (payload.change === "status" && payload.to === "running") {
-          if (awaitingGuidance) {
-            const pending = pendingSteering();
-            queued = new Map(pending);
-            awaitingGuidance = !pending.some(([id]) => !preRecoveryIds.has(id));
-          }
+          if (awaitingGuidance) queued = new Map(pendingSteering());
           dispatchedThrough = payload.steering_through;
+          // Selection alone does not dispatch old steering. Recovery may
+          // return an uncertainty pause without ever prompting the agent.
+          awaitingGuidance =
+            dispatchedThrough !== undefined &&
+            preRecoveryIds.has(dispatchedThrough);
         }
         if (payload.change === "recovered") {
           // The interrupted batch may already have caused effects. Quarantine it,
