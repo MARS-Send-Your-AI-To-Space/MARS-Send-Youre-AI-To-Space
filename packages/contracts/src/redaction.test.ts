@@ -186,6 +186,29 @@ test("an empty credential does not consume the next setting", () => {
   }
 });
 
+test("an unclosed password in a code fence does not swallow following text", () => {
+  for (const fence of ["```", "~~~~"]) {
+    const input = [
+      fence + "env",
+      "Password:",
+      '  "token=first inert-placeholder',
+      fence,
+      'Keep "these" instructions.',
+      "password: another-placeholder",
+    ].join("\r\n");
+    const safe = redactSecrets(input);
+    expect(safe).not.toContain("placeholder");
+    expect(safe).toContain(
+      fence + '\r\nKeep "these" instructions.\r\npassword: [redacted]',
+    );
+    expect(redactSecrets(safe)).toBe(safe);
+  }
+  const shell = '~~~sh\nPASSWORD="inert-placeholder\n~~~\nKeep this.';
+  const safe = redactSecrets(shell);
+  expect(safe).not.toContain("placeholder");
+  expect(safe).toEndWith("\n~~~\nKeep this.");
+});
+
 test("a wrapped quoted value starting with a label is one credential", () => {
   for (const quote of ["'", '"']) {
     for (const inner of [
