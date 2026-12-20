@@ -639,6 +639,20 @@ describe("parser leniency", () => {
 });
 
 describe("safe patch retries", () => {
+  test("keeps whitespace-only YAML context ahead of a duplicate at EOF", async () => {
+    const fs = new MemoryFs({
+      "config.yml": "first:\n  value: old\n   \nsecond:\n  value: old\n",
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Update File: config.yml\n@@\n-  value: old\n+  value: new\n \n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.snapshot()).toEqual({
+      "config.yml": "first:\n  value: new\n   \nsecond:\n  value: old\n",
+    });
+  });
+
   test.each([
     ["config.yml", "message: |", "  hello  world", "  hello world"],
     ["config.YAML", "message: >-", "  let  n = 1;", "  let n = 1;"],

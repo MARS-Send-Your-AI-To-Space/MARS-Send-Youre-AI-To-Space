@@ -64,7 +64,7 @@ function locateReplacements(
   // may be outside the hunk or the file may have no YAML extension.
   const match = {
     unique: true,
-    exact:
+    literal:
       /\.ya?ml$/i.test(path) ||
       originalLines.some((line) =>
         /(?:^|[:?-][ \t]+)[|>][+\d-]{0,2}[ \t]*(?:#.*)?$/.test(line),

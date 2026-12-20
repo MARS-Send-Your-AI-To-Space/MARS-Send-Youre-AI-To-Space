@@ -120,8 +120,8 @@ function matchesWith(
  * Finds `pattern` within `lines` at or after `start` with decreasing strictness:
  * exact, trailing-whitespace-insensitive, whitespace-insensitive, then with
  * Unicode punctuation normalised, then folded horizontal spacing. With
- * `unique` reject ties at the strongest matching tier. With `exact` skip all
- * normalization. With `eof` the end-of-file position is tried
+ * `unique` reject ties at the strongest matching tier. With `literal` only
+ * normalize blank lines. With `eof` the end-of-file position is tried
  * first. An empty pattern matches at `start`; a pattern longer than `lines`
  * never matches. With a `budget`, every line comparison counts against it and
  * `SeekBudgetExceededError` is thrown once it is spent.
@@ -132,7 +132,10 @@ export function seekSequence(
   start: number,
   eof: boolean,
   budget?: SeekBudget,
-  { unique = false, exact = false }: { unique?: boolean; exact?: boolean } = {},
+  {
+    unique = false,
+    literal = false,
+  }: { unique?: boolean; literal?: boolean } = {},
 ): number | null {
   if (pattern.length === 0) {
     return start;
@@ -151,7 +154,16 @@ export function seekSequence(
     budget,
     unique,
   );
-  if (exact || found !== null) return found;
+  if (found !== null) return found;
+  if (literal)
+    return matchesWith(
+      lines,
+      pattern,
+      searchStart,
+      (line) => (/^[ \t]*$/.test(line) ? "" : line),
+      budget,
+      unique,
+    );
   return (
     matchesWith(
       lines,
