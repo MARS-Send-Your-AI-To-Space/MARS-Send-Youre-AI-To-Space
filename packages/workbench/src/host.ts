@@ -910,32 +910,66 @@ export async function createWorkbenchHost(
     });
   };
   const runtimeResults = async (context: RequestContext, taskId: string) => {
-    const queued = new Map<string, string>();
+    let queued = new Map<string, string>();
     const applied = new Set<string>();
+    let preRecoveryIds = new Set<string>();
+    let awaitingGuidance = false;
+    const pendingSteering = () => {
+      const pending = [...queued].filter(([id]) => !applied.has(id));
+      if (awaitingGuidance) {
+        // A full backlog must not prevent the recovery instruction from
+        // reaching the model. Keep the remaining instructions in FIFO order.
+        const fresh = pending.findIndex(([id]) => !preRecoveryIds.has(id));
+        if (fresh > 0) pending.unshift(...pending.splice(fresh, 1));
+      }
+      return pending;
+    };
     let dispatchedThrough: string | undefined;
+    let lastCheckpoint: string | undefined;
     let input = 0;
     let output = 0;
     options.store.scanEvents(context, taskId, (event, readPayload) => {
+      const observingDispatch =
+        awaitingGuidance &&
+        event.event_type === "execution.observed" &&
+        event.producer === "@mars/execution";
       if (
+        !observingDispatch &&
         event.event_type !== "task.updated" &&
         event.producer !== WORKBENCH_PRODUCER
       )
         return;
       const bytes = readPayload();
       const payload = JSON.parse(new TextDecoder().decode(bytes));
+      if (observingDispatch) {
+        // Runtime startup also emits observations. Only a prompt starts
+        // the agent, and that event is persisted before model dispatch.
+        if (payload.kind === "agent_start") awaitingGuidance = false;
+        return;
+      }
       if (
         event.producer === "mars.tasks" &&
         event.event_type === "task.updated"
       ) {
-        if (payload.change === "status" && payload.to === "running")
+        if (payload.change === "status" && payload.to === "running") {
+          if (awaitingGuidance) queued = new Map(pendingSteering());
           dispatchedThrough = payload.steering_through;
+          // Selection alone does not dispatch old steering. Recovery may
+          // return an uncertainty pause without ever prompting the agent.
+          awaitingGuidance =
+            dispatchedThrough !== undefined &&
+            preRecoveryIds.has(dispatchedThrough);
+        }
         if (payload.change === "recovered") {
           // The interrupted batch may already have caused effects. Quarantine it,
           // but keep later, undispatched batches. Legacy runs lack a boundary.
-          for (const id of queued.keys()) {
-            queued.delete(id);
-            if (id === dispatchedThrough) break;
+          if (!awaitingGuidance) {
+            for (const id of queued.keys()) {
+              queued.delete(id);
+              if (id === dispatchedThrough) break;
+            }
           }
+          preRecoveryIds = new Set(queued.keys());
           dispatchedThrough = undefined;
         }
       }
@@ -951,17 +985,23 @@ export async function createWorkbenchHost(
       const result = z
         .object({
           operation: z.literal(EVENT_OPERATIONS.runtimeResult),
+          checkpoint_id: z.string().optional(),
+          steering_deferred: z.literal(true).optional(),
           steering_event_ids: z.array(z.string()),
         })
         .safeParse(payload);
       if (event.producer === WORKBENCH_PRODUCER && result.success) {
+        lastCheckpoint = result.data.checkpoint_id;
+        awaitingGuidance = result.data.steering_deferred === true;
         for (const id of result.data.steering_event_ids) applied.add(id);
         input += event.usage?.input_tokens ?? 0;
         output += event.usage?.output_tokens ?? 0;
       }
     });
     return {
-      queued: [...queued].filter(([id]) => !applied.has(id)),
+      queued: pendingSteering(),
+      preRecoveryIds,
+      lastCheckpoint,
       input,
       output,
     };
@@ -975,13 +1015,22 @@ export async function createWorkbenchHost(
   ) => {
     const context = internalContext(options.scope);
     const previous = await runtimeResults(context, task.task_id);
+    if (
+      outcome.checkpoint_id &&
+      previous.lastCheckpoint === outcome.checkpoint_id
+    )
+      return;
     await options.store.appendEvent(
       context,
       task.task_id,
       workbenchEvent(
         {
           operation: EVENT_OPERATIONS.runtimeResult,
+          ...(outcome.checkpoint_id
+            ? { checkpoint_id: outcome.checkpoint_id }
+            : {}),
           status: outcome.status,
+          ...(outcome.steering_deferred ? { steering_deferred: true } : {}),
           ...(checkpoint
             ? {
                 checkpoint: {
@@ -1507,7 +1556,9 @@ export async function createWorkbenchHost(
           task,
           runtime,
           outcome,
-          outcome.status === "cancelled" ? [] : steeringEventIds,
+          outcome.status === "cancelled" || outcome.steering_deferred
+            ? []
+            : steeringEventIds,
           checkpoint,
         );
         let current = await options.store.inspect(context, task.task_id);
@@ -1760,6 +1811,9 @@ export async function createWorkbenchHost(
       return result;
     };
     return {
+      readHooks: Boolean(
+        options.conventions?.hooks && approvals.execute && options.canExecute,
+      ),
       ...(includeSearch && options.workspace.search
         ? {
             grep: (request: Parameters<NonNullable<RuntimeTools["grep"]>>[0]) =>
@@ -1909,7 +1963,7 @@ export async function createWorkbenchHost(
       const bytes = await options.store.artifacts.get(context, ref);
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     };
-    const files = {
+    const files = (onMutation?: (path: string) => void) => ({
       read: readText,
       async write(path: string, text: string) {
         const context = await authorize();
@@ -1921,11 +1975,13 @@ export async function createWorkbenchHost(
         );
         await authorize();
         await options.workspace.write(context, workspace, path, artifact);
+        onMutation?.(path);
       },
       async remove(path: string) {
         const context = await authorize();
         claimed(path);
         await options.workspace.remove(context, workspace, path);
+        onMutation?.(path);
       },
       // Existence never decodes content, so binary files can be deleted or
       // moved; only Update hunks require UTF-8 text. A provider policy refusal
@@ -1943,10 +1999,10 @@ export async function createWorkbenchHost(
           throw error;
         }
       },
-    };
+    });
     return {
       patch: {
-        async apply(patch) {
+        async apply(patch, onMutation) {
           await authorize();
           const hookContext = { tool: "mars_apply_patch" };
           await dispatchHooks(
@@ -1957,7 +2013,7 @@ export async function createWorkbenchHost(
             "pre-tool",
             hookContext,
           );
-          const result = await applyPatch(patch, files);
+          const result = await applyPatch(patch, files(onMutation));
           await dispatchHooks(
             taskId,
             workspace,
@@ -3782,7 +3838,7 @@ export async function createWorkbenchHost(
       const savedLaunch = await readLaunch(launchLocation, task);
       if (savedLaunch.approvals.execute && !options.canExecute)
         throw new WorkbenchError("forbidden");
-      const { queued } = await runtimeResults(context, taskId);
+      const { queued, preRecoveryIds } = await runtimeResults(context, taskId);
       let instruction = "Continue the task from the saved session.";
       if (reviewedInterruption)
         instruction +=
@@ -3869,6 +3925,11 @@ export async function createWorkbenchHost(
           cwd,
           stateDir: taskState(task),
           sessionFile: binding.session_file,
+          resume: {
+            steeringIds: steeringEventIds,
+            preRecoveryIds,
+            reviewedInterruption: reviewedInterruption === true,
+          },
           registry: options.registry,
           modelId: launch.model_id,
           ...(fallbackModelIds ? { fallbackModelIds } : {}),
