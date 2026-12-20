@@ -208,6 +208,23 @@ test("unchanged CRLF endings do not consume the diff budget, but conversions sta
   expect(f.doc.root.textContent).toContain("-tail\n+tail⟨CRLF⟩");
 });
 
+test("a newline added or removed by rewind identifies its format", async () => {
+  const f = await fixture("tail\r\n");
+  await writeFile(f.file, "tail");
+  await f.controller.load();
+  await f.click("preview-rewind");
+  expect(f.doc.root.textContent).toContain(
+    "--- Current file\n+++ Checkpoint\tCRLF\n",
+  );
+  await f.click("back-editor");
+  await writeFile(f.file, "tail\r");
+  await f.controller.load();
+  await f.click("preview-rewind");
+  expect(f.doc.root.textContent).toContain(
+    "--- Current file\tCR\n+++ Checkpoint\n",
+  );
+});
+
 test("an oversized reverse diff never offers a partial restore", async () => {
   const f = await fixture("a".repeat(IDE_MAX_OUTPUT_BYTES));
   await writeFile(f.file, "small");

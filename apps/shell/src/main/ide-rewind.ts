@@ -37,13 +37,17 @@ export function previewRewind(
   const showEndings = [disk.text, checkpoint].some((value) =>
     /[\r\n]/.test(value.replaceAll(ending, "")),
   );
+  const uniformEnding =
+    ending === "\r\n" ? "CRLF" : ending === "\r" ? "CR" : "LF";
+  const header = (value: string) =>
+    !showEndings && value.includes(ending) ? uniformEnding : undefined;
   const text = createTwoFilesPatch(
     "Current file",
     "Checkpoint",
     previewLines(disk.text, showEndings),
     previewLines(checkpoint, showEndings),
-    undefined,
-    undefined,
+    header(disk.text),
+    header(checkpoint),
     { headerOptions: FILE_HEADERS_ONLY, timeout: 100, maxEditLength: 4096 },
   );
   if (!text || Buffer.byteLength(text) > IDE_MAX_OUTPUT_BYTES)
