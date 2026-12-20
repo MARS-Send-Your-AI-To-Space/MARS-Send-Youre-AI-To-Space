@@ -2691,6 +2691,64 @@ test("runCheck refuses a stale candidate revision and reports a missing sandbox"
   }
 });
 
+test("combined file/directory replacements require every displaced file to be deleted [stub runner]", async () => {
+  const f = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      const file = join(workspaceDir, "tracked.txt");
+      await rm(file);
+      await mkdir(file);
+      await writeFile(join(file, "item"), "new child\n");
+      const dir = join(workspaceDir, "folder");
+      await rm(dir, { recursive: true });
+      await writeFile(dir, "new file\n");
+      return {};
+    }),
+  });
+  try {
+    await mkdir(join(f.sourceRoot, "folder/sub"), { recursive: true });
+    await writeFile(join(f.sourceRoot, "folder/item"), "old child\n");
+    await writeFile(join(f.sourceRoot, "folder/sub/other"), "another\n");
+    const workspace = await f.provider.prepare(context, "replacements");
+    const original = await f.provider.execute(
+      context,
+      workspace,
+      ["fixture-command"],
+      budget,
+    );
+    const { changes, baseline_sha256 } = await f.provider.reviewChanges(
+      context,
+      original.workspace,
+    );
+    const plan = planChanges(changes);
+    expect(plan.conflicts.size).toBe(0);
+    for (const path of ["tracked.txt", "folder/sub/other"]) {
+      const partial = new Map(plan.files);
+      partial.delete(path);
+      await expect(
+        f.provider.prepare(context, "incomplete", {
+          files: partial,
+          baseline_sha256,
+        }),
+      ).rejects.toBeInstanceOf(RevisionConflictError);
+    }
+    const combined = await f.provider.prepare(context, "complete", {
+      files: plan.files,
+      baseline_sha256,
+    });
+    const tree = await f.provider.workspacePath(context, combined);
+    expect(await readFile(join(tree, "tracked.txt/item"), "utf8")).toBe(
+      "new child\n",
+    );
+    expect(await readFile(join(tree, "folder"), "utf8")).toBe("new file\n");
+    expect(
+      (await f.provider.exportPatch(context, combined)).round_trip,
+    ).toEqual({ status: "passed", reason: null });
+  } finally {
+    await f.close();
+  }
+});
+
 test("a combined workspace preserves added, deleted, executable and binary boundaries [stub runner]", async () => {
   const fixture = await makeFixture({
     git: false,

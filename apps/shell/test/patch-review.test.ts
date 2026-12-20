@@ -91,6 +91,46 @@ test("change picker pins only checked sources and identifies the exact conflicti
   );
 });
 
+test("the picker explains missing deletions in file/directory replacements", () => {
+  for (const [from, to] of [
+    ["file", "file/item"],
+    ["dir/child", "dir"],
+  ] as const) {
+    const pick = {
+      review: {
+        task_id: "swap",
+        revision: "r1",
+        baseline_sha256: "a".repeat(64),
+        patch_sha256: "b".repeat(64),
+        changes: [
+          {
+            path: from,
+            kind: "deleted" as const,
+            start: 0,
+            end: 1,
+            before: "old",
+            after: "",
+          },
+          {
+            path: to,
+            kind: "added" as const,
+            start: 0,
+            end: 0,
+            before: "",
+            after: "new",
+          },
+        ],
+        check_ids: [],
+        file_checks: 0,
+      },
+      indexes: new Set([1]),
+    };
+    expect(reviewSelection([pick]).problem).toContain(`deletion of ${from}`);
+    pick.indexes.add(0);
+    expect(reviewSelection([pick]).problem).toBe("");
+  }
+});
+
 test("only the raw patch digest from an agreeing host run enables handoff", async () => {
   const { task, diff, view, record } = await fixture();
   const review = await reviewPatch(

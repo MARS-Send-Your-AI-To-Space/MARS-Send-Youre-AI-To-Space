@@ -20,6 +20,7 @@ export function reviewSelection(picks: Iterable<Picked>) {
   const sources: ParamsFor<"tasks.combine">["sources"] = [];
   const checks = new Set<string>();
   const baselines = new Set<string>();
+  const deletions = new Set<string>();
   let fileChecks = false;
   for (const { review, indexes } of picks) {
     if (!indexes.size) continue;
@@ -34,6 +35,7 @@ export function reviewSelection(picks: Iterable<Picked>) {
     });
     review.changes.forEach((edit, i) => {
       if (indexes.has(i)) selected.push(edit);
+      if (edit.kind === "deleted") deletions.add(edit.path);
     });
   }
   const { files, conflicts, conflicting } = planChanges(selected);
@@ -48,6 +50,21 @@ export function reviewSelection(picks: Iterable<Picked>) {
     files.size > MAX_COMBINED_FILES
   )
     problem = `Choose at most ${MAX_COMBINED_CHANGES} edits across ${MAX_COMBINED_FILES} files.`;
+  if (!problem && deletions.size) {
+    const additions = selected.filter((edit) => edit.kind === "added");
+    for (const path of deletions) {
+      if (files.get(path)?.[0]?.kind === "deleted") continue;
+      const replacement = additions.find(
+        (edit) =>
+          edit.path.startsWith(`${path}/`) || path.startsWith(`${edit.path}/`),
+      );
+      if (replacement) {
+        conflicting.add(replacement);
+        problem = `Select the deletion of ${path} to create ${replacement.path}.`;
+        break;
+      }
+    }
+  }
   const count = [...files.values()].reduce(
     (sum, edits) => sum + edits.length,
     0,

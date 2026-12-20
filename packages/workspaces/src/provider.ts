@@ -798,10 +798,10 @@ export async function createLocalWorkspaceProvider(
         const initialRevision = revision(0, snapshot.digest);
         try {
           await mkdir(stageDir, { recursive: false, mode: 0o700 });
-          const files = combination
+          const stagedSnapshot = combination
             ? combineFiles(snapshot, combination.files, limits, extraIgnores)
-            : snapshot.files;
-          await materializeSnapshot(stagedTree, { ...snapshot, files });
+            : snapshot;
+          await materializeSnapshot(stagedTree, stagedSnapshot);
           await mkdir(dirname(finalTree), { recursive: true, mode: 0o700 });
           const meta: WorkspaceMeta = {
             schema_version: 1,
@@ -841,7 +841,9 @@ export async function createLocalWorkspaceProvider(
               enforceLimits: true,
               includeData: false,
             });
-            const expected = new Map(files.map((file) => [file.path, file]));
+            const expected = new Map(
+              stagedSnapshot.files.map((file) => [file.path, file]),
+            );
             if (
               staged.files.length !== expected.size ||
               staged.files.some(
@@ -1775,11 +1777,7 @@ function combineFiles(
   for (const [path, edits] of selected) {
     validateRelativePath(path, limits, extraIgnores);
     const original = files.get(path);
-    if (
-      !edits.length ||
-      (edits[0]?.kind === "added") !== !original ||
-      baseline.directories.includes(path)
-    )
+    if (!edits.length || (edits[0]?.kind === "added") !== !original)
       throw new RevisionConflictError();
     total -= original?.size ?? 0;
     if (edits[0]?.kind === "deleted") {
@@ -1807,7 +1805,26 @@ function combineFiles(
   }
   if (total > limits.maxTotalBytes || files.size > limits.maxFiles)
     throw new LimitExceededError("Combined workspace exceeds limits");
-  return [...files.values()];
+  // Directory entries are implicit in patches. Only remove an old directory
+  // after checking that none of its files would be silently discarded.
+  const underFile = (path: string) => {
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
+      if (files.has(path.slice(0, i))) return true;
+    }
+    return false;
+  };
+  for (const path of files.keys()) {
+    if (underFile(path)) throw new RevisionConflictError();
+  }
+  const directories = baseline.directories.filter(
+    (path) => !files.has(path) && !underFile(path),
+  );
+  return {
+    ...baseline,
+    files: [...files.values()],
+    totalBytes: total,
+    directories,
+  };
 }
 
 async function realDirectory(path: string, label: string): Promise<string> {

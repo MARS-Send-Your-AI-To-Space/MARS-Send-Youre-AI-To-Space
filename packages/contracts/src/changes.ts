@@ -43,7 +43,12 @@ export function planChanges(selected: readonly WorkspaceChange[]) {
     edits.sort((a, b) => a.start - b.start || a.end - b.end);
     for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
       const parent = files.get(path.slice(0, i));
-      if (!parent) continue;
+      if (
+        !parent ||
+        parent[0]?.kind === "deleted" ||
+        edits[0]?.kind === "deleted"
+      )
+        continue;
       for (const change of [...parent, ...edits]) conflicting.add(change);
     }
   }
