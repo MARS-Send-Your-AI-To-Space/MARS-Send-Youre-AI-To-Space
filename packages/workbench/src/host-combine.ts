@@ -32,6 +32,11 @@ const combinedEvent = z.object({
   required_checks: z.array(RequiredCheckSchema).max(32),
 });
 
+export interface HostJob {
+  completion: Promise<void>;
+  cancel?: () => void;
+}
+
 interface CombinationHost {
   options: WorkbenchHostOptions;
   launchLocation: LaunchLocation;
@@ -43,7 +48,7 @@ interface CombinationHost {
   ): Promise<void>;
   exclusiveCandidate<T>(taskId: string, run: () => Promise<T>): Promise<T>;
   settleFailedRun(taskId: string): Promise<void>;
-  jobs: Map<string, Promise<void>>;
+  jobs: Map<string, HostJob>;
 }
 
 export function taskCombiner(host: CombinationHost) {
@@ -251,6 +256,7 @@ export function taskCombiner(host: CombinationHost) {
           id,
         ),
       );
+      const controller = new AbortController();
       const finish = async () => {
         await verifyCandidate(
           host.verificationHost,
@@ -261,6 +267,7 @@ export function taskCombiner(host: CombinationHost) {
           {
             workspace: ref,
             patch_sha256: digest,
+            signal: controller.signal,
           },
         );
         return store.update(context, id, running.revision, {
@@ -275,7 +282,7 @@ export function taskCombiner(host: CombinationHost) {
           () => host.settleFailedRun(id),
         )
         .finally(() => host.jobs.delete(id));
-      host.jobs.set(id, job);
+      host.jobs.set(id, { completion: job, cancel: () => controller.abort() });
       return running;
     } catch (error) {
       await host.settleFailedRun(id);

@@ -7250,6 +7250,7 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
     f,
     testFile,
     runs,
+    runCheck,
     host,
     setExit(code: number) {
       exitCode = code;
@@ -7281,14 +7282,27 @@ test("combining verified candidates requires new approval and reruns their share
     ...context(),
     scope: { owner_id: scope.owner_id, project_id: scope.project_id },
   };
-  const { f, host, runs, setExit } = await hostCheckFixture(ctx.scope);
+  const { f, host, runs, setExit, runCheck } = await hostCheckFixture(
+    ctx.scope,
+  );
   const baseline = "c".repeat(64);
   const path = "src/sum.ts";
   const patch = "-a - b\n+a + b\n";
   f.diffFiles = [{ path, status: "modified", patch }];
   let binary = false;
   let drift = false;
+  let waiting: ReturnType<typeof deferred<AbortSignal>> | undefined;
   const api = await host({
+    async runCheck(context, candidate, request) {
+      if (waiting) {
+        const signal = required(request.signal);
+        waiting.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      }
+      return runCheck(context, candidate, request);
+    },
     async reviewChanges() {
       return {
         baseline_sha256: baseline,
@@ -7367,7 +7381,29 @@ test("combining verified candidates requires new approval and reruns their share
   expect((await combine()).state).toBe("inconclusive");
   expect(runs).toHaveLength(3);
   expect(f.sessions).toHaveLength(2);
+  drift = false;
+  setExit(0);
+  waiting = deferred<AbortSignal>();
+  const cancelled = await api.combine(ctx, params);
+  const cancelledSignal = await waiting.promise;
+  await api.cancel(ctx, cancelled.task_id);
+  expect(cancelledSignal.aborted).toBe(true);
+  waiting = deferred<AbortSignal>();
+  const interrupted = await api.combine(ctx, params);
+  const interruptedSignal = await waiting.promise;
   await api.close();
+  expect(interruptedSignal.aborted).toBe(true);
+  const reopened = await host();
+  expect((await reopened.inspect(ctx, cancelled.task_id)).status).toBe(
+    "cancelled",
+  );
+  expect((await reopened.inspect(ctx, interrupted.task_id)).status).toBe(
+    "completed",
+  );
+  expect((await reopened.verification(ctx, interrupted.task_id)).state).toBe(
+    "inconclusive",
+  );
+  await reopened.close();
 });
 
 test("host checks are advertised by id only and refused without execute approval, a sandbox, or a known id", async () => {

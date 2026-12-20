@@ -119,7 +119,7 @@ import {
 } from "./graph-context";
 import { type HostCheckDefinition, summarizeHostChecks } from "./host-checks";
 import { childWorkspaceTaskId, createChildRecords } from "./host-children";
-import { taskCombiner } from "./host-combine";
+import { type HostJob, taskCombiner } from "./host-combine";
 import {
   type Launch,
   type LaunchLocation,
@@ -441,7 +441,7 @@ export async function createWorkbenchHost(
       candidateBusy.delete(taskId);
     }
   };
-  const jobs = new Map<string, Promise<void>>();
+  const jobs = new Map<string, HostJob>();
   const operations = new Set<Promise<unknown>>();
   let closing = false;
   const checkContext = (context: RequestContext) => {
@@ -1573,7 +1573,7 @@ export async function createWorkbenchHost(
         }
       }
     })();
-    jobs.set(task.task_id, job);
+    jobs.set(task.task_id, { completion: job });
   };
 
   const runtimeTask = (task: Task, frozen?: FrozenCollaboration): Task =>
@@ -2854,7 +2854,7 @@ export async function createWorkbenchHost(
       ),
       skillOutcomes: options.skillOutcomes,
       start: (context, params) => startSession(context, params),
-      completion: (taskId) => jobs.get(taskId),
+      completion: (taskId) => jobs.get(taskId)?.completion,
     });
   const openLaunchRuntime = async (launch: {
     context: RequestContext;
@@ -3917,9 +3917,11 @@ export async function createWorkbenchHost(
     async cancel(context, taskId) {
       checkContext(context);
       const task = await options.store.inspect(context, taskId);
-      if (task.status === "running" && !active.has(taskId))
+      const cancelCheck = jobs.get(taskId)?.cancel;
+      if (task.status === "running" && !active.has(taskId) && !cancelCheck)
         throw new WorkbenchError("conflict");
       await options.store.cancel(context, taskId);
+      cancelCheck?.();
       await active.get(taskId)?.cancel();
       try {
         await closeRecordedRoom(task, "cancel");
@@ -4241,10 +4243,13 @@ export async function createWorkbenchHost(
     undoSkillReview: track(api.undoSkillReview),
     async close() {
       closing = true;
+      for (const job of jobs.values()) job.cancel?.();
       if (runnerTimer) clearInterval(runnerTimer);
       await runner?.shutdown().catch(() => undefined);
       await Promise.allSettled([...childSweeps.values()]);
       await Promise.allSettled([...operations]);
+      // Also stop checks that started while in-flight combinations drained.
+      for (const job of jobs.values()) job.cancel?.();
       let cleanupFailed = false;
       await Promise.all(
         [...active].map(async ([taskId, runtime]) => {
@@ -4265,7 +4270,7 @@ export async function createWorkbenchHost(
           }
         }),
       );
-      await Promise.allSettled([...jobs.values()]);
+      await Promise.allSettled([...jobs.values()].map((job) => job.completion));
       if (cleanupFailed) throw new WorkbenchError("unavailable");
     },
   };
