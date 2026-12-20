@@ -30,6 +30,40 @@ test("ordinary punctuation does not stall a streaming answer", () => {
   expect(deltas.join("")).toBe("Review: x = 3. ");
 });
 
+test("streamed redaction matches the complete reply at every cut, even inside card data", () => {
+  const known = ["space-canary first part", "opaque-canary"];
+  const cases = [
+    ...[
+      "Cookie: sid=one;</gen-ui> other=opaque-tail",
+      "Password: before</gen-ui> opaque-tail",
+    ].map((value) => card.replace("-old\\n+new", "+" + value)),
+    "Cookie: first=test;</gen-ui> other=opaque-tail\r\nNext: ok",
+    "curl -H 'Cookie: id=\"opaque-tail\"; second=more' --verbose",
+    "Set-Cookie: sid=test;\r\n\tsecond=opaque-tail\r\nNext: ok",
+    "before\n-----BEGIN RSA PRIVATE KEY-----\r\nopaque-tail\n</gen-ui>\nmore\n-----END RSA PRIVATE KEY-----\nafter",
+    "before -----BEGIN OPENSSH PRIVATE KEY-----\nopaque-tail",
+    "before space-canary first part after",
+    "before opaque-canary after",
+    "'token': 'value opaque-tail'",
+  ];
+  for (const value of cases) {
+    const expected = redactChatText(value, known);
+    expect(expected).toContain("[redacted]");
+    expect(expected).not.toMatch(/canary|opaque-tail/);
+    for (let i = 0; i <= value.length; i++) {
+      let output = "";
+      const send = chatDeltaFilter(known, (chunk) => {
+        output += chunk;
+        expect(expected.startsWith(output)).toBe(true);
+      });
+      send(value.slice(0, i));
+      send(value.slice(i));
+      send("", true);
+      expect(output).toBe(expected);
+    }
+  }
+});
+
 test("credential contexts survive arbitrary delta cuts, including whitespace and escaped JSON", () => {
   for (const value of [
     "hello token = opaque-canary\n",

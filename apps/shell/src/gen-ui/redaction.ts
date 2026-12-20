@@ -31,6 +31,23 @@ export function redactChatText(text: string, known: readonly string[] = []) {
   return redactSecrets(checked, known);
 }
 
+// Only a complete JSON object can end a card early. Tag text inside a string
+// or an unrelated header must not discard its credential context.
+function completeCard(text: string) {
+  if (!text.endsWith("</gen-ui>")) return false;
+  const body = text
+    .slice(0, -"</gen-ui>".length)
+    .replace(/^<gen-ui name="[a-z]+" id="[\w-]+">/i, "")
+    .trim();
+  if (!body.startsWith("{") || !body.endsWith("}")) return false;
+  try {
+    JSON.parse(body);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Hold incomplete words, headers and JSON until their credential boundaries
  * are known. Never send a raw delta that the renderer would have to retract. */
 export function chatDeltaFilter(
@@ -41,19 +58,28 @@ export function chatDeltaFilter(
   let remaining = 32000;
   return (chunk: string, final = false) => {
     pending += chunk;
-    // A closing card tag cannot terminate a multi-line private key.
-    if (!final && pending.includes("-----BEGIN")) return;
     let end = pending.length;
-    if (!final && !pending.endsWith("</gen-ui>")) {
-      if (!/\s/.test(chunk)) return;
-      end = Math.max(pending.lastIndexOf(" "), pending.lastIndexOf("\n")) + 1;
-      const prefix = pending.slice(0, end);
-      const beforeHeader = prefix.replace(
-        /(?:^|\n)<gen-ui name="[a-z]+" id="[\w-]+">\s*$/i,
-        "",
-      );
-      if (/["\\]/.test(beforeHeader) || hasCredentialContext(beforeHeader))
-        return;
+    if (!final) {
+      if (!/\s/.test(chunk) && !pending.endsWith("</gen-ui>")) return;
+      if (pending.includes("-----BEGIN")) return;
+      if (!completeCard(pending)) {
+        end = Math.max(pending.lastIndexOf(" "), pending.lastIndexOf("\n")) + 1;
+        const beforeHeader = pending
+          .slice(0, end)
+          .replace(/(?:^|\n)<gen-ui name="[a-z]+" id="[\w-]+">\s*$/i, "");
+        if (
+          !end ||
+          /["\\]|<gen-ui\s/i.test(beforeHeader) ||
+          hasCredentialContext(beforeHeader.replaceAll("'", ""))
+        )
+          return;
+      }
+      // A known value can span several words or even a card boundary.
+      for (const value of known) {
+        if (!value.includes(pending.charAt(end - 1))) continue;
+        for (let size = Math.min(value.length - 1, end); size > 0; size--)
+          if (pending.endsWith(value.slice(0, size), end)) return;
+      }
     }
     const safe = redactChatText(pending.slice(0, end), known).slice(
       0,
