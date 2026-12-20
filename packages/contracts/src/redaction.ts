@@ -200,25 +200,62 @@ function scriptIndex(text: string, index: number, script: string) {
     : index;
 }
 
-// A shell word can concatenate bare, escaped and quoted segments. Only
-// an unquoted separator ends the assignment, not one inside a segment.
-function shellWordEnd(text: string, lineStart: number, start: number) {
+// Inside a quoted script a comment ends at the outer quote or newline,
+// whichever comes first. Inner quote marks in the comment are prose.
+function commentEnd(text: string, start: number, script: string) {
+  for (let i = start; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === script || ch === "\r" || ch === "\n") return i;
+    if (script === '"' && ch === "\\") i++;
+  }
+  return text.length;
+}
+
+// Only a clear assignment ends at unquoted whitespace. For printed text
+// or ambiguous arguments, mask through the rest of the command instead.
+function shellWordEnd(
+  text: string,
+  lineStart: number,
+  start: number,
+  literalLines: ReadonlyMap<number, number>,
+) {
   let quote = "";
   let script = "";
+  let commandStart = lineStart;
+  let wordStart = true;
+  let assignment = false;
   let i = lineStart;
   let enclosing = false;
   let closing = "";
   let depth = 0;
   for (; i < text.length; i++) {
-    if (i === start) enclosing = !!quote;
+    if (i === start) {
+      enclosing = !!quote;
+      assignment =
+        !enclosing &&
+        /^[ \t]*(?:\$[ \t]+)?(?:(?:export|env|local|readonly)[ \t]+)?(?:[a-zA-Z_]\w*=[\w./:@+-]*[ \t]+)*[a-zA-Z_]\w*=$/.test(
+          text.slice(commandStart, start),
+        );
+    }
+    // Here-document data cannot balance a substitution's parentheses.
+    if (depth) i = literalLines.get(i) ?? i;
     let ch = text.charAt(i);
     if (ch === script) {
       if (i >= start) break;
       script = "";
+      wordStart = false;
       continue;
     }
     i = scriptIndex(text, i, script);
     ch = text.charAt(i);
+    if (ch === "#" && !quote && wordStart) {
+      const end = commentEnd(text, i, script);
+      // A comment ends its line, not an unfinished substitution.
+      if (end >= start && !depth) return { end, closing };
+      i = end - 1;
+      continue;
+    }
+    wordStart = !quote && /[\s;&|()]/.test(ch);
     if (ch === "\\" && quote !== "'") {
       i = scriptIndex(text, i + 1, script);
     } else if (quote) {
@@ -231,29 +268,25 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
         }
         quote = "";
       }
-    } else if (
-      i < start &&
-      ch === "#" &&
-      (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
-    ) {
-      // Quotes in shell comments are prose, not multiline strings.
-      for (let end = start; end < text.length; end++) {
-        const current = text.charAt(end);
-        if (current === script || current === "\r" || current === "\n")
-          return { end, closing };
-        if (script && script !== "'" && current === "\\") end++;
-      }
-      return { end: text.length, closing };
     } else if (ch === "'" || ch === '"' || ch === "`") {
-      if (i < start && !script && startsShellScript(text.slice(lineStart, i)))
+      if (i < start && !script && startsShellScript(text.slice(lineStart, i))) {
         script = ch;
-      else quote = ch;
+        commandStart = i + 1;
+        wordStart = true;
+      } else quote = ch;
+    } else if (i < start && /[;&|(]/.test(ch)) {
+      commandStart = i + 1;
     } else if (i >= start) {
       if (ch === "(") depth++;
       else if (ch === ")" && depth) depth--;
-      else if (!depth && /[\s;&|<>()]/.test(ch)) break;
+      else if (
+        !depth &&
+        (/[\r\n;&|<>()]/.test(ch) || (assignment && /\s/.test(ch)))
+      )
+        break;
     }
   }
+  while (!assignment && i > start && /[ \t]/.test(text.charAt(i - 1))) i--;
   return { end: Math.min(i, text.length), closing };
 }
 
@@ -288,7 +321,7 @@ const encodedLines = /"(?:[^"\\\r\n]|\\[^rn])*\\[rn](?:[^"\\\r\n]|\\.)*"/;
 // A here-document is data, even inside a shell fence. In particular,
 // whitespace in a dotenv password is not the start of a new command.
 function hereDocLines(text: string) {
-  const literal = new Set<number>();
+  const literal = new Map<number, number>();
   if (!text.includes("<<")) return literal;
   const delimiters: { marker: string; stripTabs: boolean }[] = [];
   const redirect =
@@ -297,15 +330,24 @@ function hereDocLines(text: string) {
   let quote = "";
   let script = "";
   for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    let source = line[0];
     const pending = delimiters[0];
     if (pending) {
-      const body = pending.stripTabs ? line[0].replace(/^\t+/, "") : line[0];
-      if (body === pending.marker) delimiters.shift();
-      else literal.add(line.index);
-      continue;
+      const body = pending.stripTabs ? source.replace(/^\t+/, "") : source;
+      if (body === pending.marker) {
+        delimiters.shift();
+        continue;
+      }
+      // The outer quote terminates the script, not the inner marker.
+      if (!script || !body.startsWith(pending.marker + script)) {
+        literal.set(line.index, line.index + source.length);
+        continue;
+      }
+      delimiters.shift();
+      source = body.slice(pending.marker.length + 1);
+      script = "";
     }
     // Quotes can span command lines; apostrophes in comments cannot close them.
-    const source = line[0];
     if (shellFence.test(source)) quote = script = "";
     let wordStart = true;
     for (let i = 0; i < source.length; i++) {
@@ -314,7 +356,10 @@ function hereDocLines(text: string) {
       const ch = source.charAt(i);
       // An escaped separator belongs to the current word, so a following
       // hash cannot start a comment and hide a real redirection.
-      if (ch === "#" && !quote && wordStart) break;
+      if (ch === "#" && !quote && wordStart) {
+        i = commentEnd(source, i, script) - 1;
+        continue;
+      }
       wordStart = !quote && /[\s;&|()]/.test(ch);
       if (ch === "\\" && quote !== "'") {
         i = scriptIndex(source, i + 1, script);
@@ -458,6 +503,7 @@ function maskBlock(text: string) {
         text,
         match.index - line.length,
         next,
+        literalLines,
       );
       const wrapper =
         !closing && end === cursor && quote !== '\\"' ? quote : "";

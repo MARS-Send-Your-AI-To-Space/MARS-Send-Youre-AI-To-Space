@@ -136,6 +136,24 @@ test("newline escapes in quoted scripts retain shell command boundaries", () => 
   }
 });
 
+test("the final here-document marker can touch the script's closing quote", () => {
+  for (const quote of ["'", '"']) {
+    const input = [
+      "~~~sh",
+      "bash -c " + quote + "cat <<EOF",
+      "PASSWORD=first inert-tail",
+      "EOF" + quote,
+      "PASSWORD=other echo done",
+      "~~~",
+    ].join("\n");
+    expect(redactSecrets(input)).toBe(
+      input
+        .replace("first inert-tail", "[redacted]")
+        .replace("other", "[redacted]"),
+    );
+  }
+});
+
 test("quoted markers in nested scripts do not open here-documents", () => {
   const input = [
     "~~~sh",
@@ -266,6 +284,30 @@ test("quoted scripts preserve commands and URLs preserve query parameters", () =
 });
 
 test("shell comment punctuation never consumes the following command", () => {
+  for (const quote of ["'", '"']) {
+    const printed =
+      "bash -c " + quote + "echo PASSWORD=first inert-tail" + quote;
+    expect(redactSecrets(printed)).toBe(
+      printed.replace("first inert-tail", "[redacted]"),
+    );
+    const heredoc = [
+      "~~~sh",
+      "sudo bash -c " + quote + "echo yes # ok" + quote + " <<EOF",
+      "PASSWORD=first inert-tail",
+      "EOF",
+      "~~~",
+    ].join("\n");
+    expect(redactSecrets(heredoc)).toBe(
+      heredoc.replace("first inert-tail", "[redacted]"),
+    );
+    const input =
+      "~~~sh\nsudo bash -c " +
+      quote +
+      "echo yes # ok" +
+      quote +
+      " && PASSWORD=inert echo done\n~~~";
+    expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+  }
   for (const input of [
     "$ bash -c 'echo yes # PASSWORD=inert' && echo done",
     '$ sh -ce "echo yes # PASSWORD=inert" && echo done',
@@ -280,6 +322,10 @@ test("shell comment punctuation never consumes the following command", () => {
       "```sh\r\n" + comment + " PASSWORD=inert\r\necho next\r\n```";
     expect(redactSecrets(script)).toBe(script.replace("inert", "[redacted]"));
   }
+  const printed = "~~~sh\necho PASSWORD=inert # don't share\necho next\n~~~";
+  expect(redactSecrets(printed)).toBe(
+    "~~~sh\necho PASSWORD=[redacted]\necho next\n~~~",
+  );
 });
 
 test("compact shell arrays preserve the closing parenthesis", () => {
@@ -287,12 +333,22 @@ test("compact shell arrays preserve the closing parenthesis", () => {
     const command = "$ vars=(PASSWORD=" + word + ") && echo done";
     expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
   }
-  expect(redactSecrets("$ PASSWORD=$(echo inert) && echo done")).toBe(
-    "$ PASSWORD=[redacted] && echo done",
-  );
+  for (const word of [
+    "$(echo inert)",
+    "$(echo inert # ok\n)",
+    "$(cat <<EOF # ok\n(\nEOF\n)",
+  ]) {
+    expect(redactSecrets("$ PASSWORD=" + word + " && echo done")).toBe(
+      "$ PASSWORD=[redacted] && echo done",
+    );
+  }
 });
 
 test("compact shell commands preserve adjacent command boundaries", () => {
+  for (const prefix of ["$ ", "~~~sh\n", "$ env "]) {
+    const input = prefix + "MODE=debug PASSWORD=inert npm start";
+    expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+  }
   for (const separator of [";", "&&", "||", "|", "&"]) {
     const command =
       "true" + separator + "PASSWORD=inert-value" + separator + "echo done";
