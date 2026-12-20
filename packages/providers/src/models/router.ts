@@ -139,6 +139,11 @@ export class ModelRouter {
     return { models, skipped };
   }
 
+  /** Size a shared request without dispatching or bypassing route eligibility. */
+  firstEligible(selection: ModelSelection): ModelConfig | undefined {
+    return this.candidates(selection).models[0];
+  }
+
   private cooldownSkip(model: ModelConfig): SkippedModel | undefined {
     const cooldownUntil = Math.max(
       this.providerCooldowns.get(model.providerId) ?? 0,
