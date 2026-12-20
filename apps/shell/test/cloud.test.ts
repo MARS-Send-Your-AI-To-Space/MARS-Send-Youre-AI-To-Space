@@ -243,7 +243,11 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     title: "token=title-canary",
     messages: [
       { role: "user", content: "Keep this\ntoken=old-canary\n" + mixed },
-      { role: "assistant", content: "Authorization: Bearer reply-canary" },
+      {
+        role: "assistant",
+        content:
+          'Authorization: Bearer reply-canary\nPassword:\n "token=first inert-placeholder"',
+      },
       { role: "user", content: actionText(interaction), interaction },
       { role: "assistant", content: "Result: " + configured },
     ],
@@ -311,7 +315,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     expect(remote.messages.map((m) => m.content)).toEqual([
       "Keep this\ntoken=[redacted]\n" +
         mixed.replaceAll("inert-placeholder", "[redacted]"),
-      "Authorization: [redacted]",
+      'Authorization: [redacted]\nPassword:\n "[redacted]"',
       actionText({
         ...interaction,
         action: {
