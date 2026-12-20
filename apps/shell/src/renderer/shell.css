@@ -1290,6 +1290,25 @@ pre {
 .verification-state.verified {
   color: var(--success);
 }
+.verification-state.stale,
+.verification-state.failed {
+  color: var(--error);
+}
+.detail-body .patch-identity,
+.detail-body .previous-checks,
+.detail-body .record {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 9px;
+}
+.detail-body summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.detail-body details:not(.diff-file)[open] > summary,
+.detail-body .record > :not(:last-child) {
+  margin-bottom: 8px;
+}
 .page-content {
   overflow-y: auto;
   padding: 42px 46px 60px;
