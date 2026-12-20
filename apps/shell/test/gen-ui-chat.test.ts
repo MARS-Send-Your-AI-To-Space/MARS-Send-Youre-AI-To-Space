@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { findComponent } from "../src/gen-ui/parser";
+import { chatDeltaFilter, redactChatText } from "../src/gen-ui/redaction";
 import { createAssistant } from "../src/main/assistant";
 import { createController } from "../src/renderer/controller";
 import type {
@@ -21,6 +23,234 @@ const decision = {
   messageIndex: 1,
   action: { componentId: "d1", event: "accept" as const, payload: null },
 };
+
+test("ordinary punctuation does not stall a streaming answer", () => {
+  const deltas: string[] = [];
+  const send = chatDeltaFilter([], (text) => deltas.push(text));
+  send("Review: x = 3. ");
+  expect(deltas.join("")).toBe("Review: x = 3. ");
+});
+
+test("closed shell examples and subsequent prose stream before finalization", () => {
+  for (const example of [
+    "```bash\necho done\n```\n",
+    "$ echo done\n",
+    "~~~ sh\npwd\n~~~\n",
+  ]) {
+    const chunks: string[] = [];
+    const emit = chatDeltaFilter([], (text) => chunks.push(text));
+    for (const ch of example) emit(ch);
+    expect(chunks.join("")).toBe(example);
+    emit("Next sentence. ");
+    expect(chunks.at(-1)).toBe("Next sentence. ");
+  }
+});
+
+test("an introduction and complete card in one delta do not stall the stream", () => {
+  for (const intro of ["Here is the diff:\n", "Review this: "]) {
+    const chunks: string[] = [];
+    const emit = chatDeltaFilter([], (text) => chunks.push(text));
+    emit(intro + card);
+    expect(chunks).toEqual([intro + card]);
+    emit("\nNext sentence. ");
+    expect(chunks.at(-1)).toBe("\nNext sentence. ");
+  }
+});
+
+test("blank credential assignments preserve diff JSON, closing tags and actions", () => {
+  for (const diff of ["+API_TOKEN=", "-old\n+PASSWORD= ", "+api_key:"]) {
+    const reply = card.replace(
+      "-old\\n+new",
+      JSON.stringify(diff).slice(1, -1),
+    );
+    expect(redactChatText(reply)).toBe(reply);
+    let text = "";
+    const send = chatDeltaFilter([], (chunk) => {
+      text += chunk;
+    });
+    for (const ch of reply) send(ch);
+    send("", true);
+    expect(text).toBe(reply);
+    expect(findComponent(text, "d1")).toBeDefined();
+  }
+  const literal = 'token=",synthetic-canary"';
+  expect(redactChatText(literal)).not.toContain("synthetic-canary");
+});
+
+test("streamed redaction matches the complete reply at every cut, even inside card data", () => {
+  const known = ["space-canary first part", "opaque-canary"];
+  const cases = [
+    ...[
+      "Cookie: sid=one;</gen-ui> other=opaque-tail",
+      "Password: before</gen-ui> opaque-tail",
+    ].map((value) => card.replace("-old\\n+new", `+${value}`)),
+    "Cookie: first=test;</gen-ui> other=opaque-tail\r\nNext: ok",
+    "API_TOKEN=\n\nPassword: opaque-tail\nMODE=debug",
+    "```bash\nexport PASSWORD=opaque-tail && npm start\n```",
+    "~~~ sh\nexport PASSWORD=opaque-tail && npm start\n~~~",
+    "$ export PASSWORD=opaque-tail && npm start",
+    '$ bash -c "export PASSWORD=\\"first opaque-tail\\" && echo done"',
+    '~~~sh\nbash -c "export PASSWORD=\\"first\\$ opaque-tail\\" && echo done"\n~~~',
+    '```bash\nexport PASSWORD=first"; opaque-tail" && npm start\n```',
+    '```bash\necho "export PASSWORD=opaque-tail" && echo done\n```\nKeep this.',
+    'Password:\n "token=first opaque-tail"\n',
+    "PASSWORD=\r\n\r\n 'token=first opaque-tail'\n",
+    "TOKEN:\r\n \r\ntoken = opaque-tail\n",
+    "API_TOKEN=\n\nAPI key: opaque-tail\n",
+    "password:\n  one_time_code: 123456\nmax_connections: 100",
+    "verification code: 123456\n",
+    "one time code: 123456\n",
+    "security pin: 123456\n",
+    "curl -H 'Cookie: id=\"opaque-tail\"; second=more' --verbose",
+    "Set-Cookie: sid=test;\r\n\tsecond=opaque-tail\r\nNext: ok",
+    "before\n-----BEGIN RSA PRIVATE KEY-----\r\nopaque-tail\n</gen-ui>\nmore\n-----END RSA PRIVATE KEY-----\nafter",
+    "before -----BEGIN OPENSSH PRIVATE KEY-----\nopaque-tail",
+    "before space-canary first part after",
+    "before opaque-canary after",
+    "'token': 'value opaque-tail'",
+  ];
+  for (const value of cases) {
+    const expected = redactChatText(value, known);
+    expect(expected).toContain("[redacted]");
+    expect(expected).not.toMatch(/canary|opaque-tail|123456/);
+    for (let i = 0; i <= value.length; i++) {
+      let output = "";
+      const send = chatDeltaFilter(known, (chunk) => {
+        output += chunk;
+        expect(expected.startsWith(output)).toBe(true);
+      });
+      send(value.slice(0, i));
+      send(value.slice(i));
+      send("", true);
+      expect(output).toBe(expected);
+    }
+  }
+});
+
+test("credential contexts survive arbitrary delta cuts, including whitespace and escaped JSON", () => {
+  for (const value of [
+    "hello token = opaque-canary\n",
+    "hello X-API-Key: opaque-canary\n",
+    "hello OPENAI_API_KEY = opaque-canary\n",
+    "DB_PASSWORD=part; opaque-canary\nMODE=debug",
+    "export PASSWORD=part && opaque-canary\n",
+    "hello --token opaque-canary\n",
+    "hello API key: opaque-canary\n",
+    "**Password**: not required opaque-canary\n",
+    "Password: not set-opaque-canary\n",
+    "Password: example, opaque-canary\n",
+    "Password: example;opaque-canary\n",
+    "Password: example}opaque-canary\n",
+    "Password: example} opaque-canary\n",
+    "`Password: example} opaque-canary`\n",
+    "Password: example},{opaque-canary\n",
+    "Password: example,word=opaque-canary\n",
+    "Password: example;word:opaque-canary\n",
+    'Password: example token="opaque-canary"\n',
+    "Password: example API key: opaque-canary\n",
+    "Password: example **API key:** opaque-canary\n",
+    '**Password:** "hello opaque-canary"\n',
+    "**API key:** `opaque-canary`\n",
+    "**API key**: `opaque-canary`\n",
+    "hello Bearer opaque-canary\n",
+    'Cookie: id="opaque-canary"; other=opaque-canary\n',
+    "Cookie: first=test;\r\n\tsecond=opaque-canary\n",
+    "Password: -----BEGIN PRIVATE KEY-----\nopaque-canary\n-----END PRIVATE KEY-----\n",
+    'hello {"api\\u005fkey":"opaque-canary"}\n',
+    "hello -----BEGIN PRIVATE KEY-----\nopaque-canary\n-----END PRIVATE KEY-----\n",
+    "-----BEGIN PRIVATE KEY-----\n</gen-ui>\nopaque-canary\n-----END PRIVATE KEY-----\n",
+  ]) {
+    const deltas: string[] = [];
+    const send = chatDeltaFilter([], (text) => deltas.push(text));
+    for (const ch of value) send(ch);
+    send("", true);
+    expect(deltas.join("")).not.toContain("opaque-canary");
+    expect(deltas.join("")).toBe(redactChatText(value));
+  }
+});
+
+test("quoted shell scripts retain trailing commands through chat redaction", () => {
+  for (const word of [
+    String.raw`first\" second inert-tail\"`,
+    String.raw`first\\\"inert-tail`,
+  ]) {
+    for (const prefix of ["", "$ ", "sudo ", "env "]) {
+      const command = `${prefix}bash -c "export PASSWORD=${word} && echo done"`;
+      const expected = command.replace(word, "[redacted]");
+      expect(redactChatText(command)).toBe(expected);
+      for (let cut = 0; cut <= command.length; cut++) {
+        let output = "";
+        const send = chatDeltaFilter([], (chunk) => {
+          output += chunk;
+          expect(expected.startsWith(output)).toBe(true);
+        });
+        send(command.slice(0, cut));
+        send(command.slice(cut));
+        send("", true);
+        expect(output).toBe(expected);
+      }
+    }
+  }
+});
+
+test("split key echoes never reach chat deltas, persisted history or replay", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mars-secret-chat-"));
+  const key = "opaque-fixture-canary";
+  const reply =
+    "ok " +
+    key +
+    "\npassword:\n  mfa_code: 123456\nverification code: 123456" +
+    '\n~~~sh\nbash -c "export PASSWORD=\\"first\\$ opaque-tail\\" && echo done"\n~~~' +
+    '\n<gen-ui name="Bad">{"refresh_token":"other-canary"}</gen-ui>';
+  const chat = createAssistant({
+    directory,
+    context: () => ({ workspace: "project", key }),
+    complete: async (_messages, _key, _signal, emit) => {
+      for (const c of reply) emit?.(c);
+      return reply;
+    },
+  });
+  const chunks: string[] = [];
+  try {
+    const request = {
+      action: "send",
+      workspace,
+      seenMessages: 0,
+      id: randomUUID(),
+      turnId: randomUUID(),
+      consent: true,
+    };
+    const result = await chat.call(
+      { ...request, text: "Review const token = await getToken();" },
+      (d) => chunks.push(d.text),
+    );
+    expect(result.ok).toBe(true);
+    expect(chunks.join("")).toContain("ok");
+    for (const source of [
+      chunks.join(""),
+      JSON.stringify(result),
+      JSON.stringify(await chat.call({ action: "load" })),
+      await Bun.file(join(directory, workspace + ".sqlite")).text(),
+    ]) {
+      expect(source.includes(key)).toBe(false);
+      expect(source.includes("other-canary")).toBe(false);
+      expect(source.includes("123456")).toBe(false);
+      expect(source).not.toContain("opaque-tail");
+      expect(source).toContain("echo done");
+    }
+    for (const text of [
+      "Bearer other-canary",
+      'const token = "other-canary";',
+      "Password: not required other-canary",
+      "security_pin: 123456",
+    ]) {
+      const rejected = await chat.call({ ...request, id: randomUUID(), text });
+      expect(rejected.ok).toBe(false);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("the real provider path requests SSE, includes schemas and relays bounded deltas", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mars-gen-stream-"));

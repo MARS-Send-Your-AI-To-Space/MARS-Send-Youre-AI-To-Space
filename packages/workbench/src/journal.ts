@@ -5,6 +5,7 @@ import {
   JournalEntryIdsSchema,
   type JournalResult,
   JournalResultSchema,
+  redactSecrets,
   WorkbenchUsageSchema,
 } from "@mars/contracts";
 import { hasPrivateStateAccess } from "@mars/contracts/private-state";
@@ -227,7 +228,11 @@ function journalProjection(requested: string[], free: boolean) {
     }
     if (rows.some((row) => row.text.length > 128 * 1024))
       throw new WorkbenchError("too_large");
-    if (rows.length) byId.set(entry.id, rows);
+    if (rows.length)
+      byId.set(
+        entry.id,
+        rows.map((row) => ({ ...row, text: redactSecrets(row.text) })),
+      );
   };
   const result = () =>
     JournalResultSchema.parse(

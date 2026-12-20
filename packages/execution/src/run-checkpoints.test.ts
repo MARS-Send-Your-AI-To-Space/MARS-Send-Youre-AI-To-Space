@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { redactSecrets } from "@mars/contracts";
 import { type CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { runCheckpoints } from "./run-checkpoints";
 
@@ -11,6 +12,7 @@ function fixture(readHooks = false) {
       ids ? { steeringIds: ids, reviewedInterruption: false } : undefined,
       {
         readHooks,
+        redactOutput: redactSecrets,
         abort: (error) => abort.abort(error),
         check: async () => abort.signal.throwIfAborted(),
       },
@@ -44,6 +46,20 @@ function fixture(readHooks = false) {
       );
   return { manager, open, abort, invoke, tool, calls: () => calls };
 }
+
+test("receipt and recovery copies mask tool output without editing live results", async () => {
+  const f = fixture();
+  const session = f.open();
+  session.begin();
+  const text = "result: Bearer synthetic-canary";
+  f.tool.execute = async () => ({ content: [{ type: "text", text }] });
+  const result = await f.invoke(session, "cmd1", { argv: ["show"] });
+  expect(result.content).toEqual([{ type: "text", text }]);
+  f.open([]).begin();
+  const journal = JSON.stringify(f.manager.getBranch());
+  expect(journal).not.toContain("synthetic-canary");
+  expect(journal).toContain("result: [redacted]");
+});
 
 test("receipts repair the pre-SDK-result gap once and survive a second crash", async () => {
   const f = fixture();

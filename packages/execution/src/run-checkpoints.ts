@@ -63,6 +63,7 @@ export function runCheckpoints(
   resume: RunResume | undefined,
   lifecycle: {
     readHooks: boolean;
+    redactOutput(text: string): string;
     abort(error: unknown): void;
     check(signal?: AbortSignal): Promise<void>;
   },
@@ -190,7 +191,7 @@ export function runCheckpoints(
     if (!newSteering.length && final?.content)
       return {
         status: "completed" as const,
-        content: final.content,
+        content: lifecycle.redactOutput(final.content),
         checkpoint_id: finished ?? final.id,
       };
   }
@@ -283,7 +284,7 @@ export function runCheckpoints(
           const files = paths?.size ? Array.from(paths, fileKey) : undefined;
           await persist("mars.receipt", {
             step,
-            text,
+            text: text === null ? null : lifecycle.redactOutput(text),
             ...(files ? { files } : {}),
           });
           if (files) for (const path of files) replay.delete(path);
