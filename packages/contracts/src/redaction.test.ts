@@ -243,6 +243,23 @@ test("quoted authorization headers preserve shell arguments and surrounding JSON
 });
 
 test("diff context is not a folded header continuation", () => {
+  for (const marker of ["+", "-"]) {
+    const patch = [
+      "Cookie:",
+      "   ",
+      "  SameSite: Lax",
+      "  HttpOnly: true",
+      "  secure: false",
+      "  session=folded-canary",
+    ]
+      .map((line) => marker + line)
+      .join("\r\n");
+    const expected = patch.replace("session=folded-canary", "[redacted]");
+    expect(redactSecrets(patch)).toBe(expected);
+    expect(
+      JSON.parse(redactSecrets(JSON.stringify({ diff: patch }))).diff,
+    ).toBe(expected);
+  }
   for (const text of [
     "- Authorization: Basic header-canary\n- Next step\n- Finish",
     "- Request\n  Cookie: id=header-canary\n- Next step",

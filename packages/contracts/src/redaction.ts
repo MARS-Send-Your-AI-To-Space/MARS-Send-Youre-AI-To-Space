@@ -75,6 +75,15 @@ function maskDiffFolds(text: string) {
       if (marker !== "+" && !oldFold) oldIndent = header ? indent : undefined;
       if (marker !== "-" && !newFold) newIndent = header ? indent : undefined;
       const folded = oldFold || newFold;
+      // YAML cookie policy is public. Keep tracking the header in case
+      // other indented lines contain a value rather than a policy flag.
+      if (
+        folded &&
+        /^[ \t]*(?:same[_-]?site:[ \t]+(?:strict|lax|none)|(?:secure|http[_-]?only):[ \t]+(?:true|false))[ \t]*\r?$/i.test(
+          content,
+        )
+      )
+        return line;
       return folded ? marker + content.replace(/\S[^\r\n]*/, MASK) : line;
     })
     .join("\n");
