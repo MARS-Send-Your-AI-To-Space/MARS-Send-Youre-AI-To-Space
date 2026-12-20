@@ -160,6 +160,9 @@ function maskAssignments(text: string) {
       else if (quoted) tailBoundary = /[\r\n"\\\x60]|[ \t][\w.-]+[ \t]*[:=]/;
       else if (/(?:^|[\s(])'[^']*$/.test(line))
         tailBoundary = /[\r\n']|[ \t][\w.-]+[ \t]*[:=]/;
+      else if (prefix.includes("="))
+        tailBoundary =
+          /[\r\n]|[ \t][\w.-]+[ \t]*[:=]|[ \t]*(?:;|&&?|\|\|?)(?=[ \t]+\S)/;
       else tailBoundary = /[\r\n]|[ \t][\w.-]+[ \t]*[:=]/;
     }
   }

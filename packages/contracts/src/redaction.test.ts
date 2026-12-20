@@ -84,6 +84,21 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("shell operators after a password preserve commands but not later credentials", () => {
+  for (const separator of ["; ", " && ", " || ", " | ", " & "]) {
+    const command =
+      "export DB_PASSWORD=synthetic-canary" + separator + "echo done";
+    expect(redactSecrets(command)).toBe(
+      command.replace("synthetic-canary", "[redacted]"),
+    );
+  }
+  expect(redactSecrets("PASSWORD=one; echo TOKEN=two; echo done")).toBe(
+    "PASSWORD=[redacted]; echo TOKEN=[redacted]; echo done",
+  );
+  for (const text of ["PASSWORD=first;second", "Password: first; second"])
+    expect(redactSecrets(text)).not.toContain("second");
+});
+
 test("an empty credential does not consume the next setting", () => {
   for (const text of [
     "PASSWORD=\nMODE=debug",
