@@ -20,6 +20,7 @@ import type {
   AssistantProviderInfo,
   AssistantSession,
 } from "../shared/assistant";
+import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
 import {
   type CloudApi,
@@ -4403,6 +4404,11 @@ export function createDesktopUI(host: DesktopHost) {
         "section",
         { class: "settings-section" },
         el("h2", {}, "About MARS"),
+        el(
+          "p",
+          { class: "muted" },
+          `Version ${desktopVersion} · ${desktopBuild}`,
+        ),
         el(
           "p",
           { class: "muted" },

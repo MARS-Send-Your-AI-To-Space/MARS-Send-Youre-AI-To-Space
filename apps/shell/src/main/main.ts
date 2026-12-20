@@ -14,8 +14,8 @@ import {
   session,
   shell,
 } from "electron";
-import shellManifest from "../../package.json" with { type: "json" };
 import { ACCOUNT_CHANNEL } from "../shared/accounts";
+import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CLOUD_CHANNEL } from "../shared/cloud";
 import { promptAccount } from "./account-window";
 import { type Account, openAccounts } from "./accounts";
@@ -154,6 +154,11 @@ function configureSession(target: Electron.Session) {
 let openingWorkspace = false;
 app.on("ready", async () => {
   if (!primary) return;
+  if (process.platform === "darwin")
+    app.setAboutPanelOptions({
+      applicationVersion: desktopVersion,
+      version: desktopBuild,
+    });
   Menu.setApplicationMenu(
     process.platform === "darwin"
       ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }])
@@ -194,7 +199,7 @@ app.on("ready", async () => {
     undefined,
     {
       endpoint: process.env.MARS_PILOT_DIAGNOSTICS_URL,
-      appVersion: shellManifest.version,
+      appVersion: desktopVersion,
       platform: process.platform,
     },
   );
