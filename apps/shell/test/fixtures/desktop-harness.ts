@@ -314,6 +314,7 @@ declare global {
       extendActivity(count: number, pageSize: number): void;
       starts: typeof starts;
       handoffs: typeof handoffs;
+      setReviewStatus(status: "running" | "completed"): void;
       editPatch(): void;
       setPaidOutputRate(value: number): void;
       useLegacyHost(): void;
@@ -342,6 +343,14 @@ window.marsUITest = {
   },
   starts,
   handoffs,
+  setReviewStatus(status) {
+    const task = fixture.tasks.find(
+      (row) => row.task_id === "fixture-completed-verified",
+    );
+    if (!task) throw new Error("Missing review task");
+    task.status = status;
+    task.revision++;
+  },
   editPatch() {
     if (verifiedFile) verifiedFile.patch += "+after verification\n";
   },

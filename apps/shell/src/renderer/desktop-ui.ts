@@ -686,7 +686,17 @@ export function createDesktopUI(host: DesktopHost) {
           connectedScope = scope;
           description = d.result;
         }
-        if (t.ok) tasks = t.result;
+        if (t.ok) {
+          const previous = task();
+          tasks = t.result;
+          const current = task();
+          // Load against the refreshed revision, including the final poll after completion.
+          if (
+            current &&
+            (current.status === "running" || previous?.status === "running")
+          )
+            detailsNeedRefresh = true;
+        }
         foldersReady = f?.ok === true;
         if (f?.ok) folders = f.result;
         if (!d.ok) notice = d.error.message;
@@ -4908,7 +4918,6 @@ export function createDesktopUI(host: DesktopHost) {
         page !== "profile"
       )
         void cloudAction({ action: "sync" }, true);
-      if (task()?.status === "running") void loadDetails();
     }
   }, 5000);
   const dispose = () => {

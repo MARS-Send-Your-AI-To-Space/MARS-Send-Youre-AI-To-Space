@@ -1306,6 +1306,18 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.querySelector('.verification-state')?.textContent === 'verified'",
         "verified check record",
       );
+      await cdp.evaluate("window.marsUITest.setReviewStatus('running')");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.detail-body')?.textContent.includes('The session is still running')",
+        "review withheld while the task is running",
+      );
+      await cdp.evaluate("window.marsUITest.setReviewStatus('completed')");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.verification-state')?.textContent === 'verified'",
+        "open review follows the final task revision without a manual refresh",
+      );
 
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Commit to Git branch').click()",
