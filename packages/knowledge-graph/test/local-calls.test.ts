@@ -415,6 +415,30 @@ anchored(
 );
 
 anchored(
+  "Go package types declared before parameters in the same file are not shadowed",
+  async () => {
+    const { calls, sites } = await index({
+      "report.go": [
+        "package report",
+        "type Report struct{}",
+        "func (r Report) FormatReport(){}",
+        "func PublishReport(r Report){ r.FormatReport() }",
+        "func (r *Report) Print(){ r.FormatReport() }",
+      ].join("\n"),
+    });
+    expect(calls).toEqual([
+      "Print → FormatReport @ report.go:5",
+      "PublishReport → FormatReport @ report.go:4",
+    ]);
+    expect(sites("report.go", "FormatReport")).toEqual([
+      "report.go:3:17 definition",
+      "report.go:4:33 call",
+      "report.go:5:29 call",
+    ]);
+  },
+);
+
+anchored(
   "Go concrete value and pointer parameters resolve local methods but unrelated types do not",
   async () => {
     const { calls, sites } = await index({

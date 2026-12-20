@@ -144,6 +144,7 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
       for (const child of children(node)) visit(child, owner, locals);
       // Short declarations take effect after the RHS, including in 'f := f()'.
       if (
+        owner !== null &&
         [
           "VarDecl",
           "VarSpec",
