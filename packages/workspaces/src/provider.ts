@@ -57,6 +57,7 @@ import {
   newWorkspaceId,
   revision,
   saveMeta,
+  syncDirectory,
   WORKSPACE_ENTRY_PATTERN,
   WORKSPACE_ID_PATTERN,
   type WorkspaceMeta,
@@ -530,8 +531,8 @@ export async function createLocalWorkspaceProvider(
     try {
       await handle.writeFile(data);
       await options.testHooks?.writePhase?.("before-sync");
-      await handle.sync();
       await handle.chmod(mode);
+      await handle.sync();
     } finally {
       await handle.close();
     }
@@ -1043,6 +1044,10 @@ export async function createLocalWorkspaceProvider(
                 await resolveSafePath(tree, path),
                 join(stage, `old-${i}`),
               );
+            // Both the links and their directory must survive a host crash
+            // before the tree can lose its last reference to an original.
+            await syncDirectory(stage);
+            await syncDirectory(dirname(stage));
             for (const path of plan.deletes) {
               await rm(await resolveSafePath(tree, path));
               await options.testHooks?.removePhase?.("after-remove");
@@ -1053,6 +1058,7 @@ export async function createLocalWorkspaceProvider(
               await rename(join(stage, `new-${i}`), absolute);
               await options.testHooks?.writePhase?.("after-rename");
             }
+            await syncPatchParents(tree, patch, "apply");
           },
           undo: (stage) =>
             rollbackPatch(tree, stage, patch, limits, extraIgnores),
@@ -1895,6 +1901,23 @@ async function readBounded(
   return Buffer.concat(chunks, total);
 }
 
+// Persist directory entries before clearing the journal on commit or rollback.
+async function syncPatchParents(
+  tree: string,
+  patch: PatchJournal,
+  phase: "apply" | "rollback",
+) {
+  const parents = new Set(
+    [...patch.prior, ...patch.added, ...patch.directories].map(dirname),
+  );
+  if (phase === "rollback")
+    for (const dir of patch.directories) parents.delete(dir);
+  for (const parent of parents)
+    await syncDirectory(
+      parent === "." ? tree : await resolveSafePath(tree, parent),
+    );
+}
+
 // Idempotent: a missing hard link means either the file was never touched
 // or a previous recovery already restored it.
 async function rollbackPatch(
@@ -1931,6 +1954,7 @@ async function rollbackPatch(
     const backup = join(stage, `old-${i}`);
     if (await pathExists(backup)) await rename(backup, await safe(path));
   }
+  await syncPatchParents(tree, patch, "rollback");
 }
 
 async function recoverProviderState(

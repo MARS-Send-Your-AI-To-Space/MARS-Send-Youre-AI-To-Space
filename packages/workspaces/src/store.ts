@@ -328,8 +328,15 @@ export async function saveMeta(
     await fileHandle.close();
   }
   await rename(temporary, target);
+  await syncDirectory(directory);
+}
+
+export async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === "win32") return;
-  const dirHandle = await open(directory, constants.O_RDONLY);
+  const dirHandle = await open(
+    directory,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
   try {
     await dirHandle.sync();
   } finally {

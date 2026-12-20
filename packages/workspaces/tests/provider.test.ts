@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
@@ -43,6 +43,7 @@ import {
   MAX_COMMAND_ARG_BYTES,
   MAX_COMMAND_ARGS,
 } from "../src/sandbox";
+import * as store from "../src/store";
 import { DEFAULT_WORKSPACE_LIMITS, snapshotTree } from "../src/tree";
 import {
   artifactText,
@@ -118,6 +119,44 @@ test("a case-only patch move never journals an existing file as newly added", as
       expect(await readFile(join(tree, "TRACKED.txt"), "utf8")).toBe("new");
     }
   } finally {
+    await fx.close();
+  }
+});
+
+test("a patch syncs its backup links and staging directory before deleting files", async () => {
+  let removed = false;
+  const fx = await makeFixture({
+    git: false,
+    testHooks: {
+      removePhase() {
+        removed = true;
+      },
+    },
+  });
+  const staging = join(await realpath(fx.rootDir), "staging");
+  const sync = store.syncDirectory;
+  let backups: string[] = [];
+  const spy = spyOn(store, "syncDirectory").mockImplementation(async (path) => {
+    if (path === staging) throw new Error("staging sync failed");
+    if (path.startsWith(staging)) backups = (await readdir(path)).sort();
+    await sync(path);
+  });
+  try {
+    const ws = fx.workspace;
+    const tree = await fx.provider.workspacePath(context, ws);
+    const before = await hashDirectory(tree);
+    await expect(
+      fx.provider.commitPatch(context, ws, [
+        { path: "tracked.txt", artifact: null },
+        { path: "run.sh", artifact: null },
+      ]),
+    ).rejects.toThrow("staging sync failed");
+    expect(backups).toEqual(["old-0", "old-1"]);
+    expect(removed).toBe(false);
+    expect(await hashDirectory(tree)).toBe(before);
+    expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
+  } finally {
+    spy.mockRestore();
     await fx.close();
   }
 });
