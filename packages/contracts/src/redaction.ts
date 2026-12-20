@@ -37,25 +37,28 @@ const negatedStatus =
 // the new one. Context lines can continue a header on either side.
 function maskDiffFolds(text: string) {
   if (!/^[+-]/m.test(text)) return text;
-  let oldHeader = false;
-  let newHeader = false;
+  let oldIndent: number | undefined;
+  let newIndent: number | undefined;
   return text
     .split("\n")
     .map((line) => {
       const marker = line[0];
       if (marker !== "+" && marker !== "-" && marker !== " ") {
-        oldHeader = newHeader = false;
+        oldIndent = newIndent = undefined;
         return line;
       }
       const content = line.slice(1);
       const header =
         /^[ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):/i.test(content);
-      const indented = /^[ \t]/.test(content);
-      const folded =
-        indented &&
-        ((marker !== "+" && oldHeader) || (marker !== "-" && newHeader));
-      if (marker !== "+") oldHeader = header || (indented && oldHeader);
-      if (marker !== "-") newHeader = header || (indented && newHeader);
+      // A sibling YAML key or Markdown bullet is not a continuation.
+      const indent = content.search(/[^ \t]/);
+      const oldFold =
+        marker !== "+" && oldIndent !== undefined && indent > oldIndent;
+      const newFold =
+        marker !== "-" && newIndent !== undefined && indent > newIndent;
+      if (marker !== "+" && !oldFold) oldIndent = header ? indent : undefined;
+      if (marker !== "-" && !newFold) newIndent = header ? indent : undefined;
+      const folded = oldFold || newFold;
       return folded ? marker + content.replace(/\S[^\r\n]*/, MASK) : line;
     })
     .join("\n");

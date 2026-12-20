@@ -176,6 +176,18 @@ test("quoted authorization headers preserve shell arguments and surrounding JSON
 });
 
 test("diff context is not a folded header continuation", () => {
+  for (const text of [
+    "- Authorization: Basic header-canary\n- Next step\n- Finish",
+    "- Request\n  Cookie: id=header-canary\n- Next step",
+    "@@ -1,2 +1,2 @@\n   authorization: header-canary\n-  port: 42\n+  port: 44",
+    "+  Cookie: id=header-canary\n+  username: alice",
+  ]) {
+    const expected = text.replace(/: .*canary/, ": [redacted]");
+    expect(redactSecrets(text)).toBe(expected);
+    expect(JSON.parse(redactSecrets(JSON.stringify({ diff: text }))).diff).toBe(
+      expected,
+    );
+  }
   for (const patch of [
     "-Cookie: id=old\n+  mode: debug\n  session=folded-canary\n unchanged",
     "+Authorization: Basic new\r\n-  mode: debug\r\n+\tfolded-canary\r\n unchanged",
@@ -212,6 +224,7 @@ test("diff context is not a folded header continuation", () => {
     "-Cookie: old=1;\n+Cookie: new=2;\n  session=folded-canary\n unchanged",
     "+Cookie:\r\n \tsession=folded-canary\r\n unchanged",
     "-Set-Cookie: id=1;\n-\tmore=folded-canary\n unchanged",
+    "-  Cookie: id=1;\n-    more=folded-canary\n unchanged",
     " Cookie: id=1;\n-\told=folded-canary\n+\tnew=folded-canary\n unchanged",
     "+Authorization: MyScheme\n+ folded-canary\n unchanged",
   ]) {
