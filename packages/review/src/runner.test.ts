@@ -267,31 +267,41 @@ test("recordTurn accumulates 10 iterations per session, then runs once after the
 });
 
 test("live foreground turns defer and cancel in-flight reviews", async () => {
-  let release: (() => void) | undefined;
+  const scheduled = new Set<() => Promise<void>>();
+  const started = Promise.withResolvers<void>();
   const model = fakeModel(
     (request) =>
-      new Promise<string>((resolve, reject) => {
-        release = () => resolve(output([]));
+      new Promise<string>((_, reject) => {
         request.signal.addEventListener("abort", () =>
           reject(request.signal.reason),
         );
+        started.resolve();
       }),
   );
-  const { runner, log } = setup(model);
+  const { runner, log } = setup(model, {
+    scheduleIdle(callback) {
+      scheduled.add(callback);
+      return () => scheduled.delete(callback);
+    },
+  });
   runner.beginLiveTurn("session-x");
   runner.recordTurn(turn("session-a"));
-  await tick();
+  expect(scheduled.size).toBe(0);
   expect(runner.modelRequests).toBe(0);
   expect(runner.pendingSessions).toEqual(["session-a"]);
   runner.endLiveTurn("session-x");
-  await tick();
+  expect(scheduled.size).toBe(1);
+  const [review] = scheduled;
+  if (!review) throw new Error("Missing scheduled review");
+  scheduled.delete(review);
+  const finished = review();
+  await started.promise;
   expect(runner.modelRequests).toBe(1);
   runner.beginLiveTurn("session-y");
-  await tick();
+  await finished;
   expect(log().at(-1)?.event).toBe("cancelled");
   runner.endLiveTurn("session-y");
-  release?.();
-  await tick();
+  expect(scheduled.size).toBe(0);
   expect(runner.modelRequests).toBe(1);
 });
 
