@@ -10,7 +10,6 @@ import {
   createHostMcpControlPlane,
   defaultRequestContext,
   type HostMcpControlPlane,
-  type McpServerConfig,
   McpServerConfigSchema,
   normalizeOrigin,
   reapprovalMessage,
@@ -87,8 +86,13 @@ function parseCredentialFlag(raw: string): CredentialBinding {
       `Invalid credential ref. ${CLI_CREDENTIAL_REF_RULE}`,
     );
   }
-  const allowed_origin = normalizeOrigin(raw.slice(at + 1));
-  return { ref_id, allowed_origin };
+  try {
+    return { ref_id, allowed_origin: normalizeOrigin(raw.slice(at + 1)) };
+  } catch {
+    throw new CliUsageError(
+      "Invalid --credential: expected <ref_id>@<origin> with an HTTPS or loopback HTTP origin.",
+    );
+  }
 }
 
 function parsePositiveInt(
@@ -322,7 +326,7 @@ async function handleReview(
   const permissions = (values.permission ?? []).map(parsePermissionFlag);
   const credentialBindings = (values.credential ?? []).map(parseCredentialFlag);
 
-  const config: McpServerConfig = McpServerConfigSchema.parse({
+  const parsed = McpServerConfigSchema.safeParse({
     schema_version: 1,
     id: serverId,
     transport: values.command
@@ -351,6 +355,31 @@ async function handleReview(
     credential_bindings: credentialBindings,
     registered_at: new Date().toISOString(),
   });
+  if (!parsed.success) {
+    const [field, option] = parsed.error.issues[0]?.path ?? [];
+    if (field === "id")
+      throw new CliUsageError(
+        "The server id must be lowercase ASCII alphanumeric with ., _, or - (up to 128 characters).",
+      );
+    if (field === "credential_bindings")
+      throw new CliUsageError(
+        "Invalid --credential: expected <ref_id>@<origin>.",
+      );
+    if (option === "url")
+      throw new CliUsageError(
+        "Invalid --url: use HTTPS or loopback HTTP without embedded credentials.",
+      );
+    if (option === "env_allowlist")
+      throw new CliUsageError(
+        "Invalid --env-allow: expected an uppercase environment variable name.",
+      );
+    if (option === "credential_header")
+      throw new CliUsageError(
+        "Invalid --credential-header: expected letters, digits or hyphens.",
+      );
+    throw new CliUsageError("Invalid MCP server configuration.");
+  }
+  const config = parsed.data;
 
   if (config.transport.type === "stdio" && !values["allow-stdio-probe"]) {
     throw new CliUsageError(

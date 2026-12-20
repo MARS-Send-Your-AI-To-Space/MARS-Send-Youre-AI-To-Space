@@ -180,6 +180,23 @@ test("usage failures are actionable on stderr only, with no private values", () 
   expect(errors.join("\n\n")).toMatchSnapshot();
 }, 30000);
 
+test("invalid MCP review inputs fail before a probe and omit raw values", () => {
+  for (const [args, hint] of [
+    ["demo --url PRIVATE", "--url"],
+    ["demo --url https://user:PRIVATE@host", "--url"],
+    ["demo --url https://host --credential key@PRIVATE", "--credential"],
+    ["demo --command demo --env-allow PRIVATE-value", "--env-allow"],
+    ["PRIVATE --url https://host", "server id"],
+  ] as const) {
+    const result = cli("mcp", "review", ...args.split(" "));
+    expect(result.exit, args).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(hint);
+    expect(result.stderr).toContain("mars mcp --help");
+    expect(result.stderr).not.toContain("PRIVATE");
+  }
+}, 30000);
+
 test("invalid remote workspace flags get safe usage errors, not startup failures", () => {
   for (const [options, message] of [
     ["--workspace-provider remote", "requires --agent-server URL"],
