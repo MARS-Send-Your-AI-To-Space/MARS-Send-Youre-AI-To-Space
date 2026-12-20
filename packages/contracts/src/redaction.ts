@@ -73,6 +73,19 @@ function maskHeaders(text: string) {
   );
 }
 
+function startsSetting(prefix: string, rest: string) {
+  // A blank line separates configuration blocks. Immediately after the
+  // label, require stronger evidence: a password can itself contain = or :.
+  if (/\n[ \t]*\r?\n[ \t]*$/.test(prefix))
+    return /^(?:export[ \t]+)?[a-z_][\w.-]*[ \t]*(?:=|:[ \t])/i.test(rest);
+  if (/=[ \t]*\r?\n$/.test(prefix))
+    return /^(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*[^=\s]/.test(rest);
+  return (
+    /:[ \t]*\r?\n[ \t]*$/.test(prefix) &&
+    /^[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)[ \t]*(?:\r?\n|$)/i.test(rest)
+  );
+}
+
 function maskAssignments(text: string) {
   let out = "";
   let cursor = 0;
@@ -97,19 +110,8 @@ function maskAssignments(text: string) {
     out += gap(match.index);
     cursor = match.index + raw.length;
     tailBoundary = undefined;
-    // Recognize a new environment assignment or typed mapping entry.
-    // Free text after a label may itself be a wrapped password.
     const next = match.index + prefix.length;
-    if (
-      (/=[ \t]*\r?\n$/.test(prefix) &&
-        /^(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*[^=\s]/.test(
-          text.slice(next),
-        )) ||
-      (/:[ \t]*\r?\n[ \t]*$/.test(prefix) &&
-        /^[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)[ \t]*(?:\r?\n|$)/i.test(
-          text.slice(next),
-        ))
-    ) {
+    if (prefix.includes("\n") && startsSetting(prefix, text.slice(next))) {
       out += prefix;
       fields.lastIndex = next;
       cursor = next;
