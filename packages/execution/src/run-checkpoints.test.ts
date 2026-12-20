@@ -171,6 +171,18 @@ test("watch evidence is refreshed after resumed verification", async () => {
   expect(f.calls()).toBe(3);
 });
 
+test("resuming allows verification lookups but does not repeat a run", async () => {
+  const f = fixture();
+  for (const session of [undefined, []]) {
+    const current = f.open(session);
+    current.begin();
+    for (const action of ["run", "show", "checks"]) {
+      await f.invoke(current, action, { action }, "mars_verify");
+    }
+  }
+  expect(f.calls()).toBe(5);
+});
+
 test("invalid receipts cannot authorize another execution", () => {
   const f = fixture();
   f.open().begin();

@@ -11,6 +11,7 @@ const receiptSchema = z.object({
   step: z.string(),
   text: z.string().nullable(),
 });
+const verificationLookup = z.object({ action: z.enum(["show", "checks"]) });
 
 const uncertain =
   "Interrupted during tool execution. Its effects are unknown. Inspect the workspace or external service before continuing; do not repeat this action.";
@@ -177,6 +178,11 @@ export function runCheckpoints(
       return {
         ...tool,
         async execute(call, params, update, context, signal) {
+          if (
+            tool.name === "mars_verify" &&
+            verificationLookup.safeParse(params).success
+          )
+            return tool.execute(call, params, update, context, signal);
           await lifecycle.check(signal);
           // Provider call IDs may change on retry. Suppress only calls from
           // the interrupted run, never intentional repeats within a live run.
