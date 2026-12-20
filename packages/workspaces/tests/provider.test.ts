@@ -85,6 +85,37 @@ test("recovery collection checks the revision and actual bytes of the same snaps
   }
 });
 
+test("a failed patch restores files, directories and revision under the workspace lock", async () => {
+  let writes = 0;
+  const fx = await makeFixture({
+    testHooks: {
+      writePhase(phase) {
+        if (phase === "after-rename" && ++writes === 2)
+          throw new Error("late failure");
+      },
+    },
+  });
+  try {
+    const ws = fx.workspace;
+    const tree = await fx.provider.workspacePath(context, ws);
+    const value = await putText(fx, "replacement\n");
+    const before = await hashDirectory(tree);
+    await expect(
+      fx.provider.commitPatch(context, ws, [
+        { path: "tracked.txt", artifact: null },
+        { path: "created/sub/new.txt", artifact: value },
+        { path: "run.sh", artifact: value },
+      ]),
+    ).rejects.toThrow("late failure");
+    expect(await hashDirectory(tree)).toEqual(before);
+    expect(await readdir(tree)).not.toContain("created");
+    expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
+    expect(await readdir(join(fx.rootDir, "staging"))).toEqual([]);
+  } finally {
+    await fx.close();
+  }
+});
+
 test("path filters compare ignore and secret names case-insensitively", () => {
   expect(isIgnored(".Git")).toBe(true);
   expect(isIgnored("Node_Modules")).toBe(true);
@@ -272,6 +303,50 @@ test("workspace writes clean up staged files and roll back failed commits [stub 
     expect(await readdir(join(fixture.rootDir, "staging"))).toEqual([]);
   } finally {
     await fixture.close();
+  }
+});
+
+test("reopen rolls an interrupted patch back instead of adopting a partial revision", async () => {
+  const fx = await makeFixture();
+  const ws = fx.workspace;
+  const tree = await fx.provider.workspacePath(context, ws);
+  const before = await hashDirectory(tree);
+  await fx.provider.close();
+  const token = "a".repeat(32);
+  const stage = join(
+    fx.rootDir,
+    "staging",
+    `${ws.workspace_id}-prior-${token}`,
+  );
+  await mkdir(stage);
+  await rename(join(tree, "tracked.txt"), join(stage, "old-0"));
+  await mkdir(join(tree, "created"));
+  await writeFile(join(tree, "created/new.txt"), "partial");
+  const meta = join(fx.rootDir, "meta", ws.workspace_id, "workspace.json");
+  const metadata = JSON.parse(await readFile(meta, "utf8"));
+  metadata.write_in_progress = {
+    started_at: new Date().toISOString(),
+    patch: {
+      token,
+      prior: ["tracked.txt"],
+      added: ["created/new.txt"],
+      directories: ["created"],
+    },
+  };
+  await writeFile(meta, JSON.stringify(metadata));
+  const reopened = await createLocalWorkspaceProvider({
+    rootDir: fx.rootDir,
+    sourceRoot: fx.sourceRoot,
+    artifacts: fx.artifacts,
+    sandbox: createStubRunner(),
+  });
+  try {
+    expect(await reopened.inspect(context, ws.workspace_id)).toEqual(ws);
+    expect(await hashDirectory(tree)).toBe(before);
+    expect(await readdir(join(fx.rootDir, "staging"))).toEqual([]);
+  } finally {
+    await reopened.close();
+    await fx.close();
   }
 });
 

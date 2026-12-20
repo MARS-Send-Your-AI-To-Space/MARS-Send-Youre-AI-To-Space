@@ -109,6 +109,53 @@ export function defineProviderConformance(
 
   describe(`workspace provider conformance: ${name}`, () => {
     test(
+      "patches validate all paths, advance once and reject stale revisions",
+      withFixture(async (fx) => {
+        const ws = await fx.provider.prepare(context, "patch");
+        const artifact = await fx.artifacts.put(
+          context,
+          text("changed"),
+          "text/plain",
+        );
+        const changes = [
+          { path: "src/a.ts", artifact: null },
+          { path: "nested/new.txt", artifact },
+        ];
+        expect(
+          await code(
+            fx.provider.commitPatch(context, ws, [
+              ...changes,
+              { path: "a".repeat(256), artifact },
+            ]),
+          ),
+        ).toBe("policy");
+        await expect(
+          fx.provider.commitPatch(context, ws, [
+            ...changes,
+            { path: ".env", artifact },
+          ]),
+        ).rejects.toThrow();
+        expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
+        expect(await readText(fx, ws, "src/a.ts")).toBe(
+          "export const a = 1;\n",
+        );
+        await fx.provider.commitPatch(context, ws, changes);
+        const current = await fx.provider.inspect(context, ws.workspace_id);
+        expect(current.revision).toMatch(/^1\./);
+        expect(await readText(fx, current, "nested/new.txt")).toBe("changed");
+        expect(await code(fx.provider.read(context, current, "src/a.ts"))).toBe(
+          "not_found",
+        );
+        await expect(
+          fx.provider.commitPatch(context, ws, [
+            { path: "README.md", artifact },
+          ]),
+        ).rejects.toThrow();
+        expect(await readText(fx, current, "README.md")).toBe("hello\n");
+      }),
+      T,
+    );
+    test(
       "prepare is idempotent per task, scoped, and revisioned",
       withFixture(async (fx) => {
         const first = await fx.provider.prepare(context, "task-a");
