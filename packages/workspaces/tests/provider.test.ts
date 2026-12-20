@@ -109,6 +109,32 @@ test("a case-only patch move never journals an existing file as newly added", as
   }
 });
 
+test("a patch verifies the final tree before publishing the revision", async () => {
+  let tree = "";
+  const fx = await makeFixture({
+    testHooks: {
+      async writePhase(phase) {
+        if (phase === "after-rename")
+          await writeFile(join(tree, "tracked.txt"), "unexpected bytes");
+      },
+    },
+  });
+  try {
+    const ws = fx.workspace;
+    tree = await fx.provider.workspacePath(context, ws);
+    const before = await hashDirectory(tree);
+    await expect(
+      fx.provider.commitPatch(context, ws, [
+        { path: "tracked.txt", artifact: await putText(fx, "replacement") },
+      ]),
+    ).rejects.toBeInstanceOf(IntegrityError);
+    expect(await hashDirectory(tree)).toEqual(before);
+    expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
+  } finally {
+    await fx.close();
+  }
+});
+
 test("a failed patch restores files, directories and revision under the workspace lock", async () => {
   let writes = 0;
   const fx = await makeFixture({
