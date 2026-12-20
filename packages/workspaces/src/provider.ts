@@ -1292,7 +1292,9 @@ export async function createLocalWorkspaceProvider(
                     stderr: "pipe",
                     env: {
                       PATH: process.env.PATH ?? "",
-                      GIT_CEILING_DIRECTORIES: scratch,
+                      // A single path disables parent discovery even when it
+                      // contains Git's path-list separator.
+                      GIT_DIR: scratch,
                     },
                   },
                 );

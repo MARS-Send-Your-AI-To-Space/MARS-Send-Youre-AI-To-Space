@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { planChanges } from "@mars/contracts";
 import { hasPrivateStateAccess } from "@mars/contracts/private-state";
 import {
@@ -220,7 +220,7 @@ test("combined changes stage new parents without merging directory aliases", asy
 test("patch proofs use workspace staging, independent of system temp and parent Git repositories", async () => {
   const base = await mkdtemp(join(await realpath(tmpdir()), "mars-export-"));
   const sourceRoot = join(base, "source");
-  const rootDir = join(base, "state");
+  const rootDir = join(base, `state${delimiter}dir`);
   const tempKey = process.platform === "win32" ? "TEMP" : "TMPDIR";
   const previous = process.env[tempKey];
   try {
