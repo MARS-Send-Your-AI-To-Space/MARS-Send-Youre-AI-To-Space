@@ -572,7 +572,11 @@ export async function createBrowserService(
       .get(entry.scopeKey, entry.requestId, entry.token) as {
       deadline: string;
     } | null;
-    if (!row) return;
+    if (!row) {
+      // Another poller may have expired the job and cleared its lease.
+      abortForRowState(entry);
+      return;
+    }
     const remaining = Date.parse(row.deadline) - now();
     if (remaining > 0) {
       clearTimeout(entry.deadlineTimer);
@@ -1026,20 +1030,35 @@ export async function createBrowserService(
     attempt: number;
   }
 
-  const expireOverdue = () =>
-    db
-      .query(
-        `UPDATE jobs SET status = 'expired', error_code = 'deadline_exceeded',
-           finished_at = ?, lease_owner = NULL, lease_token = NULL,
-           lease_expires_at = NULL
-         WHERE status IN ('queued', 'running') AND deadline <= ?`,
-      )
-      .run(timestamp(now()), timestamp(now()));
+  const expireAndClaim = (select: (at: number) => Claim | null) => {
+    const { expired, claim } = immediate(() => {
+      const at = now();
+      const expired = db
+        .query(
+          `UPDATE jobs SET status = 'expired', error_code = 'deadline_exceeded',
+             finished_at = ?, lease_owner = NULL, lease_token = NULL,
+             lease_expires_at = NULL
+           WHERE status IN ('queued', 'running') AND deadline <= ?
+           RETURNING scope_key, request_id`,
+        )
+        .all(timestamp(at), timestamp(at)) as Pick<
+        JobRow,
+        "scope_key" | "request_id"
+      >[];
+      const claim = localRuns.size < config.maxConcurrency ? select(at) : null;
+      return { expired, claim };
+    });
+    // Abort listeners may call back into the service. Run them after commit.
+    for (const row of expired) {
+      localRuns
+        .get(`${row.scope_key}\n${row.request_id}`)
+        ?.controller.abort("deadline_exceeded");
+    }
+    return claim;
+  };
 
   const claimNext = (skip: ReadonlySet<string>): Claim | null =>
-    immediate(() => {
-      const at = now();
-      expireOverdue();
+    expireAndClaim((at) => {
       const candidates = db
         .query(
           `SELECT * FROM jobs
@@ -1214,9 +1233,8 @@ export async function createBrowserService(
     if (state !== "open" || pumping) return;
     pumping = true;
     try {
-      immediate(expireOverdue);
       const refused = new Set<string>();
-      while (localRuns.size < config.maxConcurrency && state === "open") {
+      while (state === "open") {
         const claim = claimNext(refused);
         if (!claim) break;
         if (!(await admitSlot(claim))) {
