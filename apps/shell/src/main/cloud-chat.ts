@@ -26,8 +26,14 @@ function credentialField(name: string) {
 
 // A form's label can identify a password even when the submitted field
 // is just "input1". Keep its defaults, options and answers off other devices.
-function omitCredentialForms(text: string, index: number, hidden: Set<string>) {
-  if (!text.includes("ParameterForm")) return text;
+function cloudContent(
+  text: string,
+  index: number,
+  hidden: Set<string>,
+  mask: Mask,
+) {
+  const masked = mask(text);
+  if (!text.includes("<gen-ui")) return masked;
   const ids = new Set<string>();
   let safe = "";
   let cursor = 0;
@@ -35,20 +41,31 @@ function omitCredentialForms(text: string, index: number, hidden: Set<string>) {
     chatParser.parse(text).topNode,
   )) {
     if (!card) continue;
-    const parsed = readCard(text.slice(from, to), from, false, ids);
+    const raw = text.slice(from, to);
+    const parsed = readCard(raw, from, false, ids);
+    if (parsed.kind !== "ready") continue;
+    let replacement = raw;
     if (
-      parsed.kind !== "ready" ||
-      parsed.component.name !== "ParameterForm" ||
-      !parsed.component.props.fields.some(
+      parsed.component.name === "ParameterForm" &&
+      parsed.component.props.fields.some(
         ({ id, label }) => credentialField(id) || credentialField(label),
       )
-    )
-      continue;
-    hidden.add(`${index}:${parsed.id}`);
-    safe += text.slice(cursor, from) + "[redacted]";
+    ) {
+      hidden.add(`${index}:${parsed.id}`);
+      replacement = "[redacted]";
+    } else if (masked !== text || cursor > 0) {
+      // An implicit ID is the original Markdown offset. Pin it before an
+      // earlier mask changes that offset, including for future submissions.
+      replacement = raw.replace(
+        /^(<gen-ui\s+name="[\w]+")(?=\s*>)/,
+        '$1 id="' + parsed.id + '"',
+      );
+    }
+    if (replacement === raw) continue;
+    safe += text.slice(cursor, from) + replacement;
     cursor = to;
   }
-  return safe + text.slice(cursor);
+  return cursor ? mask(safe + text.slice(cursor)) : masked;
 }
 
 function redactField(text: string, known: readonly string[] = []) {
@@ -164,7 +181,7 @@ export function cloudChat(
       ? safe
         ? cloudActionText(safe)
         : "[redacted]"
-      : mask(omitCredentialForms(content, index, hidden));
+      : cloudContent(content, index, hidden, mask);
     return {
       role,
       content: cloudText(text.slice(0, 32000)),

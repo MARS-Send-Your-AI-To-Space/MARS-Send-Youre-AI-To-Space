@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { TaskSchema } from "@mars/contracts";
 import fixture from "../fixtures/workbench.json";
+import { findComponent } from "../src/gen-ui/parser";
 import { actionText } from "../src/gen-ui/useGenUIActions";
 import { openAccounts } from "../src/main/accounts";
 import { createAssistant } from "../src/main/assistant";
@@ -455,6 +456,47 @@ test("a legacy form label protects both its default and its opaque response fiel
       role: "user",
       content: "[redacted]",
     });
+    expect(await mergeHistory(path, chats)).toEqual({ chats, forks: [] });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("redaction before a card preserves its implicit submission target", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-card-offset-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const before = "token=offset-canary-with-long-value\n";
+    const form =
+      '<gen-ui name="ParameterForm">{"fields":[{"id":"city","type":"text","label":"City"}]}</gen-ui>';
+    const interaction = {
+      messageIndex: 1,
+      action: {
+        componentId: "card-" + before.length,
+        event: "submit" as const,
+        payload: { values: { city: "Brussels" } },
+      },
+    };
+    seedLegacyHistory(path, {
+      id: randomUUID(),
+      title: "City",
+      messages: [
+        { role: "user", content: "Configure" },
+        { role: "assistant", content: before + form },
+        { role: "user", content: actionText(interaction), interaction },
+        { role: "assistant", content: "Done" },
+      ],
+    });
+    const { chats } = await mergeHistory(path, []);
+    const messages = chats[0]?.messages;
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    expect(messages?.[2]?.interaction).toEqual(interaction);
+    expect(
+      findComponent(
+        messages?.[1]?.content ?? "",
+        interaction.action.componentId,
+      )?.name,
+    ).toBe("ParameterForm");
     expect(await mergeHistory(path, chats)).toEqual({ chats, forks: [] });
   } finally {
     await rm(dir, { recursive: true, force: true });
