@@ -98,23 +98,39 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
     nodes.push(node);
     return node;
   };
+  const constFunction = (node: TS.VariableDeclaration) => {
+    if (
+      !ts.isVariableDeclarationList(node.parent) ||
+      !(node.parent.flags & ts.NodeFlags.Const)
+    )
+      return;
+    let value = node.initializer;
+    while (
+      value &&
+      (ts.isParenthesizedExpression(value) ||
+        ts.isAsExpression(value) ||
+        ts.isSatisfiesExpression(value) ||
+        ts.isTypeAssertionExpression(value) ||
+        ts.isNonNullExpression(value))
+    )
+      value = value.expression;
+    if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value)))
+      return value;
+  };
   // Index by declaration identity, not spelling: aliases resolve, shadowed names do not collide.
   for (const file of program.getSourceFiles()) {
     check();
     const index = (node: TS.Node) => {
-      if (
-        ((ts.isFunctionDeclaration(node) && node.body) ||
-          (ts.isVariableDeclaration(node) &&
-            ts.isVariableDeclarationList(node.parent) &&
-            node.parent.flags & ts.NodeFlags.Const &&
-            node.initializer &&
-            (ts.isArrowFunction(node.initializer) ||
-              ts.isFunctionExpression(node.initializer)))) &&
-        node.name &&
-        ts.isIdentifier(node.name)
-      ) {
+      if (ts.isFunctionDeclaration(node) && node.body && node.name) {
         const entry = add(file, node.name);
         if (entry) declarations.set(node, entry);
+      } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+        const fn = constFunction(node);
+        const entry = fn && add(file, node.name);
+        if (fn && entry) {
+          declarations.set(node, entry);
+          declarations.set(fn, entry);
+        }
       }
       ts.forEachChild(node, index);
     };
@@ -156,12 +172,7 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
     // null denotes module scope; undefined skips calls in unindexed bodies.
     const visit = (node: TS.Node, owner: GraphNode | null | undefined) => {
       if (ts.isFunctionLike(node)) {
-        owner = declarations.get(
-          (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
-            ts.isVariableDeclaration(node.parent)
-            ? node.parent
-            : node,
-        );
+        owner = declarations.get(node);
       } else if (ts.isClassLike(node) || ts.isModuleDeclaration(node))
         owner = undefined;
       if (

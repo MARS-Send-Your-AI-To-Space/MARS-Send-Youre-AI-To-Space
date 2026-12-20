@@ -35,7 +35,7 @@ test.skipIf(process.platform !== "linux")(
         join(root, "b.tsx"),
         [
           'import {save as write} from "./a.js";',
-          "export const render = () => { write(); write(); return <div/>; };",
+          "export const render = ((() => { write(); write(); return <div/>; }) satisfies () => unknown);",
           "function wrapper() { function nested() { render(); } nested() }",
           "function unrelated(write: () => void) { write(); }",
           "function save() { save(); }",
