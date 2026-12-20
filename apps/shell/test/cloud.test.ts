@@ -404,6 +404,13 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
           "password: -----BEGIN PRIVATE KEY-----\nkey-canary\n-----END PRIVATE KEY-----\nkeep",
         ),
         ...turn(String.raw`{\"token\":\"quoted-canary\"}`),
+        ...turn('curl -H "Authorization: ApiKey header-canary"'),
+        ...turn("DATABASE_URL=postgresql://user:db-canary@db.test/app"),
+        ...turn('{"credentials":{"token":["nested-canary"]}}'),
+        ...turn("MY_API_KEY: |\n  yaml-canary"),
+        ...turn("passphrase: multiple words with secret-canary"),
+        ...turn("DB_PASSWORD=punctuation,part-canary"),
+        ...turn("Password: <angle-canary>"),
       ],
     };
     seedLegacyHistory(path, chat);
@@ -429,7 +436,7 @@ test("a legacy form label protects both its default and its opaque response fiel
       },
     };
     const form =
-      '<gen-ui name="ParameterForm" id="example">{"fields":[{"id":"input1","type":"text","label":"Password","value":"default-canary"}]}</gen-ui>';
+      '<gen-ui name="ParameterForm" id="example">{"fields":[{"id":"input1","type":"text","label":"Database password (required)","value":"default-canary"}]}</gen-ui>';
     seedLegacyHistory(path, {
       id: randomUUID(),
       title: "Form",

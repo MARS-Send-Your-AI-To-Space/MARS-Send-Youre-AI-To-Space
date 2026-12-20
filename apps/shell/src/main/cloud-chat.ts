@@ -13,6 +13,17 @@ export function cloudText(text: string) {
 
 type Mask = (text: string) => string;
 
+function credentialField(name: string) {
+  const key = name
+    .replace(/\s*\((?:optional|required)\)$/i, "")
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .replace(/\s+/g, "_");
+  return (
+    isCredentialField(key) ||
+    /(?:^|[_-])(?:passphrase|pwd|private_key)$/i.test(key)
+  );
+}
+
 // A form's label can identify a password even when the submitted field
 // is just "input1". Keep its defaults, options and answers off other devices.
 function omitCredentialForms(text: string, index: number, hidden: Set<string>) {
@@ -29,7 +40,7 @@ function omitCredentialForms(text: string, index: number, hidden: Set<string>) {
       parsed.kind !== "ready" ||
       parsed.component.name !== "ParameterForm" ||
       !parsed.component.props.fields.some(
-        ({ id, label }) => isCredentialField(id) || isCredentialField(label),
+        ({ id, label }) => credentialField(id) || credentialField(label),
       )
     )
       continue;
@@ -41,11 +52,22 @@ function omitCredentialForms(text: string, index: number, hidden: Set<string>) {
 }
 
 function redactField(text: string, known: readonly string[] = []) {
-  // A legacy Authorization header can use a scheme other than Bearer or Basic.
-  const masked = redactChatText(text, known).replace(
-    /^([ \t]*(?:proxy-)?authorization:[ \t]*)[^\r\n]+/gim,
-    "$1[redacted]",
-  );
+  // A scalar replacement is unsafe for JSON containers, YAML blocks,
+  // nonstandard names and unquoted passwords with embedded delimiters.
+  for (const match of text.matchAll(/\b([\w-]{1,128})["']?\s*[:=]\s*/g)) {
+    const key = match[1];
+    if (!key || !credentialField(key)) continue;
+    const value = text.slice(match.index + match[0].length);
+    if (
+      !isCredentialField(key) ||
+      /^(?:[<{|>]|\[(?!redacted\]))/.test(value) ||
+      (/(?:password|passwd)$/i.test(key) && /^[^\s"',;&]+[,;&]\S/.test(value))
+    )
+      return "[redacted]";
+  }
+  const masked = redactChatText(text, known)
+    .replace(/(\b(?:proxy-)?authorization:[ \t]*)[^\r\n]+/gi, "$1[redacted]")
+    .replace(/(\b[a-z][\w+.-]{0,31}:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
   // Some pasted logs are escaped JSON fragments, not complete literals.
   // Never send the unescaped version as live markup.
   if (masked.includes('\\"')) {
@@ -102,7 +124,7 @@ function cloudInteraction(
   const values = { ...action.payload.values };
   for (const [key, value] of Object.entries(values)) {
     if (mask(key) !== key) return;
-    if (isCredentialField(key)) values[key] = "[redacted]";
+    if (credentialField(key)) values[key] = "[redacted]";
     else if (typeof value === "string")
       values[key] = cloudText(mask(value).slice(0, 256));
   }
