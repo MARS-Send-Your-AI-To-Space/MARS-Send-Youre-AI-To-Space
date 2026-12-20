@@ -90,7 +90,7 @@ test("refresh checkpoints open files; preview, cancel and restore affect only th
   await f.click("tab-one.txt");
   await f.click("preview-rewind");
   expect(f.doc.root.textContent).toContain("-agent edit");
-  expect(f.doc.root.textContent).toContain("+⟨BOM⟩first␍");
+  expect(f.doc.root.textContent).toContain("+⟨BOM⟩first⟨CRLF⟩");
   expect(f.doc.root.textContent).toContain("No newline at end of file");
   expect(f.get("restore-file").getAttribute("disabled")).toBe("");
   await f.click("control");
@@ -177,6 +177,18 @@ test("a symlink swapped in after preview is refused even with matching content",
   expect((await lstat(f.file)).isSymbolicLink()).toBe(true);
   expect(await readFile(f.other, "utf8")).toBe("second\n");
   expect(f.doc.root.textContent).toContain("non-linked");
+});
+
+test("a small change in a large CR-only file previews by logical line", async () => {
+  const prefix = "row\r".repeat(19_500);
+  const f = await fixture(`${prefix}old\r`);
+  await writeFile(f.file, `${prefix}new\r`);
+  await f.controller.load();
+  await f.click("preview-rewind");
+  expect(f.doc.root.textContent).toContain("-new⟨CR⟩\n+old⟨CR⟩");
+  await f.click("control");
+  await f.click("restore-file");
+  expect(await readFile(f.file, "utf8")).toBe(`${prefix}old\r`);
 });
 
 test("an oversized reverse diff never offers a partial restore", async () => {

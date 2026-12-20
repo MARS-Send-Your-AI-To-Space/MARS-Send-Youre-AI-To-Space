@@ -8,6 +8,15 @@ import {
   type IdeResult,
 } from "../shared/ide";
 
+// Diff logical editor lines without hiding line-ending or BOM changes.
+function previewLines(text: string) {
+  return text
+    .replaceAll("⟨", "⟨⟨")
+    .replaceAll("\uFEFF", "⟨BOM⟩")
+    .replaceAll("\r\n", "⟨CRLF⟩\n")
+    .replaceAll("\r", "⟨CR⟩\n");
+}
+
 export function previewRewind(
   disk: IdeFile,
   expectedHash: string,
@@ -22,17 +31,15 @@ export function previewRewind(
   if (disk.text === checkpoint)
     return { ok: false, error: "This file already matches the checkpoint." };
 
-  const patch = createTwoFilesPatch(
+  const text = createTwoFilesPatch(
     "Current file",
     "Checkpoint",
-    disk.text,
-    checkpoint,
+    previewLines(disk.text),
+    previewLines(checkpoint),
     undefined,
     undefined,
     { headerOptions: FILE_HEADERS_ONLY, timeout: 100, maxEditLength: 4096 },
   );
-  // Show line-ending and BOM changes that would otherwise be invisible.
-  const text = patch?.replaceAll("\r", "␍").replaceAll("\uFEFF", "⟨BOM⟩");
   if (!text || Buffer.byteLength(text) > IDE_MAX_OUTPUT_BYTES)
     return {
       ok: false,
