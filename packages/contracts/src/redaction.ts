@@ -145,6 +145,21 @@ function startsSetting(prefix: string, rest: string) {
   );
 }
 
+function inShellFence(text: string, offset: number) {
+  const start = Math.max(
+    text.lastIndexOf("```", offset),
+    text.lastIndexOf("~~~", offset),
+  );
+  if (start < 0) return false;
+  const line = text.slice(
+    text.lastIndexOf("\n", start) + 1,
+    text.indexOf("\n", start),
+  );
+  return /^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:ba|z|k)?sh(?:ell)?[ \t]*\r?$/i.test(
+    line,
+  );
+}
+
 function maskAssignments(text: string) {
   let out = "";
   let cursor = 0;
@@ -215,8 +230,11 @@ function maskAssignments(text: string) {
       else if (/(?:^|[\s(])'[^']*$/.test(line))
         tailBoundary = /[\r\n']|[ \t][\w.-]+[ \t]*[:=]/;
       // In dotenv even "export" and shell punctuation can be data.
-      // Only a command prompt makes shell separators unambiguous.
-      else if (prefix.includes("=") && /^\s*\$[ \t]+/.test(line))
+      // Only split commands in an explicit shell context.
+      else if (
+        prefix.includes("=") &&
+        (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
+      )
         tailBoundary =
           /[\r\n]|[ \t][\w.-]+[ \t]*[:=]|[ \t]?(?:;|&&?|\|\|?)(?=[ \t]+\S)/;
       else tailBoundary = /[\r\n]|[ \t][\w.-]+[ \t]*[:=]/;

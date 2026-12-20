@@ -91,6 +91,20 @@ test("shell operators after a password preserve commands but not later credentia
     expect(redactSecrets(command)).toBe(
       command.replace("synthetic-canary", "[redacted]"),
     );
+    for (const fence of ["```bash", "~~~sh", "```shell", "```zsh"]) {
+      const example =
+        fence +
+        "\n" +
+        command.slice(2) +
+        "\n" +
+        fence.slice(0, 3) +
+        "\nexport PASSWORD=first && inert-suffix";
+      expect(redactSecrets(example)).toBe(
+        example
+          .replace("synthetic-canary", "[redacted]")
+          .replace("first && inert-suffix", "[redacted]"),
+      );
+    }
     for (const name of ["DB_PASSWORD", "export PASSWORD"]) {
       const dotenv = name + "=part" + separator + "inert-suffix\nMODE=debug";
       expect(redactSecrets(dotenv)).toBe(name + "=[redacted]\nMODE=debug");
