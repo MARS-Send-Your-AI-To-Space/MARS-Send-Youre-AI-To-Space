@@ -16,6 +16,7 @@ import {
   isBridgeMethod,
   type JournalResult,
   type ParamsFor,
+  type ResultFor,
 } from "../shared/methods";
 import { ParamsSchema, ResultSchema } from "./protocol";
 import {
@@ -156,6 +157,21 @@ export function createBridge(options: BridgeOptions): Bridge {
             (method === "folders.assign_session" &&
               task.folder_id !== requestParams.folder_id) ||
             !scopeForTask(task, scope)
+          )
+            return bridgeFailure("protocol");
+        } else if (method === "tasks.changes") {
+          if (
+            (result as ResultFor<"tasks.changes">).task_id !==
+            requestParams.task_id
+          )
+            return bridgeFailure("protocol");
+        } else if (method === "tasks.combine") {
+          const task = result as Task;
+          const { sources } = parsedParams.data as ParamsFor<"tasks.combine">;
+          if (
+            !scopeForTask(task, scope) ||
+            sources.some((source) => source.task_id === task.task_id) ||
+            (task.status !== "running" && task.status !== "completed")
           )
             return bridgeFailure("protocol");
         } else if (method === "tasks.create") {

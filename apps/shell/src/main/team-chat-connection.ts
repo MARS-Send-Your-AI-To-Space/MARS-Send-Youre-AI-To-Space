@@ -25,7 +25,7 @@ export function createDesktopTeamChat(
         maxResponseBytes: 8 * 1024 * 1024,
       }),
     ),
-    workspaceRoots ? { workspaceRoots } : undefined,
+    { compareReferences: true, ...(workspaceRoots ? { workspaceRoots } : {}) },
   );
   return createTeamChatBridge({
     service,

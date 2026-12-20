@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { planChanges } from "@mars/contracts";
 import { hasPrivateStateAccess } from "@mars/contracts/private-state";
 import {
   createInMemoryArtifactStore,
@@ -172,6 +173,48 @@ test("staging refuses file and directory aliases on the destination filesystem",
     await rm(base, { recursive: true, force: true });
   }
 });
+
+test("combined changes stage new parents without merging directory aliases", async () => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), "mars-combine-"));
+  const sourceRoot = join(base, "source");
+  try {
+    await mkdir(join(sourceRoot, "src"), { recursive: true });
+    const provider = await createLocalWorkspaceProvider({
+      sourceRoot,
+      rootDir: join(base, "state"),
+      artifacts: createInMemoryArtifactStore(),
+    });
+    try {
+      const baseline = await snapshotTree(sourceRoot, {
+        limits: DEFAULT_WORKSPACE_LIMITS,
+      });
+      const prepare = (task: string, path: string) =>
+        provider.prepare(context, task, {
+          baseline_sha256: baseline.digest,
+          files: planChanges([
+            { path, kind: "added", start: 0, end: 0, before: "", after: "ok" },
+          ]).files,
+        });
+      const combined = await prepare("nested", "src/new/lib/item.ts");
+      const tree = await provider.workspacePath(context, combined);
+      expect(await readFile(join(tree, "src/new/lib/item.ts"), "utf8")).toBe(
+        "ok",
+      );
+      const alias = prepare("alias", "SRC/item.ts");
+      if (existsSync(join(tree, "SRC"))) {
+        await expect(alias).rejects.toBeInstanceOf(IntegrityError);
+      } else {
+        const other = await provider.workspacePath(context, await alias);
+        expect(await readFile(join(other, "SRC/item.ts"), "utf8")).toBe("ok");
+        expect(existsSync(join(other, "src/item.ts"))).toBe(false);
+      }
+    } finally {
+      await provider.close();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}, 30000);
 
 test("checkpoint diffs and restores respect the filesystem's case sensitivity", async () => {
   const base = await mkdtemp(join(await realpath(tmpdir()), "mars-case-"));

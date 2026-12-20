@@ -183,7 +183,7 @@ export function assertArtifactBytes(
 
 export async function materializeSnapshot(
   destination: string,
-  snapshot: TreeSnapshot,
+  snapshot: Pick<TreeSnapshot, "files" | "directories">,
 ): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o700 });
   // Snapshots list parents first. Let the staging filesystem decide which

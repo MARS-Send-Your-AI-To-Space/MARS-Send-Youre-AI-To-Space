@@ -21,6 +21,12 @@ export function workspaceHost(
     collect: provider.collect.bind(provider),
     stop: provider.stop.bind(provider),
     diff: provider.diff.bind(provider),
+    ...("reviewChanges" in provider
+      ? {
+          reviewChanges: provider.reviewChanges.bind(provider),
+          prepareCombined: provider.prepare.bind(provider),
+        }
+      : {}),
     ...(canExecute ? { runCheck: provider.runCheck.bind(provider) } : {}),
     exportPatch: provider.exportPatch.bind(provider),
     ...("search" in provider ? { search: provider.search.bind(provider) } : {}),

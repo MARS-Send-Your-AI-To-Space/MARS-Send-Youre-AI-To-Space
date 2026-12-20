@@ -339,7 +339,10 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
-async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
+async function fixture(
+  editFormat?: "hashline" | "replace" | "apply_patch",
+  hostScope: RequestContext["scope"] = scope,
+) {
   const root = await mkdtemp(join(tmpdir(), "mars-host-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const openStore = () =>
@@ -486,6 +489,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
       | "watch"
       | "knowledgeGraph"
       | "localTypeScriptGraph"
+      | "localCodeGraph"
       | "conventions"
       | "image"
       | "providerStatus"
@@ -504,7 +508,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
     createWorkbenchHost({
       ...recovery,
       ...extras,
-      scope,
+      scope: hostScope,
       workspaceLabel: "fixture",
       stateRoot: root,
       store,
@@ -2374,6 +2378,60 @@ test("usage never misrepresents a paid budget reservation as measured billing", 
   await api.close();
 });
 
+test("automatic launch freezes free alternatives across resume and exposes fallback evidence", async () => {
+  const f = await fixture();
+  const registry = (await f.routedRegistry(true)).extend({
+    routes: { default: ["fixture/free", "fixture/paid", "fixture/specialist"] },
+  });
+  const host = await f.makeHost(registry);
+  await host.create(context(), task());
+  await host.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const first = required(f.sessions[0]);
+  expect(first.options.fallbackModelIds).toEqual(["fixture/specialist"]);
+  const summary = "fixture/free failed: HTTP 429; trying fixture/specialist.";
+  await first.options.onEvent?.({
+    type: "model_fallback",
+    session_id: "upstream",
+    entry_id: "fallback-entry",
+    journal_path: "private",
+    summary,
+  });
+  const payloads = [];
+  for await (const event of f.store.events(context(), "task")) {
+    if (event.event_type === "execution.observed")
+      payloads.push(
+        JSON.parse(
+          new TextDecoder().decode(
+            await f.store.artifacts.get(context(), event.payload),
+          ),
+        ),
+      );
+  }
+  expect(payloads).toContainEqual(
+    expect.objectContaining({ kind: "model_fallback", summary }),
+  );
+  first.finish("paused");
+  await first.disposed;
+  const paused = await host.inspect(context(), "task");
+  const changed = registry.extend({
+    models: [
+      { ...required(registry.getModel("fixture/free")), id: "fixture/new" },
+    ],
+    routes: { default: ["fixture/free", "fixture/new", "fixture/specialist"] },
+  });
+  const replacement = await f.makeHost(changed);
+  await replacement.resume(context(), "task", paused.revision);
+  expect(required(f.sessions[1]).options.fallbackModelIds).toEqual([
+    "fixture/specialist",
+  ]);
+  await replacement.cancel(context(), "task");
+  await required(f.sessions[1]).disposed;
+});
+
 test("host resumes the same journal/model/approvals and never prepares a replacement workspace", async () => {
   const f = await fixture();
   const api = await f.makeHost();
@@ -2390,6 +2448,7 @@ test("host resumes the same journal/model/approvals and never prepares a replace
   const replacement = await f.makeHost();
   await replacement.resume(context(), "task", paused.revision);
   expect(f.prepareCalls).toBe(1);
+  expect(f.sessions[1]?.options.fallbackModelIds).toBeUndefined();
   expect(f.sessions[1]?.options.sessionFile).toBe(
     f.sessions[0]?.options.sessionFile ??
       join(required(f.sessions[0]).options.stateDir, "session.jsonl"),
@@ -4065,6 +4124,64 @@ const threeModelDelegation = async (f: Awaited<ReturnType<typeof fixture>>) => {
   };
 };
 
+test("a reviewer after restart skips the coordinator's fallback but not a rejected attempt", async () => {
+  const f = await fixture();
+  const {
+    registry,
+    rooms,
+    launches,
+    delegationOf,
+    untilResults,
+    request,
+    finish,
+  } = await threeModelDelegation(f);
+  const open = () =>
+    f.makeHost(registry, undefined, undefined, undefined, rooms);
+  const api = await open();
+  const base = task();
+  await api.create(context(), {
+    ...base,
+    budget: { ...base.budget, max_duration_ms: 60_000, max_concurrency: 3 },
+  });
+  await api.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const first = required(f.sessions[0]);
+  expect(first.options.fallbackModelIds).toEqual([
+    "fixture/alt",
+    "fixture/third",
+  ]);
+  for (const target of ["fixture/alt", "fixture/third"]) {
+    await first.options.onEvent?.({
+      type: "model_fallback",
+      fallback_model_id: target,
+      session_id: "upstream",
+      entry_id: `fallback-${target}`,
+      journal_path: "private",
+      summary: "Switched after a rate limit.",
+    });
+    if (target === "fixture/alt")
+      await required(first.options.onFallbackUsed)(target);
+  }
+  first.finish("paused");
+  await first.disposed;
+  await api.close();
+
+  const replacement = await open();
+  const paused = await replacement.inspect(context(), "task");
+  await replacement.resume(context(), "task", paused.revision);
+  await delegationOf(1).delegate({ ...request, role_label: "reviewer" });
+  expect(required(launches[0]).model_id).toBe("fixture/third");
+  finish(0, "Independent review.");
+  await untilResults(1, "Independent review.");
+  const resumed = required(f.sessions[1]);
+  resumed.finish("completed");
+  await resumed.disposed;
+  await replacement.close();
+});
+
 test("a reviewer after pause, host restart and resume skips every model used before the pause", async () => {
   const f = await fixture();
   const {
@@ -5638,6 +5755,118 @@ test.skipIf(process.platform !== "linux")(
 );
 
 test.skipIf(process.platform !== "linux")(
+  "local call sites are read-only, scoped to the inspected workspace revision and keyed by display ids",
+  async () => {
+    const f = await fixture();
+    await repositoryFixture(f.root);
+    const cwd = join(f.root, "isolated");
+    await writeFile(
+      join(cwd, "lib.py"),
+      "def parse(): return 'not display data'",
+    );
+    await writeFile(
+      join(cwd, "client.py"),
+      "from lib import parse\ndef use(): parse(); parse()",
+    );
+    await writeFile(
+      join(cwd, "entry.js"),
+      'import {OriginalMapVerifier} from "./verifier";\nOriginalMapVerifier();',
+    );
+    await writeFile(
+      join(cwd, "pkg.go"),
+      "package p\nfunc Call(){ Parse() }\nfunc Parse(){}",
+    );
+    const api = await f.makeHost(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { localCodeGraph: true },
+    );
+    cleanup.push(() => api.close());
+    for (const read of [false, true]) {
+      const task_id = read ? "allowed" : "denied";
+      await api.create(context(), task(task_id));
+      await api.start(context(), {
+        task_id,
+        expected_revision: 0,
+        approvals: { read, write: false, execute: false },
+      });
+      const session = required(f.sessions.at(-1));
+      expect(session.options.knowledgeGraph).toBeUndefined();
+      session.finish("completed");
+      await session.disposed;
+    }
+    const inspect = async (id = "allowed") =>
+      required(
+        WorkbenchInspectFields.context_map.parse(
+          (await api.inspect(context(), id, true)).context_map,
+        )?.graph,
+      );
+    expect(await inspect("denied")).not.toHaveProperty("rename");
+    expect(await api.inspect(context(), "allowed")).not.toHaveProperty(
+      "context_map",
+    );
+    const graph = await inspect();
+    expect(graph).toMatchObject({
+      state: "ready",
+      revision: "r1",
+      typescript_files: 1,
+      javascript_files: 1,
+      python_files: 2,
+      go_files: 1,
+      truncated: false,
+    });
+    const rename = required(graph.rename);
+    const parse = required(graph.nodes.find((node) => node.label === "parse"));
+    expect(graph.edges.filter((edge) => edge.target === parse.id)).toHaveLength(
+      1,
+    );
+    expect(
+      rename.sites
+        .filter((site) => site.target === parse.id)
+        .map((site) => [
+          rename.files[site.file],
+          site.line,
+          site.column,
+          site.kind,
+        ]),
+    ).toEqual([
+      ["lib.py", 1, 5, "definition"],
+      ["client.py", 1, 17, "import"],
+      ["client.py", 2, 12, "call"],
+      ["client.py", 2, 21, "call"],
+    ]);
+    expect(
+      rename.sites.every((site) =>
+        graph.nodes.some(
+          (node) => node.id === site.target && node.id.startsWith("node-"),
+        ),
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(rename)).not.toContain(f.root);
+    expect(JSON.stringify(rename)).not.toContain("not display data");
+    await writeFile(join(cwd, "client.py"), "def use(): pass");
+    f.revision = "r2";
+    const updated = await inspect();
+    expect(updated.revision).toBe("r2");
+    expect(
+      updated.rename?.sites.filter((site) => site.kind === "call"),
+    ).toHaveLength(2);
+    const workspaceCwd = f.workspace.cwd;
+    f.workspace.cwd = async (...args) => {
+      f.revision = "r3";
+      return workspaceCwd(...args);
+    };
+    const stale = await inspect();
+    expect(stale).toMatchObject({ state: "stale", nodes: [], edges: [] });
+    expect(stale).not.toHaveProperty("rename");
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
   "knowledge graph summary is injected only for the current revision and graph tools are host-bound",
   async () => {
     const f = await fixture();
@@ -7185,8 +7414,8 @@ test("a child whose specialist routing fails records the fallback as task eviden
   await api.close();
 });
 
-async function hostCheckFixture() {
-  const f = await fixture();
+async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
+  const f = await fixture(undefined, hostScope);
   const dir = await mkdtemp(join(tmpdir(), "mars-host-checks-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const testFile = join(dir, "sum.test.ts");
@@ -7247,6 +7476,7 @@ async function hostCheckFixture() {
     f,
     testFile,
     runs,
+    runCheck,
     host,
     setExit(code: number) {
       exitCode = code;
@@ -7260,8 +7490,9 @@ const runHostCheckTask = async (
   taskId: string,
   sessionIndex: number,
 ) => {
-  await api.create(context(), task(taskId));
-  await api.start(context(), {
+  const ctx = { ...context(), scope: api.scope };
+  await api.create(ctx, { ...task(taskId), scope: api.scope });
+  await api.start(ctx, {
     task_id: taskId,
     expected_revision: 0,
     approvals: { read: true, write: true, execute: true },
@@ -7269,7 +7500,7 @@ const runHostCheckTask = async (
   });
   required(f.sessions[sessionIndex]).finish("completed");
   await required(f.sessions[sessionIndex]).disposed;
-  return api.verification(context(), taskId);
+  return api.verification(ctx, taskId);
 };
 
 test("host check ownership follows the check copy platform, not the workbench host", async () => {
@@ -7286,6 +7517,135 @@ test("host check ownership follows the check copy platform, not the workbench ho
     expect(runs).toHaveLength(checkPathPlatform === "linux" ? 1 : 0);
     await api.close();
   }
+});
+
+test("combining verified candidates requires new approval and reruns their shared check exactly once", async () => {
+  const ctx = {
+    ...context(),
+    scope: { owner_id: scope.owner_id, project_id: scope.project_id },
+  };
+  const { f, host, runs, setExit, runCheck } = await hostCheckFixture(
+    ctx.scope,
+  );
+  const baseline = "c".repeat(64);
+  const path = "src/sum.ts";
+  const patch = "-a - b\n+a + b\n";
+  f.diffFiles = [{ path, status: "modified", patch }];
+  let binary = false;
+  let drift = false;
+  let waiting: ReturnType<typeof deferred<AbortSignal>> | undefined;
+  const api = await host({
+    async runCheck(context, candidate, request) {
+      if (waiting) {
+        const signal = required(request.signal);
+        waiting.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      }
+      return runCheck(context, candidate, request);
+    },
+    async reviewChanges() {
+      return {
+        baseline_sha256: baseline,
+        diff: { files: f.diffFiles },
+        changes: [
+          {
+            path,
+            kind: binary ? "binary" : "modified",
+            start: 0,
+            end: 1,
+            before: "a - b\n",
+            after: "a + b\n",
+          },
+        ],
+      };
+    },
+    async prepareCombined(ctx, id, combination) {
+      expect(combination?.files.get(path)).toHaveLength(1);
+      return f.workspace.prepare(ctx, id);
+    },
+    async exportPatch(_ctx, workspace) {
+      return {
+        workspace,
+        patch: new TextEncoder().encode(drift ? "other bytes" : patch),
+        files: 1,
+        round_trip: { status: "passed", reason: null },
+        unsupported: [],
+      };
+    },
+  });
+  const sources = [];
+  for (const [index, task_id] of ["one", "two"].entries()) {
+    expect((await runHostCheckTask(f, api, task_id, index)).state).toBe(
+      "verified",
+    );
+    const review = await api.changes(ctx, task_id);
+    expect(review.check_ids).toEqual(["sum-test"]);
+    sources.push({
+      task_id,
+      expected_revision: review.revision,
+      expected_patch_sha256: review.patch_sha256,
+      indexes: [0],
+    });
+  }
+  const params = {
+    expected_baseline_sha256: baseline,
+    sources,
+    check_ids: [],
+    approvals: { read: true, write: true, execute: false },
+  };
+  await expect(api.combine(ctx, params)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  params.approvals.execute = true;
+  binary = true;
+  await expect(api.combine(ctx, params)).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  binary = false;
+  setExit(1);
+  const combine = async () => {
+    const combined = await api.combine(ctx, params);
+    expect(combined.status).toBe("running");
+    const deadline = Date.now() + 5000;
+    while (
+      (await f.store.inspect(ctx, combined.task_id)).status === "running" &&
+      Date.now() < deadline
+    )
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return api.verification(ctx, combined.task_id);
+  };
+  const view = await combine();
+  expect(view.state).toBe("failed");
+  expect(view.record?.checks).toHaveLength(1);
+  drift = true;
+  expect((await combine()).state).toBe("inconclusive");
+  expect(runs).toHaveLength(3);
+  expect(f.sessions).toHaveLength(2);
+  drift = false;
+  setExit(0);
+  waiting = deferred<AbortSignal>();
+  const cancelled = await api.combine(ctx, params);
+  const cancelledSignal = await waiting.promise;
+  await api.cancel(ctx, cancelled.task_id);
+  expect(cancelledSignal.aborted).toBe(true);
+  waiting = deferred<AbortSignal>();
+  const interrupted = await api.combine(ctx, params);
+  const interruptedSignal = await waiting.promise;
+  await api.close();
+  expect(interruptedSignal.aborted).toBe(true);
+  const reopened = await host();
+  expect((await reopened.inspect(ctx, cancelled.task_id)).status).toBe(
+    "cancelled",
+  );
+  expect((await reopened.inspect(ctx, interrupted.task_id)).status).toBe(
+    "completed",
+  );
+  expect((await reopened.verification(ctx, interrupted.task_id)).state).toBe(
+    "inconclusive",
+  );
+  await reopened.close();
 });
 
 test("host checks are advertised by id only and refused without execute approval, a sandbox, or a known id", async () => {

@@ -389,13 +389,26 @@ export class TeamClient {
   async resolveReference(
     referenceId: string,
     signal?: AbortSignal,
+    compareHead = false,
   ): Promise<ReferencePreviewResult> {
     const result = await this.call(
       TEAM_RPC_METHODS.referencesResolve,
-      { reference_id: referenceId },
+      {
+        reference_id: referenceId,
+        ...(compareHead && this.described?.capabilities.reference_tracking
+          ? { compare_head: true }
+          : {}),
+      },
       signal,
     );
-    return validate(ReferencePreviewResultSchema, result, "reference preview");
+    const preview = validate(
+      ReferencePreviewResultSchema,
+      result,
+      "reference preview",
+    );
+    if (preview.state !== "restricted" && preview.reference_id !== referenceId)
+      throw invalid("reference id");
+    return preview;
   }
 
   async searchPaths(

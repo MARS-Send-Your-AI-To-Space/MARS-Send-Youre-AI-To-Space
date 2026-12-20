@@ -7,8 +7,16 @@ export const providerLabels: Record<CloudProvider, string> = {
   apple: "Apple",
   azure: "Microsoft",
 };
+export type CloudHistoryAction = "deleteHistory" | "resume";
 export type CloudRequest =
-  | { action: "status" | "sync" | "disconnect" | "cancelOAuth" }
+  | {
+      action:
+        | "status"
+        | "sync"
+        | "disconnect"
+        | "cancelOAuth"
+        | CloudHistoryAction;
+    }
   | { action: "oauth"; provider: CloudProvider; workspace: string }
   | { action: "email"; email: string }
   | { action: "verify"; code: string; workspace: string };
@@ -21,7 +29,7 @@ export type CloudTask = {
   revision: number;
 };
 export type CloudState = {
-  phase: "unavailable" | "off" | "code" | "connected" | "other";
+  phase: "unavailable" | "off" | "code" | "connected" | "paused" | "other";
   message: string;
   providers?: CloudProvider[];
   tasks?: CloudTask[];

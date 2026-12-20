@@ -14,7 +14,7 @@ export {
   ContextPolicyError,
   ContextRevisionError,
 } from "./errors";
-export { inventoryTypeScriptSources } from "./inventory";
+export { inventoryCallSources, inventoryTypeScriptSources } from "./inventory";
 export {
   createRepositoryMapProvider,
   DEFAULT_REPOSITORY_MAP_LIMITS,

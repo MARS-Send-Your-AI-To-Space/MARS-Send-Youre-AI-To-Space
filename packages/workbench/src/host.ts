@@ -47,6 +47,7 @@ import { hasPrivateStateAccess } from "@mars/contracts/private-state";
 import {
   type EditFormatEvidence,
   EXECUTION_PACKAGE_VERSION,
+  executionFallbacks,
   initialRequestAllowance,
   MAX_RUNTIME_INSTRUCTION_LENGTH,
   type MarsEditFormat,
@@ -64,7 +65,7 @@ import {
   selectEditFormat,
   selectExecutionModel,
 } from "@mars/execution";
-import { typeScriptCallGraph } from "@mars/knowledge-graph";
+import { localCallGraph } from "@mars/knowledge-graph";
 import type { StatusReport } from "@mars/memory-vault";
 import type { ModelProviderRegistry } from "@mars/providers";
 import {
@@ -119,6 +120,7 @@ import {
 } from "./graph-context";
 import { type HostCheckDefinition, summarizeHostChecks } from "./host-checks";
 import { childWorkspaceTaskId, createChildRecords } from "./host-children";
+import { type HostJob, taskCombiner } from "./host-combine";
 import {
   type Launch,
   type LaunchLocation,
@@ -223,6 +225,8 @@ export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 export interface WorkspaceHost extends ExecutionProvider {
   /** Path semantics of the disposable check copy; defaults to the local host. */
   readonly checkPathPlatform?: NodeJS.Platform;
+  reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
+  prepareCombined?: LocalWorkspaceProvider["prepare"];
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -329,6 +333,7 @@ export interface WorkbenchHostOptions {
   watch?: WorkbenchWatch;
   /** Host-owned derived code knowledge graph; tools and launch summaries are bound per task. */
   knowledgeGraph?: WorkbenchKnowledgeGraph;
+  localCodeGraph?: boolean;
   localTypeScriptGraph?: boolean;
   /** Repository conventions (instruction files, skill folders, hooks, slash commands, apply_patch). */
   conventions?: WorkbenchConventions;
@@ -342,6 +347,8 @@ export type WorkbenchHostApi = WorkbenchOperations &
     Pick<
       WorkbenchOperations,
       | "gitHandoff"
+      | "changes"
+      | "combine"
       | "memoryProposals"
       | "acceptMemoryProposal"
       | "rejectMemoryProposal"
@@ -438,7 +445,7 @@ export async function createWorkbenchHost(
       candidateBusy.delete(taskId);
     }
   };
-  const jobs = new Map<string, Promise<void>>();
+  const jobs = new Map<string, HostJob>();
   const operations = new Set<Promise<unknown>>();
   let closing = false;
   const checkContext = (context: RequestContext) => {
@@ -631,9 +638,18 @@ export async function createWorkbenchHost(
       .reconcileTask(internalContext(options.scope), taskId)
       .catch(() => undefined);
   };
-  const selectModel = (modelId: string | undefined, needsTools: boolean) => {
+  const selectModel = (
+    modelId: string | undefined,
+    needsTools: boolean,
+    fallbackModelIds?: readonly string[],
+  ) => {
     try {
-      return selectExecutionModel(options.registry, modelId, needsTools);
+      return selectExecutionModel(
+        options.registry,
+        modelId,
+        needsTools,
+        fallbackModelIds,
+      );
     } catch {
       throw new WorkbenchError("model_unavailable");
     }
@@ -798,102 +814,114 @@ export async function createWorkbenchHost(
       return true;
     if (await options.browser?.ownsEvidence?.(context, taskId, ref))
       return true;
-    for await (const event of options.store.events(context, taskId)) {
-      if (event.payload.artifact_id === ref.artifact_id) return true;
-      if (
-        event.event_type === "tool.completed" &&
-        event.producer === WORKBENCH_PRODUCER
-      ) {
-        const bytes = await options.store.artifacts.get(context, event.payload);
-        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        const checkpoint = z
-          .object({
-            operation: z.literal("workspace.checkpoint"),
-            checkpoint: CheckpointRefSchema,
-          })
-          .strict()
-          .safeParse(parsed);
+    return (
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
+        if (event.payload.artifact_id === ref.artifact_id) return true;
         if (
-          checkpoint.success &&
-          checkpoint.data.checkpoint.artifact.artifact_id === ref.artifact_id
-        )
-          return true;
-        const exported = z
-          .object({
-            operation: z.enum(["patch.exported", "patch.prepared_for_handoff"]),
-            artifact: ArtifactRefSchema,
-            round_trip: z.enum(["passed", "failed", "unavailable"]).optional(),
-          })
-          .strict()
-          .safeParse(parsed);
-        if (
-          exported.success &&
-          exported.data.artifact.artifact_id === ref.artifact_id
-        )
-          return true;
-      }
-      if (event.event_type === "execution.observed") {
-        const bytes = await options.store.artifacts.get(context, event.payload);
-        const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (
-          payload &&
-          typeof payload === "object" &&
-          "artifacts" in payload &&
-          Array.isArray(payload.artifacts) &&
-          payload.artifacts.some(
-            (candidate: unknown) =>
-              typeof candidate === "object" &&
-              candidate !== null &&
-              "artifact_id" in candidate &&
-              candidate.artifact_id === ref.artifact_id,
+          event.event_type === "tool.completed" &&
+          event.producer === WORKBENCH_PRODUCER
+        ) {
+          const bytes = readPayload();
+          const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+          const checkpoint = z
+            .object({
+              operation: z.literal("workspace.checkpoint"),
+              checkpoint: CheckpointRefSchema,
+            })
+            .strict()
+            .safeParse(parsed);
+          if (
+            checkpoint.success &&
+            checkpoint.data.checkpoint.artifact.artifact_id === ref.artifact_id
           )
-        )
-          return true;
-      }
-    }
-    return false;
+            return true;
+          const exported = z
+            .object({
+              operation: z.enum([
+                "patch.exported",
+                "patch.prepared_for_handoff",
+              ]),
+              artifact: ArtifactRefSchema,
+              round_trip: z
+                .enum(["passed", "failed", "unavailable"])
+                .optional(),
+            })
+            .strict()
+            .safeParse(parsed);
+          if (
+            exported.success &&
+            exported.data.artifact.artifact_id === ref.artifact_id
+          )
+            return true;
+        }
+        if (event.event_type === "execution.observed") {
+          const bytes = readPayload();
+          const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
+          if (
+            payload &&
+            typeof payload === "object" &&
+            "artifacts" in payload &&
+            Array.isArray(payload.artifacts) &&
+            payload.artifacts.some(
+              (candidate: unknown) =>
+                typeof candidate === "object" &&
+                candidate !== null &&
+                "artifact_id" in candidate &&
+                candidate.artifact_id === ref.artifact_id,
+            )
+          )
+            return true;
+        }
+      }) ?? false
+    );
   };
-  const observe =
-    (taskId: string) =>
-    async (event: {
-      type: string;
-      session_id: string;
-      entry_id: string | null;
-      tool_name?: string;
-    }) => {
-      if (!event.entry_id) return;
-      await options.store.appendEvent(internalContext(options.scope), taskId, {
-        event_type: "execution.observed",
-        run_id: event.session_id,
-        producer: "@mars/execution",
-        versions: [
-          { component: "oh-my-pi", revision: EXECUTION_PACKAGE_VERSION },
-        ],
-        payload: {
-          upstream: {
-            runtime: "oh-my-pi",
-            package_version: EXECUTION_PACKAGE_VERSION,
-            session_id: event.session_id,
-            entry_ids: [event.entry_id],
-          },
-          kind: event.type,
-          ...(event.tool_name ? { summary: event.tool_name } : {}),
+  const recordFallback = (taskId: string) => async (target: string) => {
+    if (!delegation) return;
+    await withTaskModelLock(taskId, async () => {
+      const history = await loadTaskModels(taskId);
+      if (!history.models.includes(target))
+        await saveTaskModels(taskId, {
+          ...history,
+          models: [...history.models, target],
+        });
+    });
+  };
+  const observe = (taskId: string) => async (event: RuntimeObservation) => {
+    if (!event.entry_id) return;
+    await options.store.appendEvent(internalContext(options.scope), taskId, {
+      event_type: "execution.observed",
+      run_id: event.session_id,
+      producer: "@mars/execution",
+      versions: [
+        { component: "oh-my-pi", revision: EXECUTION_PACKAGE_VERSION },
+      ],
+      payload: {
+        upstream: {
+          runtime: "oh-my-pi",
+          package_version: EXECUTION_PACKAGE_VERSION,
+          session_id: event.session_id,
+          entry_ids: [event.entry_id],
         },
-      });
-    };
+        kind: event.type,
+        ...(event.summary || event.tool_name
+          ? { summary: event.summary ?? event.tool_name }
+          : {}),
+      },
+    });
+  };
   const runtimeResults = async (context: RequestContext, taskId: string) => {
     const queued = new Map<string, string>();
     const applied = new Set<string>();
     let dispatchedThrough: string | undefined;
     let input = 0;
     let output = 0;
-    for await (const event of options.store.events(context, taskId)) {
+    options.store.scanEvents(context, taskId, (event, readPayload) => {
       if (
         event.event_type !== "task.updated" &&
         event.producer !== WORKBENCH_PRODUCER
       )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
+        return;
+      const bytes = readPayload();
       const payload = JSON.parse(new TextDecoder().decode(bytes));
       if (
         event.producer === "mars.tasks" &&
@@ -931,7 +959,7 @@ export async function createWorkbenchHost(
         input += event.usage?.input_tokens ?? 0;
         output += event.usage?.output_tokens ?? 0;
       }
-    }
+    });
     return {
       queued: [...queued].filter(([id]) => !applied.has(id)),
       input,
@@ -995,13 +1023,13 @@ export async function createWorkbenchHost(
       string,
       { input: number; output: number; usd: number; state: string }
     >();
-    for await (const event of options.store.events(context, taskId)) {
+    options.store.scanEvents(context, taskId, (event, readPayload) => {
       if (
         event.event_type !== "tool.completed" ||
         event.producer !== WORKBENCH_PRODUCER
       )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
+        return;
+      const bytes = readPayload();
       const payload = z
         .object({
           operation: z.literal(EVENT_OPERATIONS.childResult),
@@ -1009,7 +1037,7 @@ export async function createWorkbenchHost(
           status: z.string(),
         })
         .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-      if (!payload.success) continue;
+      if (!payload.success) return;
       const previous = recorded.get(payload.data.child_agent_id) ?? {
         input: 0,
         output: 0,
@@ -1022,7 +1050,7 @@ export async function createWorkbenchHost(
         usd: previous.usd + (event.usage?.cost_usd ?? 0),
         state: payload.data.status,
       });
-    }
+    });
     return recorded;
   };
   const {
@@ -1313,7 +1341,7 @@ export async function createWorkbenchHost(
   /** Model iterations = assistant messages in the Oh My Pi journal. */
   const modelIterations = (runtime: RuntimeSession): number => {
     try {
-      return runtime.journalSnapshot().entries.filter((entry) => {
+      return runtime.journalSnapshot("history").entries.filter((entry) => {
         const record = entry as {
           type?: unknown;
           message?: { role?: unknown };
@@ -1336,20 +1364,9 @@ export async function createWorkbenchHost(
       // content hashes; crediting them as "no skills" would skew the baseline.
       const selection = launch?.skills?.selection;
       if (!selection) return;
-      let cost = 0;
-      let unpriced = false;
-      try {
-        for await (const event of options.store.events(
-          internalContext(options.scope),
-          task.task_id,
-        )) {
-          if (!event.usage) continue;
-          if (event.usage.cost_usd === null) unpriced = true;
-          else cost += event.usage.cost_usd;
-        }
-      } catch {
-        unpriced = true;
-      }
+      const usage = await options.store
+        .eventUsage(internalContext(options.scope), task.task_id)
+        .catch(() => null);
       await options.skillOutcomes.record({
         scope_key: JSON.stringify([
           options.scope.owner_id,
@@ -1362,7 +1379,7 @@ export async function createWorkbenchHost(
           sha256,
         })),
         verified,
-        cost_usd: unpriced ? null : cost,
+        cost_usd: usage?.cost_usd ?? null,
         recorded_at: Date.now(),
       });
     } catch {
@@ -1438,12 +1455,13 @@ export async function createWorkbenchHost(
         } catch {
           // Review is advisory; it never affects the task.
         }
-        const iterationsBefore = reviewable ? modelIterations(runtime) : 0;
+        const iterationsBefore =
+          reviewable && options.review ? modelIterations(runtime) : 0;
         const outcome = await runtime.run(instruction);
         if (options.memory) {
           const context = internalContext(options.scope);
           try {
-            const journal = runtime.journalSnapshot();
+            const journal = runtime.journalSnapshot("history");
             if (journal.session_id !== runtime.sessionId)
               throw new Error("Invalid runtime journal binding.");
             await options.memory.indexJournal(context, journal);
@@ -1570,7 +1588,7 @@ export async function createWorkbenchHost(
         }
       }
     })();
-    jobs.set(task.task_id, job);
+    jobs.set(task.task_id, { completion: job });
   };
 
   const runtimeTask = (task: Task, frozen?: FrozenCollaboration): Task =>
@@ -2339,12 +2357,12 @@ export async function createWorkbenchHost(
     try {
       const usage = { tokens: 0, usd: 0 };
       let unpriced = false;
-      for await (const event of options.store.events(context, task.task_id)) {
-        if (!event.usage) continue;
+      options.store.scanEvents(context, task.task_id, (event) => {
+        if (!event.usage) return;
         usage.tokens += event.usage.input_tokens + event.usage.output_tokens;
         if (event.usage.cost_usd === null) unpriced = true;
         else usage.usd += event.usage.cost_usd;
-      }
+      });
       const { reserveBudget, recordBudget } = options.store;
       const committed = await options.store.budgetCommitted?.(
         context,
@@ -2435,22 +2453,23 @@ export async function createWorkbenchHost(
     taskId: string,
     ref: string,
   ): Promise<string | null> => {
-    for await (const event of options.store.events(context, taskId)) {
-      if (
-        event.event_type !== "tool.completed" ||
-        event.producer !== WORKBENCH_PRODUCER
-      )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
-      const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        continue;
-      const record = parsed as Record<string, unknown>;
-      if (record.operation !== "routing" || record.phase !== "resume") continue;
-      const reason = pinInvalidation(record, ref);
-      if (reason) return reason;
-    }
-    return null;
+    return (
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
+        if (
+          event.event_type !== "tool.completed" ||
+          event.producer !== WORKBENCH_PRODUCER
+        )
+          return;
+        const bytes = readPayload();
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          return;
+        const record = parsed as Record<string, unknown>;
+        if (record.operation !== "routing" || record.phase !== "resume") return;
+        const reason = pinInvalidation(record, ref);
+        if (reason) return reason;
+      }) ?? null
+    );
   };
   /** Decides whether a re-routed resume keeps its pin, falls back or stays paused. */
   const resumeTarget = (
@@ -2851,7 +2870,7 @@ export async function createWorkbenchHost(
       ),
       skillOutcomes: options.skillOutcomes,
       start: (context, params) => startSession(context, params),
-      completion: (taskId) => jobs.get(taskId),
+      completion: (taskId) => jobs.get(taskId)?.completion,
     });
   const openLaunchRuntime = async (launch: {
     context: RequestContext;
@@ -2861,6 +2880,7 @@ export async function createWorkbenchHost(
     cwd: string;
     stateDir: string;
     modelId: string;
+    fallbackModelIds: string[];
     collaboration: FrozenCollaboration | undefined;
     provisionalDeadline: number;
   }) => {
@@ -2882,6 +2902,9 @@ export async function createWorkbenchHost(
       stateDir: launch.stateDir,
       registry: options.registry,
       modelId: launch.modelId,
+      ...(launch.fallbackModelIds.length
+        ? { fallbackModelIds: launch.fallbackModelIds }
+        : {}),
       approvals,
       botSessions: sessionTools(running, approvals, () => deadline),
       tools: toolsFor(
@@ -2908,6 +2931,7 @@ export async function createWorkbenchHost(
       ...proposalsFor(),
       ...watchOption(taskId, cwd, approvals),
       ...graphOption(context, taskId, cwd, workspace, approvals),
+      onFallbackUsed: recordFallback(taskId),
       onEvent: async (event) => {
         if (!bound) {
           if (initialObservations.length >= 1000)
@@ -3068,11 +3092,23 @@ export async function createWorkbenchHost(
     return { candidate, exported, sha256, presentation, verdict };
   }
 
+  const combiner = taskCombiner({
+    options,
+    launchLocation,
+    verificationHost,
+    exclusiveCandidate,
+    jobs,
+    settleFailedRun,
+    assertPublic: async (context, taskId, bytes) =>
+      assertPublicBytes(bytes, await privatePatterns(context, taskId)),
+  });
   const api: WorkbenchOperations &
     Required<
       Pick<
         WorkbenchOperations,
         | "gitHandoff"
+        | "changes"
+        | "combine"
         | "journal"
         | "memoryProposals"
         | "acceptMemoryProposal"
@@ -3093,6 +3129,8 @@ export async function createWorkbenchHost(
       >
     > = {
     scope: options.scope,
+    changes: checked(combiner.changes),
+    combine: checked(combiner.combine),
     listModels: checked(async () => modelCatalog()),
     listFolders: checked((context, botId) =>
       options.store.listFolders(context, botId),
@@ -3177,6 +3215,9 @@ export async function createWorkbenchHost(
         capabilities: {
           execute: options.canExecute,
           checkpoint: true,
+          ...(describeOptions?.include_combine && combiner.enabled
+            ? { combine: true as const }
+            : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
             ? { git_handoff: true as const }
             : {}),
@@ -3258,20 +3299,7 @@ export async function createWorkbenchHost(
       const classification = launch
         ? (launch.model_classification ?? classifyModel(launch.model_id))
         : null;
-      const usage = {
-        input_tokens: 0,
-        output_tokens: 0,
-        cost_usd: 0 as number | null,
-      };
-      for await (const event of options.store.events(context, taskId)) {
-        if (!event.usage) continue;
-        usage.input_tokens += event.usage.input_tokens;
-        usage.output_tokens += event.usage.output_tokens;
-        usage.cost_usd =
-          usage.cost_usd === null || event.usage.cost_usd === null
-            ? null
-            : usage.cost_usd + event.usage.cost_usd;
-      }
+      const usage = await options.store.eventUsage(context, taskId);
       // A display-only projection: never expose launch capabilities, tokens, cwd,
       // or mutable memory authority to a renderer. Each source can fail alone.
       const contextMap: NonNullable<
@@ -3302,7 +3330,11 @@ export async function createWorkbenchHost(
             text: memoryText,
             omitted_entries: launch.memory.omitted_entries,
           };
-        if (options.knowledgeGraph || options.localTypeScriptGraph) {
+        if (
+          options.knowledgeGraph ||
+          options.localCodeGraph ||
+          options.localTypeScriptGraph
+        ) {
           try {
             const workspace = await options.workspace.reopen(context, taskId);
             if (
@@ -3323,7 +3355,10 @@ export async function createWorkbenchHost(
             );
             const found = options.knowledgeGraph
               ? await options.knowledgeGraph.lookup(binding)
-              : await typeScriptCallGraph(binding);
+              : await localCallGraph(
+                  binding,
+                  options.localCodeGraph ? "calls" : "typescript",
+                );
             if (found.status !== "ready") contextMap.graph.state = found.status;
             if (found.status === "ready") {
               const graph = found.artifact;
@@ -3348,19 +3383,31 @@ export async function createWorkbenchHost(
               const edges = graph.edges.filter(
                 (edge) => ids.has(edge.source) && ids.has(edge.target),
               );
-              const typescript = "typescript_files" in graph;
+              const local = "rename" in graph;
               contextMap.graph = {
                 state: "ready",
                 revision: publicText(graph.workspace.revision),
-                ...(typescript
-                  ? { typescript_files: graph.typescript_files }
+                ...(local
+                  ? {
+                      typescript_files: graph.typescript_files,
+                      javascript_files: graph.javascript_files,
+                      python_files: graph.python_files,
+                      go_files: graph.go_files,
+                      rename: {
+                        files: graph.rename.files.map(publicText),
+                        sites: graph.rename.sites.flatMap((site) => {
+                          const target = ids.get(site.target);
+                          return target ? [{ ...site, target }] : [];
+                        }),
+                      },
+                    }
                   : {}),
                 nodes: nodes.map(
                   ({ id, label, kind, source_file, source_location }) => ({
                     id: ids.get(id) ?? "",
                     label: publicText(label),
                     kind,
-                    ...(typescript && source_location
+                    ...(local && source_location
                       ? { line: Number(source_location) }
                       : {}),
                     source_file:
@@ -3381,7 +3428,7 @@ export async function createWorkbenchHost(
                       target: ids.get(target) ?? "",
                       relation: publicText(relation),
                       confidence,
-                      ...(typescript && source_location
+                      ...(local && source_location
                         ? { line: Number(source_location) }
                         : {}),
                     }),
@@ -3443,13 +3490,13 @@ export async function createWorkbenchHost(
             ?.free === true
         : false;
       try {
-        const entries = await readJournalFile(
+        const rows = await readJournalFile(
           taskState(task),
           binding.session_file,
           binding.session_id,
           entryIds,
+          free,
         );
-        const rows = projectJournal(entries, entryIds, free);
         const patterns = await privatePatterns(context, taskId);
         for (const row of rows)
           assertPublicBytes(new TextEncoder().encode(row.text), patterns);
@@ -3525,6 +3572,10 @@ export async function createWorkbenchHost(
           throw new WorkbenchError("conflict");
       }
       const model = selectModel(modelId, needsTools);
+      const fallbackModelIds =
+        modelId === undefined
+          ? executionFallbacks(options.registry, model)
+          : [];
       if (
         (task.created_by_kind === "bot" ||
           task.requested_model_id !== undefined) &&
@@ -3629,6 +3680,7 @@ export async function createWorkbenchHost(
           cwd,
           stateDir,
           modelId: model.id,
+          fallbackModelIds,
           collaboration,
           provisionalDeadline,
         });
@@ -3640,6 +3692,9 @@ export async function createWorkbenchHost(
           scope: task.scope,
           cwd,
           model_id: runtime.modelId,
+          ...(fallbackModelIds.length
+            ? { fallback_model_ids: fallbackModelIds }
+            : {}),
           edit_format: runtime.editFormat,
           model_classification: classifyModel(model.id) ?? undefined,
           deadline: opened.deadline,
@@ -3742,10 +3797,14 @@ export async function createWorkbenchHost(
       const specialistRevision = launch.model_rebinds
         ? (launch.routing?.specialist_revision ?? null)
         : task.specialist_revision;
-      selectModel(
+      const fallbackModelIds = launch.fallback_model_ids?.filter((id) =>
+        options.registry.routes.default?.includes(id),
+      );
+      const resumeModel = selectModel(
         launch.model_id,
         task.created_by_kind === "bot" ||
           toolsRequired(launch.approvals, Boolean(launch.collaboration)),
+        fallbackModelIds,
       );
       const workspace = await options.workspace.reopen(context, taskId);
       if (
@@ -3784,7 +3843,7 @@ export async function createWorkbenchHost(
         const editFormat = await editFormatFor(
           context,
           running.task_id,
-          launch.model_id,
+          resumeModel.id,
         );
         runtime = await runtimeFactory({
           ...(options.mcp ? { mcp: options.mcp } : {}),
@@ -3797,6 +3856,7 @@ export async function createWorkbenchHost(
           sessionFile: binding.session_file,
           registry: options.registry,
           modelId: launch.model_id,
+          ...(fallbackModelIds ? { fallbackModelIds } : {}),
           ...(launch.model_rebinds
             ? {
                 rebindFromModelIds: launch.model_rebinds.map(
@@ -3851,6 +3911,7 @@ export async function createWorkbenchHost(
             workspace,
             launch.approvals,
           ),
+          onFallbackUsed: recordFallback(taskId),
           onEvent: observe(taskId),
         });
         if (closing) throw new WorkbenchError("unavailable");
@@ -3897,9 +3958,11 @@ export async function createWorkbenchHost(
     async cancel(context, taskId) {
       checkContext(context);
       const task = await options.store.inspect(context, taskId);
-      if (task.status === "running" && !active.has(taskId))
+      const cancelCheck = jobs.get(taskId)?.cancel;
+      if (task.status === "running" && !active.has(taskId) && !cancelCheck)
         throw new WorkbenchError("conflict");
       await options.store.cancel(context, taskId);
+      cancelCheck?.();
       await active.get(taskId)?.cancel();
       try {
         await closeRecordedRoom(task, "cancel");
@@ -3911,7 +3974,12 @@ export async function createWorkbenchHost(
       checkContext(context);
       const events: EventEnvelope[] = [];
       const patterns = await privatePatterns(context, taskId);
-      for await (const event of options.store.events(context, taskId, cursor)) {
+      for await (const event of options.store.events(
+        context,
+        taskId,
+        cursor,
+        100,
+      )) {
         events.push(event);
         if (events.length >= 100) break;
       }
@@ -3965,16 +4033,16 @@ export async function createWorkbenchHost(
       );
       const digest = diffDigest(diff);
       const records: EvidenceRecord[] = [];
-      for await (const event of options.store.events(context, taskId)) {
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
         if (
           event.event_type !== "tool.completed" ||
           event.producer !== WATCH_EVIDENCE_PRODUCER
         )
-          continue;
-        const bytes = await options.store.artifacts.get(context, event.payload);
+          return;
+        const bytes = readPayload();
         assertPublicBytes(bytes, patterns);
         const record = parseEvidenceRecord(bytes);
-        if (!record || record.kind !== "verify") continue;
+        if (!record || record.kind !== "verify") return;
         records.push({
           event_id: event.event_id,
           verdict: record.verdict,
@@ -3999,7 +4067,7 @@ export async function createWorkbenchHost(
             : { binding_error: record.binding_error }),
         });
         if (records.length > MAX_EVIDENCE_RECORDS) records.shift();
-      }
+      });
       return {
         task_revision: task.revision,
         workspace,
@@ -4116,38 +4184,39 @@ export async function createWorkbenchHost(
         if (task.status === "running" || active.has(taskId))
           throw new WorkbenchError("conflict");
         const workspace = await options.workspace.reopen(context, taskId);
-        for await (const event of options.store.events(context, taskId)) {
-          if (
-            event.event_type !== "tool.completed" ||
-            event.producer !== WORKBENCH_PRODUCER
-          )
-            continue;
-          const bytes = await options.store.artifacts.get(
-            context,
-            event.payload,
-          );
-          const payload = z
-            .object({
-              operation: z.literal("workspace.checkpoint"),
-              checkpoint: CheckpointRefSchema,
-            })
-            .strict()
-            .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-          if (
-            payload.success &&
-            payload.data.checkpoint.checkpoint_id === checkpointId
-          ) {
-            const checkpoint = payload.data.checkpoint;
+        const checkpoint = options.store.scanEvents(
+          context,
+          taskId,
+          (event, readPayload) => {
             if (
-              checkpoint.workspace.workspace_id !== workspace.workspace_id ||
-              checkpoint.workspace.provider !== workspace.provider
+              event.event_type !== "tool.completed" ||
+              event.producer !== WORKBENCH_PRODUCER
             )
-              throw new WorkbenchError("conflict");
-            await options.store.artifacts.get(context, checkpoint.artifact);
-            return options.workspace.restore(context, checkpoint, revision);
-          }
-        }
-        throw new WorkbenchError("not_found");
+              return;
+            const bytes = readPayload();
+            const payload = z
+              .object({
+                operation: z.literal("workspace.checkpoint"),
+                checkpoint: CheckpointRefSchema,
+              })
+              .strict()
+              .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+            if (
+              payload.success &&
+              payload.data.checkpoint.checkpoint_id === checkpointId
+            ) {
+              return payload.data.checkpoint;
+            }
+          },
+        );
+        if (!checkpoint) throw new WorkbenchError("not_found");
+        if (
+          checkpoint.workspace.workspace_id !== workspace.workspace_id ||
+          checkpoint.workspace.provider !== workspace.provider
+        )
+          throw new WorkbenchError("conflict");
+        await options.store.artifacts.get(context, checkpoint.artifact);
+        return options.workspace.restore(context, checkpoint, revision);
       });
     },
   };
@@ -4202,6 +4271,8 @@ export async function createWorkbenchHost(
     journal: track(api.journal),
     artifact: track(api.artifact),
     diff: track(api.diff),
+    changes: track(api.changes),
+    combine: track(api.combine),
     evidence: track(api.evidence),
     checkpoint: track(api.checkpoint),
     verification: track(api.verification),
@@ -4219,10 +4290,13 @@ export async function createWorkbenchHost(
     undoSkillReview: track(api.undoSkillReview),
     async close() {
       closing = true;
+      for (const job of jobs.values()) job.cancel?.();
       if (runnerTimer) clearInterval(runnerTimer);
       await runner?.shutdown().catch(() => undefined);
       await Promise.allSettled([...childSweeps.values()]);
       await Promise.allSettled([...operations]);
+      // Also stop checks that started while in-flight combinations drained.
+      for (const job of jobs.values()) job.cancel?.();
       let cleanupFailed = false;
       await Promise.all(
         [...active].map(async ([taskId, runtime]) => {
@@ -4243,7 +4317,7 @@ export async function createWorkbenchHost(
           }
         }),
       );
-      await Promise.allSettled([...jobs.values()]);
+      await Promise.allSettled([...jobs.values()].map((job) => job.completion));
       if (cleanupFailed) throw new WorkbenchError("unavailable");
     },
   };

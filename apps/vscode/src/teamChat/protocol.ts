@@ -104,6 +104,7 @@ export const TeamCapabilitiesSchema = z
     reactions: z.boolean(),
     search: z.boolean(),
     references: z.boolean().optional(),
+    reference_tracking: z.boolean().optional(),
     agent: z.boolean().optional(),
   })
   .catchall(z.boolean());

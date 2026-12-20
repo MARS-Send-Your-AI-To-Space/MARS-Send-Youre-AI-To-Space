@@ -76,16 +76,29 @@ MARS, use **Mention / quote code** to find a path at the current commit. Add a
 suffix such as `source.ts:10-20` to quote only those lines, or prefix the path
 with `repo-id::` to choose a specific authorized repository or fork. Long
 paths are searched by prefix; select the full path in the results.
+Choose **Inspect** on a quote to see the original lines at the pinned commit.
+On Team servers with tracking enabled, the preview also shows whether the
+code changed or moved, including its new location when known. **Refresh**
+checks the registered repository's committed HEAD again, ignoring unsaved
+and staged edits. It never replaces the original quote.
 
 **Knowledge.** On Linux with anchored procfs reads, the bundled local workbench
-indexes the selected read-approved session's TypeScript workspace in memory.
+indexes TypeScript, JavaScript, Python and Go in the selected read-approved
+session's workspace in memory.
 Select a function to see direct callers and possible impact up to three hops.
+Open **Rename preview**, enter a new name and choose **Preview** to see each
+indexed change by file, line and column. Repeated uses appear separately even
+when they share a caller. This does not change files or check for name clashes.
 The view refreshes when it sees a newer task revision; use **Re-index** for
 intermediate edits. Unsaved editor buffers and the original checkout are not
-the task workspace. The index covers named functions and const functions,
-including relative imports, not methods, dynamic dispatch or tsconfig aliases.
-It reads up to 80 files (128 KiB each, 1 MiB total) and shows up to 180 nodes
-and 360 relationships. No project code runs or leaves the device.
+the task workspace. The index follows named and const functions with relative
+imports in TypeScript/JavaScript, Python functions with local imports and
+direct class references, and Go package functions and receiver methods within
+the same directory.
+Dynamic dispatch, external packages and custom import paths can be missed.
+It reads up to 80 files (128 KiB each, 1 MiB total) and shows up to 180 nodes,
+360 relationships and 4,096 rename locations across the index. A partial
+index warns of omitted evidence. No project code runs or leaves the device.
 
 To use a Graphify graph instead, set `MARS_DESKTOP_GRAPHIFY_WRAPPER` to the absolute
 path of an operator-installed, OS-sandboxed wrapper for the pinned graphify
@@ -145,12 +158,26 @@ one library. Choose a different local profile and email for a separate library.
   project can reconnect. The refresh token uses the OS key store where
   available; otherwise verify again after restart. Deleting the Supabase
   Auth user cascades to the server copy, not to device copies.
+- **Remove my cloud copy** in **Profile → Cloud sync** asks you to confirm
+  the linked account and project. It removes all synced chats and personal
+  task summaries for that account, not the account or any device's local
+  history. The server keeps only the account ID and two counters so offline
+  and in-flight updates cannot restore the copy. If removal isn't confirmed,
+  reconnect and retry it.
+- Sync pauses on each device, including devices that reconnect after another
+  has resumed. Signing in again does not undo the pause. **Resume sync →
+  Resume and upload** opts just that device back in and can upload previously
+  deleted history from its local copy. Leave it paused to keep that data local.
 
 ### Service operator
 
 1. Use a dedicated Supabase project. Apply [sessions.sql](cloud/sessions.sql)
-   once in the SQL editor. Keep row-level security enabled. The desktop
-   reads only the signed-in user's row and saves with a revision check.
+   in the SQL editor, including on existing installations before enabling
+   removal. The upgrade preserves existing libraries. Keep row-level security
+   enabled: users can read only their own row and write only through the
+   account-scoped RPCs. Saves check both the revision and the deletion
+   generation. Older desktops can sync until the first removal; upgrade
+   them before resuming. Do not clear a library by deleting its row.
 2. Enable email OTP with email confirmations and new email signups. Include
    `{{ .Token }}` in both **Confirm signup** and **Magic link** email templates.
    Configure SMTP for non-team addresses and appropriate Auth rate limits.
