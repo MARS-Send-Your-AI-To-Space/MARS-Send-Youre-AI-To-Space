@@ -45,6 +45,17 @@ export async function readHistory(path: string): Promise<AssistantSession[]> {
   }
 }
 
+// Only the merge that creates a copy can establish its link. Neither a
+// subsequent turn nor a replacement from the cloud can change it.
+function keepLocalParent(
+  { forkedFrom: _, ...chat }: AssistantSession,
+  previous?: AssistantSession,
+): AssistantSession {
+  return previous?.forkedFrom
+    ? { ...chat, forkedFrom: previous.forkedFrom }
+    : chat;
+}
+
 /** Commit one complete turn only if its input history is still current. */
 export async function saveTurn(
   path: string,
@@ -63,11 +74,12 @@ export async function saveTurn(
     ) {
       return null;
     }
+    const saved = keepLocalParent(updated, previous);
     db.prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)").run(
-      updated.id,
-      JSON.stringify(updated),
+      saved.id,
+      JSON.stringify(saved),
     );
-    return [updated, ...fresh.filter((chat) => chat.id !== updated.id)];
+    return [saved, ...fresh.filter((chat) => chat.id !== saved.id)];
   });
 }
 
@@ -129,6 +141,7 @@ export function mergeHistory(
           put({
             ...here,
             id,
+            forkedFrom: here.id,
             title: ("Offline copy · " + here.title).slice(0, 100),
           });
         } else {
@@ -141,7 +154,7 @@ export function mergeHistory(
           continue;
         }
       }
-      put(remote);
+      put(keepLocalParent(remote, here));
     }
     if (merged.size > 50) throw new RangeError("Chat limit");
     return { chats: [...merged.values()], forks };

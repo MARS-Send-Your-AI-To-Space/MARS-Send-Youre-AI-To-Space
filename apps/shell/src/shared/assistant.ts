@@ -27,6 +27,8 @@ export const AssistantSessionSchema = z
     id: z.string().uuid(),
     title: z.string().max(100),
     messages: z.array(AssistantMessageSchema).max(100),
+    /** Direct parent on the device that preserved this offline copy. */
+    forkedFrom: z.string().uuid().optional(),
   })
   .strict();
 export type AssistantSession = z.infer<typeof AssistantSessionSchema>;
