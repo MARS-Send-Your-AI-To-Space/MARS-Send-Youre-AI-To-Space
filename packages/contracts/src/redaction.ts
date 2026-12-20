@@ -193,6 +193,30 @@ function shellWordEnd(text: string, start: number) {
 }
 
 function maskAssignments(text: string) {
+  // A broken quote in a Markdown example ends at its closing fence.
+  // Keep the opener with its body so shell assignments retain their context.
+  let open = "";
+  let start = 0;
+  let result = "";
+  for (const line of text.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm)) {
+    const marker = line[1];
+    if (!marker) continue;
+    if (!open) {
+      open = marker;
+    } else if (marker.startsWith(open) && !line[2]?.trim()) {
+      const end = line.index - (text[line.index - 2] === "\r" ? 2 : 1);
+      result +=
+        maskBlock(text.slice(start, end)) +
+        text.slice(end, line.index) +
+        line[0];
+      start = line.index + line[0].length;
+      open = "";
+    }
+  }
+  return result + maskBlock(text.slice(start));
+}
+
+function maskBlock(text: string) {
   let out = "";
   let cursor = 0;
   let tailBoundary: RegExp | undefined;
