@@ -267,7 +267,7 @@ async function main() {
     console.log(
       `Coverage: ${report.scored}/${report.expected_trials} scored, ${report.unscored} unscored (infrastructure, not repair failures), ${report.unrun} unrun` +
         (report.scored !== report.expected_trials
-          ? " — PARTIAL pilot coverage; solve_rate is null and these counts are not a complete benchmark result"
+          ? " — PARTIAL coverage; solve_rate is null and these counts are not a complete benchmark result"
           : ""),
     );
   console.log(`Report: ${resolve(values.out)}`);

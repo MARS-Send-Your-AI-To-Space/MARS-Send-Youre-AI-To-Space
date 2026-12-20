@@ -813,11 +813,8 @@ export async function runRealBugSuite(
       // Trials marked unscored for infrastructure reasons (cap interruption
       // or provider rejection) — never counted as repair failures.
       unscored: trials.filter(({ solved }) => solved === null).length,
-      // Tasks with no trial at all because the run stopped before reaching
-      // them; with scored and unscored this makes partial coverage explicit.
-      unrun:
-        rows.length -
-        rows.filter(({ trial, replay }) => trial || replay?.length).length,
+      // A blocked replay leaves one trial unrun per edit format, not per task.
+      unrun: expectedTrials - trials.length,
       total: rows.length,
       expected_trials: expectedTrials,
       solve_rate: scored === expectedTrials ? solved / scored : null,

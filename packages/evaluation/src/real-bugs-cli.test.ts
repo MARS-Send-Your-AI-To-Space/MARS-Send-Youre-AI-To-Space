@@ -59,6 +59,41 @@ test("offline CLI names only the missing checkouts needed by selected tasks", as
   }
 }, 15_000);
 
+test.skipIf(!existsSync(join(repos, "underscore")))(
+  "blocked controls leave one unrun replay per edit format",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "mars-real-bug-blocked-"));
+    try {
+      const out = join(root, "report.json");
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          join(repoRoot, "packages/evaluation/scripts/real-bugs.ts"),
+          "--replay",
+          "--tasks",
+          "invoke-receiver",
+          "--repos",
+          repos,
+          "--out",
+          out,
+        ],
+        { env: { ...process.env, MARS_EVAL_CGROUP: root } },
+      );
+      expect(result.exitCode).toBe(1);
+      const report = JSON.parse(await readFile(out, "utf8"));
+      expect(report.oracle_validated).toBe(false);
+      expect(report.tasks[0].oracle.parent.status).toBe("error");
+      expect(report.scored).toBe(0);
+      expect(report.unscored).toBe(0);
+      expect(report.unrun).toBe(MARS_EDIT_FORMATS.length);
+      expect(report.solve_rate).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
+
 test.skipIf(!canRun)(
   "every pinned parent fails, its fix passes and all replay tools reproduce the fix offline",
   async () => {
