@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createAssistant } from "../src/main/assistant";
 import {
   mergeHistory,
@@ -10,7 +11,10 @@ import {
   saveTurn,
 } from "../src/main/assistant-history";
 import { openCloud } from "../src/main/cloud";
-import type { AssistantSession } from "../src/shared/assistant";
+import {
+  type AssistantSession,
+  AssistantSessionSchema,
+} from "../src/shared/assistant";
 
 const project = "fixture";
 const workspace = createHash("sha256").update(project).digest("hex");
@@ -79,6 +83,58 @@ test("assistant reloads the exact pair and resumes either branch independently",
   expect(restarted.ok && restarted.sessions).toEqual([remote, copy, unrelated]);
 });
 
+test("a chats-only database survives upgrade, downgrade and another upgrade", async () => {
+  const file = join(root, "legacy.sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(
+      "CREATE TABLE chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL)",
+    );
+    const legacySave = (chat: AssistantSession) =>
+      db
+        .prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)")
+        .run(chat.id, JSON.stringify(chat));
+    const legacyLoad = () =>
+      db
+        .prepare("SELECT data FROM chats ORDER BY seq DESC")
+        .all()
+        .map((row) =>
+          AssistantSessionSchema.parse(JSON.parse(String(row.data))),
+        );
+
+    const local = { id: randomUUID(), title: "Chat", messages: turn("Local") };
+    const other = { ...local, id: randomUUID(), messages: turn("Unrelated") };
+    legacySave(other);
+    legacySave(local);
+    expect(await readHistory(file)).toEqual([local, other]);
+
+    const remote = { ...local, messages: turn("Remote") };
+    const { forks } = await mergeHistory(file, [remote]);
+    const id = forks[0]?.to;
+    if (!id) throw new Error("Expected a fork");
+    const copy = { ...local, id, title: "Offline copy · Chat" };
+    expect(legacyLoad()).toEqual([remote, copy, other]);
+
+    const continued = {
+      ...copy,
+      messages: [...copy.messages, ...turn("Older client")],
+    };
+    legacySave(continued);
+    const linked = { ...continued, forkedFrom: local.id };
+    expect(await readHistory(file)).toEqual([linked, remote, other]);
+    const messages = [...linked.messages, ...turn("New client")];
+    await saveTurn(file, { ...linked, messages }, linked.messages.length);
+    expect(legacyLoad()).toEqual([{ ...continued, messages }, remote, other]);
+    expect(await readHistory(file)).toEqual([
+      { ...linked, messages },
+      remote,
+      other,
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 test("forking a copy retains both direct links, including after remote appends", async () => {
   const local = { id: randomUUID(), title: "Chat", messages: turn("Local") };
   await saveTurn(path, local, 0);
@@ -124,6 +180,12 @@ test("an over-limit merge rolls back both the fork and its link", async () => {
     ]),
   ).rejects.toThrow("Chat limit");
   expect(await readHistory(path)).toEqual([local]);
+  const db = new DatabaseSync(path);
+  try {
+    expect(db.prepare("SELECT * FROM chat_forks").all()).toEqual([]);
+  } finally {
+    db.close();
+  }
 });
 
 test("sync keeps links local, rejects injected links and preserves v1 chat fields", async () => {

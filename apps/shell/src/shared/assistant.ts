@@ -27,11 +27,12 @@ export const AssistantSessionSchema = z
     id: z.string().uuid(),
     title: z.string().max(100),
     messages: z.array(AssistantMessageSchema).max(100),
-    /** Direct parent on the device that preserved this offline copy. */
-    forkedFrom: z.string().uuid().optional(),
   })
   .strict();
-export type AssistantSession = z.infer<typeof AssistantSessionSchema>;
+export type AssistantSession = z.infer<typeof AssistantSessionSchema> & {
+  /** Direct parent on the detecting device. Not part of stored or synced chat JSON. */
+  forkedFrom?: string;
+};
 const turn = {
   workspace: z.string().regex(/^[a-f0-9]{64}$/),
   seenMessages: z.number().int().min(0).max(100),

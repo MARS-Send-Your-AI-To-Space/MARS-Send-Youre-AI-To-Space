@@ -69,7 +69,7 @@ const snapshot = z
     version: z.literal(1),
     chats: z
       .array(
-        AssistantSessionSchema.omit({ forkedFrom: true }).refine(
+        AssistantSessionSchema.refine(
           (chat) =>
             chat.messages.length > 0 &&
             chat.messages.length % 2 === 0 &&
@@ -352,8 +352,7 @@ export async function openCloud(options: Options) {
         a.id.localeCompare(b.id);
       const parsed = snapshot.safeParse({
         version: 1,
-        // Cloud v1 clients strictly validate chat fields. Keep fork links local.
-        chats: chats.sort(byId).map(({ forkedFrom: _, ...chat }) => chat),
+        chats: chats.sort(byId),
         tasks: [...taskMap.values()].sort(byId),
       });
       if (!parsed.success)
