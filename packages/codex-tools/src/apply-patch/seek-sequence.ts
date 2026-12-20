@@ -84,7 +84,7 @@ function matchesWith(
   lines: readonly string[],
   pattern: readonly string[],
   searchStart: number,
-  normalize: ((text: string) => string) | undefined,
+  normalize: ((text: string, offset: number) => string) | undefined,
   budget: SeekBudget | undefined,
   unique: boolean,
 ): number | null {
@@ -99,7 +99,7 @@ function matchesWith(
         throw new SeekBudgetExceededError();
       }
       const line = lines[i + p] ?? "";
-      if ((normalize ? normalize(line) : line) !== expected[p]) {
+      if ((normalize ? normalize(line, p) : line) !== expected[p]) {
         ok = false;
         break;
       }
@@ -121,7 +121,7 @@ function matchesWith(
  * exact, trailing-whitespace-insensitive, whitespace-insensitive, then with
  * Unicode punctuation normalised, then folded horizontal spacing. With
  * `unique` reject ties at the strongest matching tier. With `literal` only
- * normalize blank lines. With `eof` the end-of-file position is tried
+ * normalize blank context, never a line to be removed. With `eof` the end-of-file position is tried
  * first. An empty pattern matches at `start`; a pattern longer than `lines`
  * never matches. With a `budget`, every line comparison counts against it and
  * `SeekBudgetExceededError` is thrown once it is spent.
@@ -135,7 +135,12 @@ export function seekSequence(
   {
     unique = false,
     literal = false,
-  }: { unique?: boolean; literal?: boolean } = {},
+    blankContext,
+  }: {
+    unique?: boolean;
+    literal?: boolean;
+    blankContext?: ReadonlySet<number>;
+  } = {},
 ): number | null {
   if (pattern.length === 0) {
     return start;
@@ -155,15 +160,18 @@ export function seekSequence(
     unique,
   );
   if (found !== null) return found;
-  if (literal)
+  if (literal) {
+    if (!blankContext?.size) return null;
     return matchesWith(
       lines,
       pattern,
       searchStart,
-      (line) => (/^[ \t]*$/.test(line) ? "" : line),
+      (line, offset) =>
+        blankContext.has(offset) && /^[ \t]*$/.test(line) ? "" : line,
       budget,
       unique,
     );
+  }
   return (
     matchesWith(
       lines,

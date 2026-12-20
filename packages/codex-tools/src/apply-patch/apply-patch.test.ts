@@ -639,6 +639,21 @@ describe("parser leniency", () => {
 });
 
 describe("safe patch retries", () => {
+  test("requires literal whitespace for deleted YAML lines, even with blank context", async () => {
+    const original = {
+      "config.yaml": "message: |\n  first\n     \n  last\n   \n",
+    };
+    const fs = new MemoryFs(original);
+    const patch = (spaces: string) =>
+      `*** Begin Patch\n*** Update File: config.yaml\n@@\n   first\n-${spaces}\n   last\n \n*** End Patch`;
+    expect((await applyPatch(patch(""), fs)).ok).toBe(false);
+    expect(fs.snapshot()).toEqual(original);
+    expect((await applyPatch(patch("     "), fs)).ok).toBe(true);
+    expect(fs.snapshot()).toEqual({
+      "config.yaml": "message: |\n  first\n  last\n   \n",
+    });
+  });
+
   test.each(["README.md", "README"])(
     "keeps spacing normalization outside a blockquote in %s",
     async (path) => {

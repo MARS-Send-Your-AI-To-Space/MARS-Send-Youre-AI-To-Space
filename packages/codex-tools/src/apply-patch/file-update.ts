@@ -99,13 +99,23 @@ function locateReplacements(
     }
     let pattern: readonly string[] = chunk.old_lines;
     let newSlice: readonly string[] = chunk.new_lines;
+    const targetMatch = match.literal
+      ? {
+          ...match,
+          blankContext: new Set(
+            chunk.context_line_indices
+              .filter(([i]) => pattern[i] === "")
+              .map(([i]) => i),
+          ),
+        }
+      : match;
     let found = seekSequence(
       originalLines,
       pattern,
       lineIndex,
       chunk.is_end_of_file,
       budget,
-      match,
+      targetMatch,
     );
     if (
       found === null &&
@@ -122,7 +132,7 @@ function locateReplacements(
         lineIndex,
         true,
         budget,
-        match,
+        targetMatch,
       );
     }
     if (found === null) {
