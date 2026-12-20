@@ -1075,6 +1075,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       throw new ExecutionLimitError();
     checkpoints = runCheckpoints(manager, options.resume, {
       readHooks: options.tools.readHooks === true,
+      redactOutput: clean,
       abort: (error) => controller.abort(error),
       check: (signal) => checkTool(null, signal),
     });
