@@ -67,6 +67,120 @@ test("offline forks are preserved once and stale sends cannot replace a differen
   }
 });
 
+test("two offline devices converge on both branches of one chat after a revision conflict", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mars-reconnect-"));
+  const user = { id: randomUUID(), email: "fixture@example.test" };
+  const chat: AssistantSession = {
+    id: randomUUID(),
+    title: "Shared",
+    messages: turn("First"),
+  };
+  let payload = { version: 1, chats: [chat], tasks: [] };
+  let revision = 1;
+  let offline = false;
+  let staleRead = false;
+  let conflicts = 0;
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (offline) return new Response(null, { status: 503 });
+      const { pathname, searchParams } = new URL(req.url);
+      if (pathname === "/auth/v1/otp") return Response.json({});
+      if (pathname === "/auth/v1/verify")
+        return Response.json({
+          user,
+          access_token: "test-access",
+          refresh_token: "test-refresh",
+          expires_in: 3600,
+        });
+      if (pathname === "/rest/v1/mars_sessions") {
+        if (staleRead) {
+          staleRead = false;
+          return Response.json([]);
+        }
+        if (searchParams.get("revision") === `neq.${revision}`)
+          return Response.json([]);
+        return Response.json([{ revision, payload }]);
+      }
+      if (pathname === "/rest/v1/rpc/mars_save") {
+        const { expected, snapshot } = (await req.json()) as {
+          expected: number;
+          snapshot: typeof payload;
+        };
+        if (expected !== revision) {
+          conflicts++;
+          return Response.json(false);
+        }
+        payload = snapshot;
+        revision++;
+        return Response.json(true);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    async function device(name: string) {
+      const directory = join(root, name);
+      const workspace = createHash("sha256").update(name).digest("hex");
+      const path = join(directory, "assistant-history", `${workspace}.sqlite`);
+      const cloud = await openCloud({
+        directory,
+        origin: gateway.url.origin,
+        publishableKey: "test",
+        workspace: () => ({ workspace: name }),
+        tasks: async () => [],
+      });
+      await cloud({ action: "email", email: user.email });
+      await cloud({ action: "verify", workspace, code: "123456" });
+      expect(await readHistory(path)).toEqual([chat]);
+      return { path, sync: () => cloud({ action: "sync" }) };
+    }
+    const a = await device("a");
+    const b = await device("b");
+    offline = true;
+    const left = { ...chat, messages: [...chat.messages, ...turn("Left")] };
+    const right = { ...chat, messages: [...chat.messages, ...turn("Right")] };
+    await saveTurn(a.path, left, chat.messages.length);
+    await saveTurn(b.path, right, chat.messages.length);
+    expect((await a.sync()).message).toContain("retry");
+    expect((await b.sync()).message).toContain("retry");
+    expect(await readHistory(a.path)).toEqual([left]);
+    expect(await readHistory(b.path)).toEqual([right]);
+
+    offline = false;
+    expect((await a.sync()).message).toContain("Synced");
+    // Simulate B's read completing just before A's save, without timing a race.
+    staleRead = true;
+    const result = await b.sync();
+    expect(result.message).toContain("Synced");
+    expect(conflicts).toBe(1);
+    const fork = result.forks?.[0]?.to;
+    if (!fork) throw new Error("Missing offline branch");
+    expect(fork).not.toBe(chat.id);
+    expect(result.forks).toEqual([{ from: chat.id, to: fork }]);
+    const byId = (x: AssistantSession, y: AssistantSession) =>
+      x.id.localeCompare(y.id);
+    const expected = [
+      left,
+      { ...right, id: fork, title: "Offline copy · Shared" },
+    ].sort(byId);
+    expect(payload.chats).toEqual(expected);
+    expect(revision).toBe(3);
+    for (const client of [a, b, a, b]) {
+      const state = await client.sync();
+      expect(state.message).toContain("Synced");
+      expect(state.forks).toEqual([]);
+      const history = await readHistory(client.path);
+      expect(history.sort(byId)).toEqual(expected);
+    }
+    expect(revision).toBe(3);
+  } finally {
+    gateway.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a remote continuation preserves the original local prefix", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mars-prefix-"));
   try {
