@@ -47,3 +47,4 @@ export {
   KNOWLEDGE_GRAPH_ARTIFACT_KIND,
   normalizeGraph,
 } from "./service";
+export { typeScriptCallGraph } from "./typescript-calls";

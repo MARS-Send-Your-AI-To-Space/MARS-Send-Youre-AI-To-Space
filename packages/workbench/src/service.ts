@@ -237,6 +237,8 @@ export interface WorkbenchServiceOptions {
   research?: WorkbenchResearchOptions;
   /** Background browser worker and control plane; sessions get no browser tools without it. */
   browser?: WorkbenchBrowserOptions;
+  /** Desktop-only read projection, not a model tool. */
+  localTypeScriptGraph?: boolean;
   /** Pinned graphify CLI (argv prefix); sessions get no graph tools without it. */
   knowledgeGraph?: {
     command: string[];
@@ -727,6 +729,7 @@ export async function createWorkbenchService(
       ...(research ? { research } : {}),
       ...(browser ? { browser } : {}),
       ...(knowledgeGraph ? { knowledgeGraph } : {}),
+      localTypeScriptGraph: !remoteProvider && !!options.localTypeScriptGraph,
       ...(options.conventions ? { conventions: options.conventions } : {}),
       hostPrivateRoots: [
         memoryRoot,

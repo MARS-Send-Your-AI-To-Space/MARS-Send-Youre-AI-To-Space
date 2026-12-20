@@ -1,4 +1,5 @@
 import { h, type ShellDocument, type ShellElement } from "./dom";
+import { callerImpact, renderCallerImpact } from "./knowledge-impact";
 import { knowledgeSvg as svg } from "./knowledge-svg";
 import { untrusted } from "./untrusted";
 import type { ShellState } from "./view";
@@ -13,12 +14,19 @@ type KnowledgeState = Pick<
   | "eventsError"
 >;
 
-type Node = { id: string; label: string; kind: string; detail: string };
+type Node = {
+  id: string;
+  label: string;
+  kind: string;
+  detail: string;
+  file?: string | null;
+};
 type Edge = {
   source: string;
   target: string;
   relation: string;
   confidence: string;
+  line?: number | undefined;
 };
 
 export type KnowledgeViewState = {
@@ -27,6 +35,8 @@ export type KnowledgeViewState = {
   selectedId?: string | undefined;
   zoom?: number;
   pendingTaskId?: string;
+  selectedSymbol?: string;
+  lastRefresh?: string;
 };
 
 /** Project source data into a display graph without inferring semantic links. */
@@ -41,7 +51,8 @@ export function knowledgeData(state: KnowledgeState): {
     id: `code:${node.id}`,
     label: node.label,
     kind: node.kind,
-    detail: `${node.label}\n${node.source_file ?? "No source file recorded"}\nWorkspace revision ${graph?.revision ?? "unknown"}\nDerived code evidence · not authoritative memory`,
+    file: node.source_file,
+    detail: `${node.label}\n${node.source_file ?? "No source file recorded"}${node.line ? `:${node.line}` : ""}\nWorkspace revision ${graph?.revision ?? "unknown"}\nDerived code evidence · not authoritative memory`,
   }));
   const edges: Edge[] = (graph?.edges ?? []).map((edge) => ({
     ...edge,
@@ -137,6 +148,23 @@ export function renderKnowledge(
     query: "",
     kind: "all",
   };
+  const task = state.selectedTask;
+  const files =
+    !view.pendingTaskId && map?.graph.state === "ready"
+      ? map.graph.typescript_files
+      : undefined;
+  const byId = new Map(data.nodes.map((node) => [node.id, node]));
+  const symbolKey = (node: Node) =>
+    JSON.stringify([
+      task?.scope,
+      task?.session_id,
+      task?.task_id,
+      node.file,
+      node.label,
+    ]);
+  const memoryStatus = map?.memory
+    ? `frozen at launch revision ${map.memory.revision}${map.memory.omitted_entries ? ` · ${map.memory.omitted_entries} memory entries omitted at launch` : ""}`
+    : "not loaded at launch";
   const search = h(doc, "input", {
     type: "search",
     placeholder: "Find a memory, file, or symbol…",
@@ -196,6 +224,24 @@ export function renderKnowledge(
   });
   controls.append(...zoomButtons);
   let selected = view.selectedId;
+  if (files !== undefined && view.selectedSymbol) {
+    const matches = data.nodes.filter(
+      (node) =>
+        node.kind === "symbol" && symbolKey(node) === view.selectedSymbol,
+    );
+    selected = matches.length === 1 ? matches[0]?.id : undefined;
+  }
+  const selectRelated = (id: string) => {
+    selected = id;
+    search.value = "";
+    filter.value = "all";
+    view.query = "";
+    view.kind = "all";
+    draw();
+    Array.from(list.querySelectorAll("[data-focus-key]"))
+      .find((button) => button.getAttribute("data-knowledge-list-node") === id)
+      ?.focus({ preventScroll: true });
+  };
   const draw = () => {
     const focus = doc.activeElement?.getAttribute("data-focus-key");
     const query = (search.value ?? "").toLowerCase();
@@ -214,6 +260,13 @@ export function renderKnowledge(
     );
     if (!shown.some((node) => node.id === selected)) selected = shown[0]?.id;
     view.selectedId = selected;
+    const chosen = byId.get(selected ?? "");
+    const impact =
+      files !== undefined && chosen?.kind === "symbol"
+        ? callerImpact(data.edges, chosen.id)
+        : undefined;
+    if (impact && chosen) view.selectedSymbol = symbolKey(chosen);
+    else if (!view.pendingTaskId) delete view.selectedSymbol;
     summary.textContent = `${shown.length} of ${data.nodes.length} nodes · ${edges.length} visible relationships${matches.length > 70 ? " · refine search to see more" : ""}`;
     const positions = new Map(
       shown.map((node, i) => {
@@ -248,6 +301,7 @@ export function renderKnowledge(
       ...edges.map((edge) => {
         const a = positions.get(edge.source);
         const b = positions.get(edge.target);
+        const route = impact?.get(edge.source)?.edge === edge;
         return svg(
           doc,
           "line",
@@ -256,9 +310,16 @@ export function renderKnowledge(
             y1: a?.y ?? 0,
             x2: b?.x ?? 0,
             y2: b?.y ?? 0,
-            class: `graph-edge ${edge.source === selected || edge.target === selected ? "connected" : ""} confidence-${edge.confidence.toLowerCase()}`,
+            class: `graph-edge ${route ? "caller-path" : edge.source === selected || edge.target === selected ? "connected" : ""} confidence-${edge.confidence.toLowerCase()}`,
           },
-          svg(doc, "title", {}, `${edge.relation} · ${edge.confidence}`),
+          svg(
+            doc,
+            "title",
+            {},
+            files !== undefined && edge.relation === "calls"
+              ? `${byId.get(edge.source)?.label} calls ${byId.get(edge.target)?.label}`
+              : `${edge.relation} · ${edge.confidence}`,
+          ),
         );
       }),
       ...shown.map((node) => {
@@ -267,7 +328,7 @@ export function renderKnowledge(
           doc,
           "g",
           {
-            class: `graph-node node-${node.kind}${selected === node.id ? " active" : ""}`,
+            class: `graph-node node-${node.kind}${selected === node.id ? " active" : ""}${impact?.has(node.id) ? " affected" : ""}`,
             role: "button",
             tabindex: 0,
             "aria-label": `Inspect ${node.label}`,
@@ -312,41 +373,47 @@ export function renderKnowledge(
             "No matching knowledge. Try another search or type.",
           ),
     );
-    const chosen = data.nodes.find((node) => node.id === selected);
+    const related = data.edges.filter(
+      (edge) =>
+        edge.source === selected || (!impact && edge.target === selected),
+    );
     inspector.replaceChildren(
       h(doc, "p", { class: "eyebrow" }, chosen?.kind ?? "Knowledge"),
       h(doc, "h2", {}, chosen ? "Source details" : "No matching nodes"),
       ...(chosen
         ? [
             untrusted(doc, chosen.detail, "knowledge evidence"),
-            h(doc, "h3", {}, "Relationships"),
-            ...data.edges
-              .filter(
-                (edge) => edge.source === selected || edge.target === selected,
-              )
-              .slice(0, 30)
-              .map((edge) => {
-                const other = data.nodes.find(
-                  (node) =>
-                    node.id ===
-                    (edge.source === selected ? edge.target : edge.source),
-                );
-                const button = h(
-                  doc,
-                  "button",
-                  { type: "button", class: "related-node" },
-                  `${edge.relation} → ${other?.label ?? "Unknown"} · ${edge.confidence.toLowerCase()}`,
-                );
-                button.addEventListener("click", () => {
-                  selected = other?.id;
-                  search.value = "";
-                  filter.value = "all";
-                  view.query = "";
-                  view.kind = "all";
-                  draw();
-                });
-                return button;
-              }),
+            ...(impact
+              ? [renderCallerImpact(doc, impact, byId, selectRelated)]
+              : []),
+            ...(related.length
+              ? [
+                  h(
+                    doc,
+                    "h3",
+                    {},
+                    files !== undefined && chosen.file
+                      ? "Calls"
+                      : "Relationships",
+                  ),
+                ]
+              : []),
+            ...related.slice(0, 30).map((edge) => {
+              const other = byId.get(
+                edge.source === selected ? edge.target : edge.source,
+              );
+              const button = h(
+                doc,
+                "button",
+                { type: "button", class: "related-node" },
+                files !== undefined && chosen.file
+                  ? `${other?.label ?? "Unknown"} · line ${edge.line ?? "unknown"}`
+                  : `${edge.relation} → ${other?.label ?? "Unknown"} · ${edge.confidence.toLowerCase()}`,
+              );
+              if (other)
+                button.addEventListener("click", () => selectRelated(other.id));
+              return button;
+            }),
           ]
         : [h(doc, "p", { class: "muted" }, "Try a different type or search.")]),
     );
@@ -395,9 +462,39 @@ export function renderKnowledge(
     doc,
     "button",
     { type: "button", "data-focus-key": "knowledge-refresh" },
-    "Refresh",
+    files !== undefined ? "Re-index" : "Refresh",
   );
   refresh.addEventListener("click", () => state.onRefresh?.());
+  // The desktop already polls task revisions. Reinspect only a mounted, superseded snapshot.
+  const newer =
+    files !== undefined &&
+    task &&
+    state.tasks.find(
+      (latest) =>
+        latest.task_id === task.task_id &&
+        latest.session_id === task.session_id &&
+        latest.scope.owner_id === task.scope.owner_id &&
+        latest.scope.project_id === task.scope.project_id &&
+        latest.scope.workspace_id === task.scope.workspace_id &&
+        latest.revision > task.revision,
+    );
+  if (newer)
+    queueMicrotask(() => {
+      const revision = JSON.stringify([
+        newer.scope,
+        newer.task_id,
+        newer.session_id,
+        newer.revision,
+      ]);
+      if (
+        "isConnected" in refresh &&
+        refresh.isConnected &&
+        view.lastRefresh !== revision
+      ) {
+        view.lastRefresh = revision;
+        state.onRefresh?.();
+      }
+    });
   draw();
   return h(
     doc,
@@ -440,7 +537,9 @@ export function renderKnowledge(
       { class: "source-note" },
       view.pendingTaskId
         ? "Waiting for the selected session’s knowledge."
-        : `Code graph: ${map?.graph.state.replaceAll("_", " ") ?? "unavailable"} · Memory: ${map?.memory ? `frozen at launch revision ${map.memory.revision}` : "not loaded at launch"}${map?.graph.truncated ? " · graph is bounded; search applies to loaded nodes" : ""}${map?.memory?.omitted_entries ? ` · ${map.memory.omitted_entries} memory entries omitted at launch` : ""}. This is a read-only view; a graph is not a memory writer.`,
+        : files !== undefined
+          ? `Local TypeScript · ${files} ${files === 1 ? "file" : "files"}${map?.graph.truncated ? " · partial index" : ""} · Memory: ${memoryStatus}. Select a function to see callers. Method and dynamic calls are omitted. Re-index after workspace edits.`
+          : `Code graph: ${map?.graph.state.replaceAll("_", " ") ?? "unavailable"} · Memory: ${memoryStatus}${map?.graph.truncated ? " · graph is bounded; search applies to loaded nodes" : ""}. This is a read-only view; a graph is not a memory writer.`,
     ),
     state.eventsError
       ? h(doc, "p", { role: "alert" }, state.eventsError)
@@ -466,12 +565,21 @@ export function renderKnowledge(
             doc,
             "section",
             { class: "knowledge-empty", "data-knowledge-empty": "true" },
-            h(doc, "h2", {}, "Knowledge starts with real work."),
+            h(
+              doc,
+              "h2",
+              {},
+              files !== undefined
+                ? "No indexed functions"
+                : "Knowledge starts with real work.",
+            ),
             h(
               doc,
               "p",
               { class: "muted" },
-              "Select a session launched with read access and saved memory, or ask MARS to build its code graph. Unbuilt and stale graphs are never replaced with sample nodes.",
+              files !== undefined
+                ? "Re-index after adding a named TypeScript function or a const arrow function to this session’s workspace."
+                : "Select a session launched with read access and saved memory, or ask MARS to build its code graph. Unbuilt and stale graphs are never replaced with sample nodes.",
             ),
           ),
   );

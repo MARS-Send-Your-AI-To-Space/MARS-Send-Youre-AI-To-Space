@@ -212,6 +212,7 @@
         "@mars/context": "workspace:*",
         "@mars/contracts": "workspace:*",
         "@mars/execution": "workspace:*",
+        "typescript": "5.9.3",
         "zod": "3.25.76",
       },
     },

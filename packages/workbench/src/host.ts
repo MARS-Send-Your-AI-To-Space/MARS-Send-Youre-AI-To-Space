@@ -64,6 +64,7 @@ import {
   selectEditFormat,
   selectExecutionModel,
 } from "@mars/execution";
+import { typeScriptCallGraph } from "@mars/knowledge-graph";
 import type { StatusReport } from "@mars/memory-vault";
 import type { ModelProviderRegistry } from "@mars/providers";
 import {
@@ -322,6 +323,7 @@ export interface WorkbenchHostOptions {
   watch?: WorkbenchWatch;
   /** Host-owned derived code knowledge graph; tools and launch summaries are bound per task. */
   knowledgeGraph?: WorkbenchKnowledgeGraph;
+  localTypeScriptGraph?: boolean;
   /** Repository conventions (instruction files, skill folders, hooks, slash commands, apply_patch). */
   conventions?: WorkbenchConventions;
   hostPrivateRoots?: string[];
@@ -3245,25 +3247,34 @@ export async function createWorkbenchHost(
             text: memoryText,
             omitted_entries: launch.memory.omitted_entries,
           };
-        if (options.knowledgeGraph) {
+        if (options.knowledgeGraph || options.localTypeScriptGraph) {
           try {
             const workspace = await options.workspace.reopen(context, taskId);
-            if (workspace.workspace_id !== launch.workspace.workspace_id)
+            if (
+              workspace.workspace_id !== launch.workspace.workspace_id ||
+              workspace.provider !== launch.workspace.provider
+            ) {
+              contextMap.graph.state = "stale";
               throw new WorkbenchError("conflict");
-            const found = await options.knowledgeGraph.lookup(
-              graphBinding(
-                context,
-                taskId,
-                launch.cwd,
-                workspace,
-                launch.approvals,
-              ),
+            }
+            const binding = graphBinding(
+              context,
+              taskId,
+              options.knowledgeGraph
+                ? launch.cwd
+                : await options.workspace.cwd(context, workspace),
+              workspace,
+              launch.approvals,
             );
+            const found = options.knowledgeGraph
+              ? await options.knowledgeGraph.lookup(binding)
+              : await typeScriptCallGraph(binding);
             if (found.status !== "ready") contextMap.graph.state = found.status;
             if (found.status === "ready") {
               const graph = found.artifact;
               const current = await options.workspace.reopen(context, taskId);
               if (
+                workspace.provider !== current.provider ||
                 graph.workspace.workspace_id !== current.workspace_id ||
                 graph.workspace.revision !== current.revision
               ) {
@@ -3282,25 +3293,46 @@ export async function createWorkbenchHost(
               const edges = graph.edges.filter(
                 (edge) => ids.has(edge.source) && ids.has(edge.target),
               );
+              const typescript = "typescript_files" in graph;
               contextMap.graph = {
                 state: "ready",
                 revision: publicText(graph.workspace.revision),
-                nodes: nodes.map(({ id, label, kind, source_file }) => ({
-                  id: ids.get(id) ?? "",
-                  label: publicText(label),
-                  kind,
-                  source_file:
-                    source_file === null ? null : publicText(source_file),
-                })),
+                ...(typescript
+                  ? { typescript_files: graph.typescript_files }
+                  : {}),
+                nodes: nodes.map(
+                  ({ id, label, kind, source_file, source_location }) => ({
+                    id: ids.get(id) ?? "",
+                    label: publicText(label),
+                    kind,
+                    ...(typescript && source_location
+                      ? { line: Number(source_location) }
+                      : {}),
+                    source_file:
+                      source_file === null ? null : publicText(source_file),
+                  }),
+                ),
                 edges: edges
                   .slice(0, 360)
-                  .map(({ source, target, relation, confidence }) => ({
-                    source: ids.get(source) ?? "",
-                    target: ids.get(target) ?? "",
-                    relation: publicText(relation),
-                    confidence,
-                  })),
+                  .map(
+                    ({
+                      source,
+                      target,
+                      relation,
+                      confidence,
+                      source_location,
+                    }) => ({
+                      source: ids.get(source) ?? "",
+                      target: ids.get(target) ?? "",
+                      relation: publicText(relation),
+                      confidence,
+                      ...(typescript && source_location
+                        ? { line: Number(source_location) }
+                        : {}),
+                    }),
+                  ),
                 truncated:
+                  !graph.complete ||
                   nodes.length < graph.nodes.length ||
                   edges.length > 360 ||
                   edges.length < graph.edges.length,

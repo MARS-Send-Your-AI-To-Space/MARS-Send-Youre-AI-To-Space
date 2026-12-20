@@ -160,6 +160,119 @@ test("search, type filtering, selection, relationships and zoom work without los
   expect(view.textContent).toContain("No matching knowledge");
 });
 
+async function callFixture() {
+  const state = await populated();
+  const graph = state.selectedTask?.context_map?.graph;
+  if (!graph) throw new Error("Missing fixture graph");
+  graph.typescript_files = 5;
+  graph.nodes = ["parse", "save", "load", "app", "outside", "helper"].map(
+    (label, index) => ({
+      id: label,
+      label,
+      kind: "symbol",
+      source_file: `src/${label}.ts`,
+      line: index + 1,
+    }),
+  );
+  graph.edges = [
+    ["save", "parse"],
+    ["load", "save"],
+    ["app", "load"],
+    ["outside", "app"],
+    ["parse", "helper"],
+    ["parse", "save"],
+  ].map(([source = "", target = ""], index) => ({
+    source,
+    target,
+    relation: "calls",
+    confidence: "EXTRACTED",
+    line: index + 11,
+  }));
+  return { state, graph };
+}
+
+test("edit impact follows incoming calls across filters, caps depth, and navigates cycles", async () => {
+  const { state, graph } = await callFixture();
+  graph.truncated = true;
+  const doc = new MiniDocument();
+  const view = renderKnowledge(doc, state) as MiniElement;
+  doc.root.append(view);
+  expect(view.textContent).toContain("partial index");
+  expect(
+    findAll(
+      view,
+      (node) => node.getAttribute("class")?.includes("caller-path") ?? false,
+    ),
+  ).toHaveLength(3);
+  expect(view.textContent).toContain("frozen at launch revision 3");
+  expect(
+    findAll(
+      view,
+      (node) => node.getAttribute("class")?.includes(" affected") ?? false,
+    ),
+  ).toHaveLength(3);
+  const search = find(view, "aria-label", "Search knowledge graph");
+  search.value = "parse";
+  search.dispatch("input");
+  const impact = find(view, "aria-label", "Edit impact");
+  expect(impact.textContent).toContain("1 direct · 2 indirect");
+  expect(impact.textContent).toContain("src/save.ts:11");
+  expect(impact.textContent).toContain("3 hops via load");
+  expect(impact.textContent).not.toContain("outside");
+  expect(impact.textContent).not.toContain("helper");
+  find(impact, "data-caller", "code:load").click();
+  expect(search.value).toBe("");
+  expect(state.knowledge?.selectedId).toBe("code:load");
+  expect(find(view, "aria-label", "Knowledge details").textContent).toContain(
+    "src/load.ts:3",
+  );
+  expect(find(view, "aria-label", "Edit impact").textContent).toContain(
+    "src/app.ts:13",
+  );
+});
+
+test("auto re-index is mounted and revision scoped, keeping a unique function across id shifts", async () => {
+  const { state, graph } = await callFixture();
+  const task = state.selectedTask;
+  if (!task || !state.knowledge) throw new Error("Missing task");
+  state.tasks = [{ ...task, revision: task.revision + 1 }];
+  let refreshes = 0;
+  state.onRefresh = () => {
+    refreshes++;
+  };
+  const doc = new MiniDocument();
+  const mount = () => {
+    const view = renderKnowledge(doc, state) as MiniElement;
+    Object.assign(find(view, "data-focus-key", "knowledge-refresh"), {
+      isConnected: true,
+    });
+    return view;
+  };
+  renderKnowledge(doc, state);
+  await Promise.resolve();
+  expect(refreshes).toBe(0);
+  const view = mount();
+  await Promise.resolve();
+  expect(refreshes).toBe(1);
+  find(view, "data-knowledge-list-node", "code:load").click();
+  delete state.knowledge.selectedId;
+  graph.nodes = graph.nodes.map((n) => ({ ...n, id: `new-${n.id}` }));
+  graph.edges = [];
+  const refreshed = mount();
+  await Promise.resolve();
+  expect(refreshes).toBe(1);
+  expect(state.knowledge).toMatchObject({ selectedId: "code:new-load" });
+  expect(find(refreshed, "aria-label", "Edit impact").textContent).toContain(
+    "No callers found",
+  );
+  find(refreshed, "data-focus-key", "knowledge-refresh").click();
+  expect(refreshes).toBe(2);
+  delete graph.typescript_files;
+  expect(mount().textContent).not.toContain("Edit impact");
+  graph.state = "stale";
+  expect(mount().textContent).not.toContain("src/load.ts");
+});
+
 test("knowledge navigation and session selection stay in the knowledge section", async () => {
   const data = await loadFixtureData();
   const doc = new MiniDocument();
