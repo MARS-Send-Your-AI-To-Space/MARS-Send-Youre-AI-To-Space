@@ -40,6 +40,12 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
   const known = ["opaque.canary", "opaque.canary.long"];
   expect(redactSecrets("see opaque.canary.long", known)).toBe("see [redacted]");
+  expect(redactSecrets("Password: example host: db.test port: 443")).toBe(
+    "Password: [redacted] host: db.test port: 443",
+  );
+  expect(redactSecrets("+config: {password: example}")).toBe(
+    "+config: {password: [redacted]}",
+  );
   for (const text of [
     "task-abcdefghijklmnop",
     "the token budget is fine",
@@ -48,10 +54,35 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
     "basic checks",
     "Implement Bearer authentication",
     "Document Basic authentication",
+    "Setup:\nAPI key: not required\nAccess token: not configured.",
+    "Password: [redacted] (disabled by policy)",
+    "**Password:** [redacted]",
     "OPENAI_API_KEY is unset",
   ]) {
     expect(redactSecrets(text)).toBe(text);
   }
+});
+
+test("complete cookie headers and PEM blocks are scrubbed before field matching", () => {
+  const cookie = 'Cookie: id="opaque-canary"; second=more-canary';
+  const pem =
+    "-----BEGIN PRIVATE KEY-----\nopaque-canary\n-----END PRIVATE KEY-----";
+  for (const text of [
+    cookie,
+    "Set-" + cookie,
+    "Password: " + pem,
+    "Password: example " + pem,
+  ]) {
+    const safe = redactSecrets(text + "\nNext: ok");
+    expect(safe).not.toContain("canary");
+    expect(safe).toContain("\nNext: ok");
+    expect(redactSecrets(safe)).toBe(safe);
+  }
+  const json = redactSecrets(JSON.stringify({ message: cookie, safe: true }));
+  expect(JSON.parse(json)).toEqual({
+    message: "Cookie: [redacted]",
+    safe: true,
+  });
 });
 
 test("redaction preserves JSON and surrounding diagnostics, including repeated scrubbing", () => {

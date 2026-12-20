@@ -3,8 +3,9 @@ import { SECRET_TOKEN_PATTERNS } from "./secret-shapes";
 const MASK = "[redacted]";
 // Display boundaries also see quoted JSON, CLI arguments, URLs and provider
 // formats not covered by the cross-language publishability policy.
+const privateKey =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const tokens = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   ...SECRET_TOKEN_PATTERNS.map((p) => new RegExp(p.source, p.flags + "g")),
   /(?<![a-z0-9])(?:sk-|xai-|gsk_|AIza|nvapi-|hf_|glpat-|npm_|csk-)[a-z0-9_-]{16,}/gi,
   /\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+/gi,
@@ -24,6 +25,58 @@ const assignment = new RegExp(
   String.raw`((?:(?:\b|_)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
+const negatedStatus =
+  /^not[ \t]+(?:required|needed|configured|set|provided)\.?[ \t]*(?:\r?\n|$)/i;
+
+function maskCookies(text: string) {
+  if (!/\bcookie:/i.test(text)) return text;
+  // A header occupies the whole line, or the remainder of a JSON string.
+  return text.replace(
+    /"(?:[^"\\\r\n]|\\.)*"|(\bcookie:[ \t]*)[^\r\n]*/gi,
+    (match, header: string | undefined) =>
+      header
+        ? header + MASK
+        : match.replace(/(\bcookie:[ \t]*).*"$/i, '$1[redacted]"'),
+  );
+}
+
+function maskAssignments(text: string) {
+  let out = "";
+  let cursor = 0;
+  let passphrase = false;
+  // Only extend an unquoted password through the gap before the next
+  // assignment. Its label and value must be processed together.
+  function gap(end: number) {
+    const between = text.slice(cursor, end);
+    if (!passphrase || /^[\s*_]*$/.test(between)) return between;
+    const boundary = between.search(
+      /[\r\n"\\<>}]|[,;]?[ \t,;][\w.-]+[ \t]*[:=]/,
+    );
+    if (boundary >= 0) return between.slice(boundary);
+    return end < text.length ? " " : "";
+  }
+  for (const match of text.matchAll(assignment)) {
+    const [raw, prefix, value] = match;
+    if (!prefix || !value) continue;
+    out += gap(match.index);
+    cursor = match.index + raw.length;
+    passphrase = false;
+    if (
+      prefix.includes(":") &&
+      negatedStatus.test(text.slice(match.index + prefix.length))
+    ) {
+      out += raw;
+      continue;
+    }
+    const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
+    out += prefix + quote + MASK + quote;
+    passphrase =
+      !quote &&
+      value !== MASK &&
+      /(?:password|passwd)[*_]{0,2}\s*:/i.test(prefix);
+  }
+  return out + gap(text.length);
+}
 
 export function isCredentialField(name: string) {
   return sensitiveField.test(name);
@@ -42,41 +95,17 @@ export function redactSecrets(
   known: readonly string[] = [],
 ): string {
   if (!text) return text;
-  let out = text;
+  let out = maskCookies(text.replace(privateKey, MASK));
   for (const value of known.length > 1
     ? known.toSorted((a, b) => b.length - a.length)
     : known) {
     out = maskLiteral(out, value);
   }
-  out = out
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@")
-    .replace(/(\bcookie:\s*)[^\r\n"']+/gi, "$1[redacted]")
-    .replace(
-      assignment,
-      (
-        match,
-        prefix: string,
-        value: string,
-        offset: number,
-        source: string,
-      ) => {
-        // A negated requirement is prose, not a credential assignment.
-        if (
-          prefix.includes(":") &&
-          /^not$/i.test(value) &&
-          /^\s+(?:required|needed|configured|set|provided)\b/i.test(
-            source.slice(offset + match.length),
-          )
-        )
-          return match;
-        const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
-        return prefix + quote + MASK + quote;
-      },
-    )
-    .replace(
-      /\b(?:Bearer\s+(?!(?:authentication|auth|tokens?)(?![a-z0-9._~+/=-]))[a-z0-9._~+/=-]+|Basic\s+(?!authentication(?![a-z0-9._~+/=-]))[a-z0-9._~+/=-]{8,})/gi,
-      MASK,
-    );
+  out = out.replace(/(https?:\/\/)[^/\s@]+@/gi, "$1[redacted]@");
+  out = maskAssignments(out).replace(
+    /\b(?:Bearer\s+(?!(?:authentication|auth|tokens?)(?![a-z0-9._~+/=-]))[a-z0-9._~+/=-]+|Basic\s+(?!authentication(?![a-z0-9._~+/=-]))[a-z0-9._~+/=-]{8,})/gi,
+    MASK,
+  );
   for (const pattern of tokens) out = out.replace(pattern, MASK);
   return out;
 }
