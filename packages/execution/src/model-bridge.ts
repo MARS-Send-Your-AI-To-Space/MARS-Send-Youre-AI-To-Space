@@ -4,6 +4,7 @@ import {
   type ChatRequest,
   exceedsUsd,
   type ModelConfig,
+  remainingUsd,
 } from "@mars/contracts";
 import {
   type ModelProviderRegistry,
@@ -303,13 +304,12 @@ export function createModelBridge(options: ModelBridgeOptions) {
         // Reserve conservatively before dispatch; retain reservations after ambiguous failures.
         const inputAllowance =
           (request === fullRequest ? fullBytes : jsonBytes(request)) + 512;
-        const maxTokens = Math.min(
+        let maxTokens = Math.min(
           outputCap,
           streamOptions?.maxTokens ?? outputCap,
           remaining - inputAllowance,
           selected.capabilities.contextWindow - inputAllowance,
         );
-        if (maxTokens <= 0) throw new ExecutionLimitError();
         const inputRate = selected.pricing.free
           ? 0
           : selected.pricing.inputPerMTokUsd;
@@ -318,6 +318,18 @@ export function createModelBridge(options: ModelBridgeOptions) {
           : selected.pricing.outputPerMTokUsd;
         if (inputRate === undefined || outputRate === undefined)
           throw new ExecutionLimitError();
+        // Freed input space can buy fewer tokens when output costs more.
+        if (request !== fullRequest && outputRate > 0) {
+          const replyUsd = remainingUsd(
+            budget.max_usd,
+            ledger.reserved_usd + (inputAllowance * inputRate) / 1_000_000,
+          );
+          maxTokens = Math.min(
+            maxTokens,
+            Math.floor((replyUsd * 1_000_000) / outputRate),
+          );
+        }
+        if (maxTokens <= 0) throw new ExecutionLimitError();
         const reservedCost =
           (inputAllowance * inputRate + maxTokens * outputRate) / 1_000_000;
         if (exceedsUsd(ledger.reserved_usd + reservedCost, budget.max_usd))

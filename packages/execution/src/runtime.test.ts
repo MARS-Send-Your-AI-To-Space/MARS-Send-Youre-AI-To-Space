@@ -1655,6 +1655,61 @@ test("an oversized command result is compacted for dispatch without rewriting th
   }
 }, 30000);
 
+test("compaction cannot spend freed input space on an unaffordable paid reply", async () => {
+  const f = await fixture(4096);
+  const selected = selectExecutionModel(f.registry, "fixture/paid");
+  const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+  const ledger: BudgetLedger = {
+    deadline: Date.now() + 60_000,
+    reserved_tokens: 0,
+    reserved_usd: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+  };
+  const budget = { ...f.task.budget, max_usd: 0.008 };
+  const reservations: number[] = [];
+  const replies: number[] = [];
+  try {
+    const bridge = createModelBridge({
+      registry: f.registry,
+      env: f.env,
+      selected,
+      budget,
+      ledger,
+      signal: new AbortController().signal,
+      persistLedger: async () => undefined,
+      sharedBudget: {
+        reserve: async ({ usd }) => {
+          reservations.push(usd);
+        },
+        record: async () => undefined,
+      },
+      fetch: async (_url, init) => {
+        replies.push(JSON.parse(String(init?.body)).max_tokens);
+        return replies.length === 1
+          ? sse({ content: "x".repeat(3000) }, "stop", 1000)
+          : sse({ content: "Done." });
+      },
+    });
+    const user = { role: "user" as const, content: "Continue.", timestamp: 1 };
+    const previous = await bridge(model, { messages: [user] }).result();
+    expect(previous.stopReason).toBe("stop");
+    const context = { messages: [user, previous, user] };
+    const next = await bridge(model, context).result();
+    expect(next.stopReason).toBe("stop");
+    expect(replies[1]).toBeGreaterThan(2000);
+    expect(replies[1]).toBeLessThan(3000);
+    expect(reservations[1]).toBeLessThanOrEqual(budget.max_usd);
+    expect(reservations[1]).toBeGreaterThan(budget.max_usd - 2 / 1_000_000);
+    ledger.reserved_usd = budget.max_usd;
+    expect((await bridge(model, context).result()).stopReason).toBe("error");
+    expect(replies).toHaveLength(2);
+    expect(reservations).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("pre-dispatch reservation and persistence failure fail closed without provider calls", async () => {
   const f = await fixture();
   let calls = 0;
