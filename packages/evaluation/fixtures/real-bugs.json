@@ -1,6 +1,6 @@
 {
   "schema": "mars.real-bug-suite/v1",
-  "split_id": "mars-real-bug-v1",
+  "split_id": "mars-real-bug-v2",
   "tasks": [
     {
       "task_id": "unicode-lines",
@@ -92,6 +92,125 @@
       "parent": "55ce42dc3b6f786ed9d4e38633cc5cfe3622a526",
       "fix": "d2eba0374a452c2b18fe188b04527e22bda3548c",
       "request": "Iterating over interpose with an empty sequence should produce no values rather than raising. Preserve behavior for nonempty sequences."
+    },
+    {
+      "task_id": "array-null-wrapper",
+      "repository": "underscore",
+      "parent": "41baf26cd9777ce93b3dcd5d821ddc3ad3f85be1",
+      "fix": "a63d54c70434e6e06d073708210b6ec6dcf8a312",
+      "request": "Underscore’s wrapped array mutators and accessors should preserve null and undefined instead of throwing. Keep chain behavior and ordinary arrays working."
+    },
+    {
+      "task_id": "array-end-count",
+      "repository": "underscore",
+      "parent": "3cd55ea9b40044b34bfe1ad90c25eb3ac777b158",
+      "fix": "5a55dd13edd148718a0a0177d711b71b5887d3da",
+      "request": "When _.first or _.last is asked for a count from an empty or null array, return an empty array. Without a count keep returning undefined."
+    },
+    {
+      "task_id": "distinct-iteratee",
+      "repository": "underscore",
+      "parent": "65e18d477caacaff9826dbe6c0247478577567fe",
+      "fix": "b2f532be3c7c0fc4dd4883cdf2f121718273e9dc",
+      "request": "_.uniq loses track of duplicates on sorted input when the iteratee maps nonadjacent elements to the same key. Keep only the first element for each computed key and respect the iteratee context."
+    },
+    {
+      "task_id": "invoke-receiver",
+      "repository": "underscore",
+      "parent": "942ef738761a721edf811378654673f10fd6cac8",
+      "fix": "d3a1020d9d61b99d5dbe182ab240010dd6370375",
+      "request": "_.invoke must look up named and nested methods on each collection item and call them with their own receiver, even when implementations differ. Preserve direct function arguments."
+    },
+    {
+      "task_id": "symbol-isnan",
+      "repository": "underscore",
+      "parent": "1e68f06610fa4ecb7f2c45d1eb2ad0173d6a2cc1",
+      "fix": "e1741aba46db0a24c45a8aec8f05414fa3c2c73d",
+      "request": "_.isNaN should return false for symbols rather than throwing, while still recognizing both primitive and boxed NaN."
+    },
+    {
+      "task_id": "astral-to-array",
+      "repository": "underscore",
+      "parent": "60e0188892e8f9dd410abefa58ffe7788e9ae4fe",
+      "fix": "0ac891e64dbbdb56c9279586cf4ce596746f5c51",
+      "request": "Converting a string with _.toArray should preserve characters outside the BMP instead of splitting their UTF-16 surrogate pairs. Keep isolated surrogates and normal array behavior."
+    },
+    {
+      "task_id": "nan-search-offset",
+      "repository": "underscore",
+      "parent": "869257551e235c487346d7076c691734e3a54e56",
+      "fix": "eade422174c8eaf5f54af68f48bce701cf7674cc",
+      "request": "Searching for NaN with _.indexOf and a starting index should return the absolute position in the original array, or -1 if not found."
+    },
+    {
+      "task_id": "last-index-inclusive",
+      "repository": "underscore",
+      "parent": "b8d967eb8ef11b2e09f36e299df1c1bfa6483864",
+      "fix": "d800b258f354090f0d689ad614600d1afafc9297",
+      "request": "_.lastIndexOf should include the element at a nonnegative starting index in its search. Keep the existing handling of negative and oversized indices."
+    },
+    {
+      "task_id": "compare-array-length",
+      "repository": "cJSON",
+      "parent": "b9cc911831b0b3e1bb72f142389428e59f882b38",
+      "fix": "569aa060c6319fb24ab21bbf699aad2c40f454c1",
+      "request": "cJSON_Compare treats a JSON array and its strict prefix as equal. Require the same length and recursively equal elements in the same order."
+    },
+    {
+      "task_id": "compare-object-keys",
+      "repository": "cJSON",
+      "parent": "569aa060c6319fb24ab21bbf699aad2c40f454c1",
+      "fix": "03ba72faec115160d1f3aea5582d9b6af5d3e473",
+      "request": "cJSON_Compare should not consider an object equal to a strict superset of its members. Keep key order irrelevant and respect the case-sensitive flag, including in nested objects."
+    },
+    {
+      "task_id": "object-replacement-name",
+      "repository": "cJSON",
+      "parent": "3efee9fda833bfe2b9627b1ba2690553fa656ad5",
+      "fix": "9ecc96878f4a57bf61b1787ca109867fa48f076d",
+      "request": "Replacing a member with cJSON_ReplaceItemInObject or its case-sensitive variant should preserve the requested key on the replacement, even when the new item has no name."
+    },
+    {
+      "task_id": "double-roundtrip",
+      "repository": "cJSON",
+      "parent": "6ccfd5d60386780a19c671f6be12f46d820a06ed",
+      "fix": "3fc9bc06480f89540e7aa4a91ca4585c48ea654b",
+      "request": "Printing a cJSON number should retain enough significant digits to recover the original double, including small and high-precision fractions. Keep simple values compact."
+    },
+    {
+      "task_id": "number-integer-field",
+      "repository": "cJSON",
+      "parent": "b0dfcde04c29d59d0c480eb4f983821df5b49446",
+      "fix": "ef34500693e8c4a2849d41a4bd66fd19c9ec46c2",
+      "request": "cJSON_SetNumberValue should update valueint to the truncated value of the new number. Preserve valuedouble, the return value, and saturation at the integer limits."
+    },
+    {
+      "task_id": "block-indentation",
+      "repository": "YAML-Tiny",
+      "parent": "500948f082a4d4e38cb4a9346e4096ea762f6a81",
+      "fix": "243e36085027875d9a4a19841102fb7cc2718276",
+      "request": "YAML::Tiny should preserve extra indentation inside literal block scalars, using the block’s base indentation rather than stripping all spaces on every line."
+    },
+    {
+      "task_id": "document-final-newline",
+      "repository": "YAML-Tiny",
+      "parent": "fca2172028c10cc645061a6c317a444fd6b9d2e7",
+      "fix": "86e6fc25521cbc23bb5492a8aae6bc1a05747c85",
+      "request": "YAML::Tiny->read_string should accept a valid document stream without a final newline and keep its final value. Streams ending in a newline should still parse normally."
+    },
+    {
+      "task_id": "dump-special-keys",
+      "repository": "YAML-Tiny",
+      "parent": "9b62a3ade41ca103672a8538ac238f8758958bbe",
+      "fix": "73ea4027cf311eda41d7aff103affdd766699782",
+      "request": "YAML::Tiny should quote and escape mapping keys that need it when writing YAML, just as it does for scalar values. Leave plain keys readable."
+    },
+    {
+      "task_id": "colon-key",
+      "repository": "YAML-Tiny",
+      "parent": "59002abd1775468edac3e49e29d849f31e024439",
+      "fix": "64ea130dff79e465d8ae9826508f98eeba002ab4",
+      "request": "YAML::Tiny should parse an unquoted mapping key ending in a colon, such as dbi:SQLite: followed by the mapping separator. Preserve its nested value and ordinary keys."
     }
   ]
 }

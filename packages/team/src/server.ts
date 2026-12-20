@@ -205,6 +205,7 @@ async function dispatch(
         capabilities: {
           ...described.capabilities,
           references: references !== null,
+          reference_tracking: references !== null,
         },
       });
     }
@@ -268,7 +269,11 @@ async function dispatch(
       );
     case "references.resolve":
       return ReferencePreviewResultSchema.parse(
-        await refs().resolve(actor, request.params.reference_id),
+        await refs().resolve(
+          actor,
+          request.params.reference_id,
+          request.params.compare_head,
+        ),
       );
     case "references.search_paths":
       return PathSearchResultSchema.parse(
@@ -573,6 +578,14 @@ function validateResult(
         !store.hasRepoAccess(actor, preview.repo_id)
       )
         invalid();
+      if (preview.state === "ok" && preview.comparison) {
+        if (
+          !request.params.compare_head ||
+          ("path" in preview.comparison &&
+            !isRelativeRepoPath(preview.comparison.path))
+        )
+          invalid();
+      }
       break;
     }
     case "references.search_paths": {

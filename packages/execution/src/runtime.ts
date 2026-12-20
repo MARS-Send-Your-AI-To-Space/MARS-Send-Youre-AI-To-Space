@@ -44,6 +44,7 @@ import {
   type BudgetLedger,
   createModelBridge,
   ExecutionLimitError,
+  executionFallbacks,
   type ModelFailureCode,
   maxOutputTokens,
   type SharedBudget,
@@ -341,6 +342,8 @@ export interface RuntimeTools {
 
 export interface RuntimeObservation {
   type: string;
+  summary?: string;
+  fallback_model_id?: string;
   session_id: string;
   journal_path: string;
   entry_id: string | null;
@@ -811,6 +814,10 @@ export interface RuntimeSessionOptions {
   resume?: RunResume;
   registry: ModelProviderRegistry;
   modelId?: string;
+  /** Frozen alternatives for a host-selected automatic route. Explicit pins omit these. */
+  fallbackModelIds?: readonly string[];
+  /** Called before the first output of a fallback reaches the SDK. */
+  onFallbackUsed?(modelId: string): Promise<void>;
   /**
    * Earlier model ids a resumed journal may still be bound to. A journal bound
    * to one of them (same task, budget and workspace) is rebound to the
@@ -889,6 +896,21 @@ export interface RuntimeOutcome {
   usage: BudgetLedger;
 }
 
+function historyEntry(entry: ReturnType<SessionManager["getEntries"]>[number]) {
+  if (entry.type !== "message") return null;
+  const { type, id, parentId, timestamp, message } = entry;
+  const { role } = message;
+  const content =
+    role === "user" || role === "assistant"
+      ? typeof message.content === "string"
+        ? message.content
+        : message.content.flatMap((part) =>
+            part.type === "text" ? [{ type: "text", text: part.text }] : [],
+          )
+      : "";
+  return { type, id, parentId, timestamp, message: { role, content } };
+}
+
 export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const {
     AuthStorage,
@@ -914,7 +936,17 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const selected = selectExecutionModel(
     options.registry,
     options.modelId,
-    Object.values(approvals).some(Boolean) || options.teamContext !== undefined,
+    Object.values(approvals).some(Boolean) ||
+      Boolean(
+        options.teamContext ||
+          options.collaboration ||
+          options.research ||
+          options.browser ||
+          options.watch ||
+          options.knowledgeGraph,
+      ) ||
+      task.created_by_kind === "bot",
+    options.fallbackModelIds,
   );
   const editFormat = resolveEditFormat(
     options.editFormat === undefined
@@ -950,7 +982,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const providerId = `mars-${scopeKey}`;
   const binding = {
     scope_key: scopeKey,
-    model_id: selected.id,
+    // A route can change its serving model without rebinding the SDK journal.
+    model_id: options.modelId ?? selected.id,
     budget: task.budget,
     cwd,
   };
@@ -975,7 +1008,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         : null;
     const rebind =
       savedModel !== null &&
-      savedModel !== selected.id &&
+      savedModel !== binding.model_id &&
       (options.rebindFromModelIds ?? []).includes(savedModel);
     if (
       saved?.type !== "custom" ||
@@ -990,7 +1023,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     if (rebind) {
       manager.appendCustomEntry("mars.model_rebind", {
         from_model_id: savedModel,
-        to_model_id: selected.id,
+        to_model_id: binding.model_id,
       });
       manager.appendCustomEntry("mars.binding", binding);
     }
@@ -1067,6 +1100,28 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const bridge = createModelBridge({
     registry: options.registry,
     selected,
+    fallbackModelIds:
+      options.fallbackModelIds ??
+      (options.modelId ? [] : executionFallbacks(options.registry, selected)),
+    ...(options.onFallbackUsed
+      ? { onFallbackUsed: options.onFallbackUsed }
+      : {}),
+    async onFallback(summary, targetModelId) {
+      await observations;
+      const file = manager.getSessionFile();
+      if (observationFailure || disposed || !file)
+        throw new Error("Runtime event persistence failed.");
+      manager.appendCustomEntry("mars.model_fallback", { summary });
+      await manager.flush();
+      await options.onEvent?.({
+        type: "model_fallback",
+        ...(targetModelId ? { fallback_model_id: targetModelId } : {}),
+        session_id: manager.getSessionId(),
+        journal_path: file,
+        entry_id: manager.getLeafId(),
+        summary,
+      });
+    },
     budget: task.budget,
     ledger,
     persistLedger,
@@ -1087,8 +1142,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     streamSimple: bridge,
     models: [
       {
-        id: selected.id,
-        name: selected.id,
+        id: binding.model_id,
+        name: binding.model_id,
         reasoning: false,
         input: ["text"],
         supportsTools: selected.capabilities.tools,
@@ -1212,7 +1267,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       );
     }
     await persistLedger(ledger);
-    const model = models.find(providerId, selected.id);
+    const model = models.find(providerId, binding.model_id);
     if (!model)
       throw new Error("Failed to register the selected execution model.");
     created = await createAgentSession({
@@ -1277,6 +1332,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     sdkFailed: boolean;
   }
   let activeRun: RunTurns | undefined;
+  let queuedUpdate: RuntimeObservation | undefined;
   const unsubscribe = session.subscribe((event) => {
     if (
       activeRun &&
@@ -1308,8 +1364,23 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ? { tool_name: event.toolName }
         : {}),
     };
+    // Updates carry only a journal pointer, not the streamed text. Keep one
+    // pending copy per consecutive run while the observer catches up.
+    if (observation.type === "message_update") {
+      if (
+        queuedUpdate &&
+        queuedUpdate.entry_id === observation.entry_id &&
+        queuedUpdate.session_id === observation.session_id &&
+        queuedUpdate.tool_name === observation.tool_name
+      )
+        return;
+      queuedUpdate = observation;
+    } else {
+      queuedUpdate = undefined;
+    }
     observations = observations
       .then(async () => {
+        if (queuedUpdate === observation) queuedUpdate = undefined;
         if (!observationFailure) await options.onEvent?.(observation);
       })
       .catch(() => {
@@ -1342,17 +1413,30 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   return {
     sessionId: manager.getSessionId(),
     journalPath,
-    modelId: selected.id,
+    modelId: binding.model_id,
     editFormat,
     /** Exact tool allow-list of this session, sorted; nothing outside it exists for the model. */
     toolNames: [...expectedTools],
-    journalSnapshot(): { session_id: string; entries: unknown[] } {
+    journalSnapshot(view: "full" | "history" = "full"): {
+      session_id: string;
+      entries: unknown[];
+    } {
       const header = manager.getHeader();
       if (!header) throw new Error("Runtime journal is unavailable.");
-      return structuredClone({
-        session_id: manager.getSessionId(),
-        entries: [header, ...manager.getEntries()],
-      });
+      const session_id = manager.getSessionId();
+      const entries = manager.getEntries();
+      if (view === "history") {
+        // Preserve journal positions and message IDs for indexing without
+        // copying tool payloads, images, reasoning or runtime metadata.
+        return {
+          session_id,
+          entries: [
+            { type: header.type, version: header.version, id: header.id },
+            ...entries.map(historyEntry),
+          ],
+        };
+      }
+      return structuredClone({ session_id, entries: [header, ...entries] });
     },
     async run(instruction: string): Promise<RuntimeOutcome> {
       if (disposed || running || controller.signal.aborted)

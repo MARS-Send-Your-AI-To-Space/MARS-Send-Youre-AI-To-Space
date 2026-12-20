@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import {
   ArtifactDataSchema,
+  ChangesResultSchema,
   DescribeResultSchema,
   DiffResultSchema,
   EvidenceResultSchema,
@@ -50,6 +51,8 @@ export const ParamsSchema = {
   "tasks.events": paramsSchema("tasks.events"),
   "tasks.artifact": paramsSchema("tasks.artifact"),
   "tasks.diff": paramsSchema("tasks.diff"),
+  "tasks.changes": paramsSchema("tasks.changes"),
+  "tasks.combine": paramsSchema("tasks.combine"),
   "tasks.verification": paramsSchema("tasks.verification"),
   "tasks.evidence": paramsSchema("tasks.evidence"),
   "tasks.journal": paramsSchema("tasks.journal"),
@@ -77,6 +80,8 @@ export const ResultSchema = {
   "tasks.events": z.array(EventEnvelopeSchema).max(10_000),
   "tasks.artifact": ArtifactDataSchema,
   "tasks.diff": DiffResultSchema,
+  "tasks.changes": ChangesResultSchema,
+  "tasks.combine": TaskSchema,
   "tasks.verification": ReviewVerificationViewSchema,
   "tasks.evidence": EvidenceResultSchema,
   "tasks.journal": JournalResultSchema,

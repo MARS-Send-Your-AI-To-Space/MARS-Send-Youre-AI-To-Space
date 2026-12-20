@@ -26,7 +26,10 @@ import { z } from "zod";
 import {
   type ArtifactData,
   ArtifactDataSchema,
+  type ChangesResult,
+  ChangesResultSchema,
   CheckpointRefSchema,
+  type CombineParams,
   type CreateOptions,
   type DescribeOptions,
   type DescribeResult,
@@ -134,6 +137,8 @@ export interface WorkbenchOperations {
     ref: ArtifactRef,
   ): Promise<ArtifactData>;
   diff(context: RequestContext, taskId: string): Promise<DiffResult>;
+  changes?(context: RequestContext, taskId: string): Promise<ChangesResult>;
+  combine?(context: RequestContext, params: CombineParams): Promise<Task>;
   evidence(
     context: RequestContext,
     taskId: string,
@@ -486,6 +491,14 @@ async function dispatch(
       return DiffResultSchema.parse(
         await api.diff(context, request.params.task_id),
       );
+    case "tasks.changes":
+      if (!api.changes) throw new WorkbenchError("unavailable");
+      return ChangesResultSchema.parse(
+        await api.changes(context, request.params.task_id),
+      );
+    case "tasks.combine":
+      if (!api.combine) throw new WorkbenchError("unavailable");
+      return TaskSchema.parse(await api.combine(context, request.params));
     case "tasks.evidence":
       return EvidenceResultSchema.parse(
         await api.evidence(
@@ -583,6 +596,17 @@ function validateResult(request: RpcRequest, result: unknown, scope: Scope) {
       if (!sameScope(task.scope, scope) || seen.has(task.task_id)) invalid();
       seen.add(task.task_id);
     }
+  } else if (request.method === "tasks.changes") {
+    if (ChangesResultSchema.parse(result).task_id !== request.params.task_id)
+      invalid();
+  } else if (request.method === "tasks.combine") {
+    const task = TaskSchema.parse(result);
+    if (
+      !sameScope(task.scope, scope) ||
+      (task.status !== "running" && task.status !== "completed") ||
+      request.params.sources.some((source) => source.task_id === task.task_id)
+    )
+      invalid();
   } else if (request.method === "tasks.journal") {
     const ids = new Set(request.params.entry_ids);
     const found = new Set<string>();
@@ -750,7 +774,11 @@ export function serveWorkbench(options: WorkbenchServerOptions) {
               return responseError("invalid_request");
           }
         }
-        if (parsed.data.method === "tasks.gitHandoff")
+        if (
+          parsed.data.method === "tasks.gitHandoff" ||
+          parsed.data.method === "tasks.combine" ||
+          parsed.data.method === "tasks.changes"
+        )
           server.timeout(request, 120);
         const result = await dispatch(options.api, parsed.data);
         validateResult(parsed.data, result, scope);

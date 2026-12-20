@@ -202,6 +202,80 @@
 .caller-impact .related-node {
   border-left: 2px solid var(--knowledge-gold);
 }
+.rename-preview {
+  margin-top: 16px;
+  padding: 12px 0;
+  border-block: 1px solid var(--borderMuted);
+  font-size: 12px;
+}
+.rename-preview summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.rename-preview p,
+.rename-preview small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.rename-preview summary small {
+  margin: 4px 0 0 14px;
+}
+.rename-preview[open] summary,
+.rename-preview form {
+  margin-bottom: 10px;
+}
+.rename-preview .rename-partial {
+  color: var(--warning);
+}
+.rename-preview label {
+  display: block;
+  margin: 10px 0 4px;
+}
+.rename-controls {
+  display: flex;
+  gap: 6px;
+}
+.rename-controls input,
+.rename-controls button {
+  padding: 7px 8px;
+  border: 1px solid var(--borderMuted);
+  border-radius: 6px;
+}
+.rename-controls input {
+  min-width: 0;
+  flex: 1;
+  font: 12px var(--mono);
+}
+.rename-controls input[aria-invalid],
+.rename-controls input:user-invalid {
+  border-color: var(--error);
+}
+.rename-controls button {
+  background: var(--selectedBg);
+}
+.rename-results h4 {
+  font-size: 12px;
+  font-weight: 500;
+  margin: 14px 0 0;
+}
+.rename-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rename-results li {
+  padding: 4px 0;
+}
+.rename-results code {
+  font: 11px / 1.6 var(--mono);
+}
+.rename-results code span {
+  color: var(--success);
+}
 .knowledge-main .graph-node-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));

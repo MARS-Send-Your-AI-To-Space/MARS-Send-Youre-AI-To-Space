@@ -47,6 +47,14 @@ The single startup JSON line reports the loopback URL, connection-file path and 
 
 Build and launch the [VS Code extension](../apps/vscode/README.md), then use **MARS: Import local connection file** to select that file, followed by **MARS: Connect**. Only the token goes to SecretStorage; only the endpoint goes to global user settings. A task executes in the server's private copy, not your open checkout. Diffs are read-only; applying task output back into your source remains manual.
 
+## Combine local desktop tasks
+
+Open a completed task in **Changes → Combine changes**. Add other completed tasks from this project, then select edits in the side-by-side views. Each task must have started from the same snapshot, including any local edits, and the checkout must still match that snapshot. This uses persistent local workbench tasks, not the temporary CLI runs below.
+
+The picker flags overlapping edits and conflicting file operations. Deselect one side to resolve a conflict. Identical edits count once; additions and deletions are whole-file choices. Binary changes cannot be selected. Pick up to 512 changes across 64 files from 2–8 tasks.
+
+**Combine & recheck** creates a separate task without altering either source or your checkout. The host re-reads the selected revisions and patch hashes, reconstructs the patch, and runs the union of the original required checks plus any you add. Sandbox checks need fresh execution approval. Review the new task's **Checks** tab: reconstruction alone is not a passing verdict. Without passing checks on these exact bytes, the desktop won't offer verified handoff.
+
 ## Parallel candidates (local CLI)
 
 To compare one request across free, tool-capable models from your user configuration:

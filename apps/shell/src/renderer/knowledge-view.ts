@@ -1,5 +1,6 @@
 import { h, type ShellDocument, type ShellElement } from "./dom";
 import { callerImpact, renderCallerImpact } from "./knowledge-impact";
+import { type RenameDraft, renderRenamePreview } from "./knowledge-rename";
 import { knowledgeSvg as svg } from "./knowledge-svg";
 import { untrusted } from "./untrusted";
 import type { ShellState } from "./view";
@@ -36,6 +37,7 @@ export type KnowledgeViewState = {
   zoom?: number;
   pendingTaskId?: string;
   selectedSymbol?: string;
+  rename?: RenameDraft;
   lastRefresh?: string;
 };
 
@@ -149,10 +151,18 @@ export function renderKnowledge(
     kind: "all",
   };
   const task = state.selectedTask;
-  const files =
-    !view.pendingTaskId && map?.graph.state === "ready"
-      ? map.graph.typescript_files
-      : undefined;
+  const graph =
+    !view.pendingTaskId && map?.graph.state === "ready" ? map.graph : undefined;
+  const counts = [
+    ["TypeScript", graph?.typescript_files],
+    ["JavaScript", graph?.javascript_files],
+    ["Python", graph?.python_files],
+    ["Go", graph?.go_files],
+  ] as const;
+  const files = counts.some(([, count]) => count !== undefined)
+    ? counts.reduce((total, [, count]) => total + (count ?? 0), 0)
+    : undefined;
+  const languages = counts.filter(([, count]) => count).map(([label]) => label);
   const byId = new Map(data.nodes.map((node) => [node.id, node]));
   const symbolKey = (node: Node) =>
     JSON.stringify([
@@ -268,6 +278,23 @@ export function renderKnowledge(
         : undefined;
     if (impact && chosen) view.selectedSymbol = symbolKey(chosen);
     else if (!view.pendingTaskId) delete view.selectedSymbol;
+    let preview: ShellElement | null = null;
+    if (impact && chosen && graph?.rename) {
+      const key = JSON.stringify([
+        view.selectedSymbol,
+        chosen.id,
+        graph.revision,
+      ]);
+      if (view.rename?.key !== key)
+        view.rename = { key, value: "", preview: false, open: false };
+      preview = renderRenamePreview(
+        doc,
+        chosen,
+        graph.rename,
+        graph.truncated,
+        view.rename,
+      );
+    } else delete view.rename;
     summary.textContent = `${shown.length} of ${data.nodes.length} nodes · ${edges.length} visible relationships${matches.length > 70 ? " · refine search to see more" : ""}`;
     const positions = new Map(
       shown.map((node, i) => {
@@ -286,7 +313,7 @@ export function renderKnowledge(
     const center = positions.get(selected ?? "") ?? { x: 340, y: 270 };
     const width = 680 / zoom;
     const height = 540 / zoom;
-    const graph = svg(
+    const network = svg(
       doc,
       "svg",
       {
@@ -366,7 +393,7 @@ export function renderKnowledge(
     );
     canvas.replaceChildren(
       shown.length
-        ? graph
+        ? network
         : h(
             doc,
             "p",
@@ -384,6 +411,7 @@ export function renderKnowledge(
       ...(chosen
         ? [
             untrusted(doc, chosen.detail, "knowledge evidence"),
+            ...(preview ? [preview] : []),
             ...(impact
               ? [renderCallerImpact(doc, impact, byId, selectRelated)]
               : []),
@@ -539,7 +567,7 @@ export function renderKnowledge(
       view.pendingTaskId
         ? "Waiting for the selected session’s knowledge."
         : files !== undefined
-          ? `Local TypeScript · ${files} ${files === 1 ? "file" : "files"}${map?.graph.truncated ? " · partial index" : ""} · Memory: ${memoryStatus}. Select a function to see callers. Method and dynamic calls are omitted. Re-index after workspace edits.`
+          ? `Local ${languages.join(", ") || "code"} · ${files} ${files === 1 ? "file" : "files"}${graph?.truncated ? " · partial index" : ""} · Memory: ${memoryStatus}. Select a function to see callers${graph?.rename ? " or preview a rename" : ""}. Static references only. Re-index after workspace edits.`
           : `Code graph: ${map?.graph.state.replaceAll("_", " ") ?? "unavailable"} · Memory: ${memoryStatus}${map?.graph.truncated ? " · graph is bounded; search applies to loaded nodes" : ""}. This is a read-only view; a graph is not a memory writer.`,
     ),
     state.eventsError
@@ -579,7 +607,7 @@ export function renderKnowledge(
               "p",
               { class: "muted" },
               files !== undefined
-                ? "Re-index after adding a named TypeScript function or a const arrow function to this session’s workspace."
+                ? `Re-index after adding a named ${graph?.rename ? "TypeScript, JavaScript, Python or Go" : "TypeScript"} function to this session’s workspace.`
                 : "Select a session launched with read access and saved memory, or ask MARS to build its code graph. Unbuilt and stale graphs are never replaced with sample nodes.",
             ),
           ),

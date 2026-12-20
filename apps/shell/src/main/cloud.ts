@@ -5,6 +5,7 @@ import type { Task } from "@mars/contracts";
 import { z } from "zod";
 import { AssistantSessionSchema } from "../shared/assistant";
 import {
+  type CloudHistoryAction,
   type CloudProvider,
   type CloudState,
   type CloudTask,
@@ -25,7 +26,16 @@ const requestSchema = z.union([
     })
     .strict(),
   z
-    .object({ action: z.enum(["status", "disconnect", "sync", "cancelOAuth"]) })
+    .object({
+      action: z.enum([
+        "status",
+        "disconnect",
+        "sync",
+        "cancelOAuth",
+        "deleteHistory",
+        "resume",
+      ]),
+    })
     .strict(),
   z
     .object({
@@ -41,11 +51,17 @@ const requestSchema = z.union([
     })
     .strict(),
 ]);
+const generationSchema = z.number().int().nonnegative();
+const generations = z.array(z.object({ generation: generationSchema })).max(1);
+const generationPath = "/rest/v1/mars_sessions?select=generation";
+const deletePath = "/rest/v1/rpc/mars_delete_history";
 const bindingSchema = z
   .object({
     origin: z.string(),
     owner: z.string().uuid(),
     workspace: z.string().regex(/^[a-f0-9]{64}$/),
+    // Missing on pre-deletion installs (generation zero); null means paused.
+    generation: generationSchema.nullable().optional(),
     encrypted: z.string().optional(),
   })
   .strict();
@@ -88,7 +104,15 @@ const snapshot = z
     ),
   );
 const rows = z
-  .array(z.object({ revision: z.number().int().positive(), payload: snapshot }))
+  .array(
+    z
+      .object({
+        revision: z.number().int().positive(),
+        generation: generationSchema.default(0),
+        payload: snapshot.nullable(),
+      })
+      .refine((row) => row.payload !== null || row.generation > 0),
+  )
   .max(1);
 
 type Options = {
@@ -97,6 +121,11 @@ type Options = {
   publishableKey: string;
   workspace: () => { workspace: string; signal?: AbortSignal };
   tasks: () => Promise<Task[] | undefined>;
+  confirmHistory?: (
+    action: CloudHistoryAction,
+    email: string,
+    project: string,
+  ) => Promise<boolean>;
   oauth?: {
     providers: CloudProvider[];
     open: (url: string) => Promise<void>;
@@ -164,12 +193,13 @@ export async function openCloud(options: Options) {
         phase: "other",
         message: "Switch to the linked project to sync.",
       };
+    const paused = binding.generation === null;
+    const status =
+      message || (paused ? "Sync is paused on this device." : "Ready to sync.");
     return {
-      phase: "connected",
-      message: identity
-        ? identity + " · " + message
-        : message || "Ready to sync.",
-      tasks: remoteTasks,
+      phase: paused ? "paused" : "connected",
+      message: identity ? `${identity} · ${status}` : status,
+      ...(paused ? {} : { tasks: remoteTasks }),
     };
   }
   async function persist(next: z.infer<typeof bindingSchema>) {
@@ -198,6 +228,13 @@ export async function openCloud(options: Options) {
     if (!response.ok) {
       if (response.status === 429)
         throw new Problem("Too many requests. Wait a minute and retry.");
+      if (
+        (path === generationPath || path === deletePath) &&
+        [400, 404].includes(response.status)
+      )
+        throw new Problem(
+          "The cloud service needs an update to support history removal.",
+        );
       if (
         path === "/auth/v1/token?grant_type=refresh_token" &&
         [400, 401, 403].includes(response.status)
@@ -240,6 +277,7 @@ export async function openCloud(options: Options) {
       origin,
       owner: session.user.id,
       workspace,
+      generation: binding?.generation,
       encrypted: cipher
         ?.encryptString(session.refresh_token)
         .toString("base64"),
@@ -249,20 +287,18 @@ export async function openCloud(options: Options) {
     access = session.access_token;
     expires = Date.now() + session.expires_in * 1000 - 60000;
     pendingEmail = undefined;
+    message = "";
+  }
+  function checkProject(workspace: string, signal?: AbortSignal) {
+    if (signal?.aborted || workspace !== hash(options.workspace().workspace))
+      throw new Problem("Project changed. Reopen Profile.");
   }
   async function socialLogin(provider: CloudProvider, workspace: string) {
     const { oauth } = options;
     if (!oauth?.providers.includes(provider))
       throw new Problem("This sign-in option is unavailable.");
     const context = options.workspace();
-    function checkProject() {
-      if (
-        context.signal?.aborted ||
-        workspace !== hash(options.workspace().workspace)
-      )
-        throw new Problem("Project changed. Reopen Profile.");
-    }
-    checkProject();
+    checkProject(workspace, context.signal);
     signIn = new AbortController();
     const timeout = AbortSignal.timeout(180000);
     const signals = [signIn.signal];
@@ -280,16 +316,16 @@ export async function openCloud(options: Options) {
         throw error;
       });
       signal.throwIfAborted();
-      checkProject();
+      checkProject(workspace, context.signal);
       const session = tokenSchema.parse(
         await api("/auth/v1/token?grant_type=pkce", body),
       );
       signal.throwIfAborted();
-      checkProject();
+      checkProject(workspace, context.signal);
       if (!(await oauth.confirm(session.user.email, context.workspace)))
         throw new Problem("Sign-in cancelled.");
       signal.throwIfAborted();
-      checkProject();
+      checkProject(workspace, context.signal);
       signIn = undefined;
       await accept(session, workspace);
     } catch (e) {
@@ -302,10 +338,8 @@ export async function openCloud(options: Options) {
       signIn = undefined;
     }
   }
-  async function sync(forks: NonNullable<CloudState["forks"]>) {
-    const context = options.workspace();
-    const project = hash(context.workspace);
-    if (!refresh || binding?.workspace !== project) return;
+  async function authorize(project: string) {
+    if (!refresh || binding?.workspace !== project) return false;
     if (!access || Date.now() >= expires)
       await accept(
         await api("/auth/v1/token?grant_type=refresh_token", {
@@ -313,38 +347,101 @@ export async function openCloud(options: Options) {
         }),
         project,
       );
-    const localTasks: CloudTask[] = [];
-    const tasks = await options.tasks();
-    for (const t of tasks ?? []) {
-      if (t.created_by_kind === "bot" || t.provenance) continue;
-      localTasks.push({
-        id: hash(t.task_id),
-        title: (t.title ?? t.request).slice(0, 100),
-        request: t.request,
-        status: t.status,
-        revision: t.revision,
-      });
+    return true;
+  }
+  async function setGeneration(generation: number | null) {
+    if (!binding) throw new Error("Missing cloud account");
+    cached = undefined;
+    remoteTasks = [];
+    await persist({ ...binding, generation });
+  }
+  async function changeHistory(
+    action: CloudHistoryAction,
+    forks: NonNullable<CloudState["forks"]>,
+  ) {
+    const context = options.workspace();
+    const project = hash(context.workspace);
+    if (action === "resume" && binding?.generation !== null) return;
+    if (!(await authorize(project))) return;
+    // Bind confirmation to this generation, even if another device deletes during the dialog.
+    const [row] = generations.parse(
+      await api(generationPath, undefined, access),
+    );
+    const generation = row?.generation ?? 0;
+    checkProject(project, context.signal);
+    if (
+      !(await options.confirmHistory?.(action, identity, context.workspace))
+    ) {
+      message =
+        action === "resume" ? "Sync remains paused." : "Removal cancelled.";
+      return;
     }
+    checkProject(project, context.signal);
+    if (action === "resume") {
+      await setGeneration(generation);
+      checkProject(project, context.signal);
+      await sync(forks);
+      return;
+    }
+    // Stay paused even if the service commits the deletion but its reply is lost.
+    await setGeneration(null);
+    checkProject(project, context.signal);
+    const removed = await api(
+      deletePath,
+      { expected_generation: generation },
+      access,
+    );
+    if (removed !== true)
+      throw new Problem(
+        "Could not confirm removal. Sync is paused. Try again.",
+      );
+    message = "Cloud copy removed. Sync is paused. Local history is unchanged.";
+  }
+  async function sync(forks: NonNullable<CloudState["forks"]>) {
+    const context = options.workspace();
+    const project = hash(context.workspace);
+    if (!binding || binding.generation === null || !(await authorize(project)))
+      return;
+    const generation = binding.generation ?? 0;
     const path = join(directory, "assistant-history", project + ".sqlite");
     for (let attempt = 0; attempt < 3; attempt++) {
-      // Avoid downloading an unchanged multi-megabyte transcript on every poll.
+      // Older services lack a generation column. Avoid downloading unchanged transcripts.
       const [changed] = rows.parse(
         await api(
-          "/rest/v1/mars_sessions?select=revision,payload" +
+          "/rest/v1/mars_sessions?select=*" +
             (cached ? "&revision=neq." + cached.revision : ""),
           undefined,
           access,
         ),
       );
       const row = changed ?? cached;
-      const taskMap = new Map(row?.payload.tasks.map((t) => [t.id, t]));
+      if ((row?.generation ?? 0) !== generation) {
+        await setGeneration(null);
+        message =
+          "Cloud history was removed. Sync is paused. Local history is unchanged.";
+        return;
+      }
+      checkProject(project, context.signal);
+      const tasks = await options.tasks();
+      const localTasks: CloudTask[] = [];
+      for (const t of tasks ?? []) {
+        if (t.created_by_kind === "bot" || t.provenance) continue;
+        localTasks.push({
+          id: hash(t.task_id),
+          title: (t.title ?? t.request).slice(0, 100),
+          request: t.request,
+          status: t.status,
+          revision: t.revision,
+        });
+      }
+      const taskMap = new Map(row?.payload?.tasks.map((t) => [t.id, t]));
       for (const task of localTasks) {
         if ((taskMap.get(task.id)?.revision ?? -1) < task.revision)
           taskMap.set(task.id, task);
       }
       const { chats, forks: moved } = await mergeHistory(
         path,
-        row?.payload.chats ?? [],
+        row?.payload?.chats ?? [],
         context.signal,
       );
       forks.push(...moved);
@@ -361,11 +458,15 @@ export async function openCloud(options: Options) {
       const payload = snapshot.parse(JSON.parse(raw));
       if (Buffer.byteLength(raw) > 8000000)
         throw new Problem("Sync paused: sessions exceed 8 MB.");
-      context.signal?.throwIfAborted();
+      checkProject(project, context.signal);
       if (raw !== JSON.stringify(row?.payload)) {
         const saved = await api(
           "/rest/v1/rpc/mars_save",
-          { expected: row?.revision ?? 0, snapshot: payload },
+          {
+            expected: row?.revision ?? 0,
+            snapshot: payload,
+            ...(generation ? { expected_generation: generation } : {}),
+          },
           access,
         );
         if (saved === false) {
@@ -373,7 +474,7 @@ export async function openCloud(options: Options) {
           continue;
         }
         if (saved !== true) throw new Error("Invalid response");
-        cached = { revision: (row?.revision ?? 0) + 1, payload };
+        cached = { revision: (row?.revision ?? 0) + 1, generation, payload };
       } else cached = row;
       remoteTasks = payload.tasks.filter(
         (t) => !localTasks.some((local) => local.id === t.id),
@@ -423,13 +524,17 @@ export async function openCloud(options: Options) {
         await sync(forks);
       }
       if (data.action === "sync") await sync(forks);
+      if (data.action === "deleteHistory" || data.action === "resume")
+        await changeHistory(data.action, forks);
     } catch (e) {
       message =
         e instanceof Problem
           ? e.message
-          : e instanceof RangeError
-            ? "Sync paused: combined history exceeds 50 chats."
-            : "Could not sync. Check your connection and retry. Local sessions are still available.";
+          : data.action === "deleteHistory"
+            ? "Could not confirm removal. Check your connection and try again. Local history is unchanged."
+            : e instanceof RangeError
+              ? "Sync paused: combined history exceeds 50 chats."
+              : "Could not sync. Check your connection and retry. Local sessions are still available.";
     } finally {
       busy = false;
     }

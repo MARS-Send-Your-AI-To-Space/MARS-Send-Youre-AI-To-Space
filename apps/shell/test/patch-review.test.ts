@@ -5,6 +5,7 @@ import {
 } from "@mars/contracts";
 import { diffDigest } from "@mars/workbench";
 import { patchSha256 } from "../../../packages/workbench/src/host-verification";
+import { reviewSelection } from "../src/renderer/change-picker";
 import { reviewPatch } from "../src/renderer/patch-review";
 import { renderPatchReview } from "../src/renderer/patch-review-view";
 import type { DiffResult } from "../src/shared/methods";
@@ -36,6 +37,99 @@ async function fixture() {
   };
   return { task, diff, view, record };
 }
+
+test("change picker pins only checked sources and identifies the exact conflicting edits", () => {
+  const edit = {
+    path: "a.ts",
+    kind: "modified" as const,
+    start: 0,
+    end: 1,
+    before: "base\n",
+    after: "one\n",
+  };
+  const independent = { ...edit, start: 3, end: 4 };
+  const competing = { ...edit, after: "two\n" };
+  const review = {
+    task_id: "left",
+    revision: "r1",
+    baseline_sha256: "a".repeat(64),
+    patch_sha256: "b".repeat(64),
+    changes: [edit, independent],
+    check_ids: ["lint"],
+    file_checks: 0,
+  };
+  const left = { review, indexes: new Set([1, 0]) };
+  const right = {
+    review: {
+      ...review,
+      task_id: "right",
+      changes: [competing],
+      check_ids: ["lint", "build"],
+      file_checks: 1,
+    },
+    indexes: new Set<number>(),
+  };
+  expect(reviewSelection([left, right]).sources).toHaveLength(1);
+  right.indexes.add(0);
+  const conflict = reviewSelection([left, right]);
+  expect(conflict.problem).toContain("a.ts");
+  expect([...conflict.conflicting]).toEqual([edit, competing]);
+  left.indexes.delete(0);
+  const valid = reviewSelection([left, right]);
+  expect(valid.problem).toBe("");
+  expect(valid.fileChecks).toBe(true);
+  expect([...valid.checks]).toEqual(["lint", "build"]);
+  expect(valid.sources[0]).toEqual({
+    task_id: "left",
+    expected_revision: "r1",
+    expected_patch_sha256: review.patch_sha256,
+    indexes: [1],
+  });
+  right.review.baseline_sha256 = "c".repeat(64);
+  expect(reviewSelection([left, right]).problem).toContain(
+    "different snapshots",
+  );
+});
+
+test("the picker explains missing deletions in file/directory replacements", () => {
+  for (const [from, to] of [
+    ["file", "file/item"],
+    ["dir/child", "dir"],
+  ] as const) {
+    const pick = {
+      review: {
+        task_id: "swap",
+        revision: "r1",
+        baseline_sha256: "a".repeat(64),
+        patch_sha256: "b".repeat(64),
+        changes: [
+          {
+            path: from,
+            kind: "deleted" as const,
+            start: 0,
+            end: 1,
+            before: "old",
+            after: "",
+          },
+          {
+            path: to,
+            kind: "added" as const,
+            start: 0,
+            end: 0,
+            before: "",
+            after: "new",
+          },
+        ],
+        check_ids: [],
+        file_checks: 0,
+      },
+      indexes: new Set([1]),
+    };
+    expect(reviewSelection([pick]).problem).toContain(`deletion of ${from}`);
+    pick.indexes.add(0);
+    expect(reviewSelection([pick]).problem).toBe("");
+  }
+});
 
 test("only the raw patch digest from an agreeing host run enables handoff", async () => {
   const { task, diff, view, record } = await fixture();
