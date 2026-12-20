@@ -77,12 +77,21 @@ suffix such as `source.ts:10-20` to quote only those lines, or prefix the path
 with `repo-id::` to choose a specific authorized repository or fork. Long
 paths are searched by prefix; select the full path in the results.
 
-**Knowledge.** The graph shows saved session evidence. To enable code graphs
-in the bundled workbench, set `MARS_DESKTOP_GRAPHIFY_WRAPPER` to the absolute
+**Knowledge.** On Linux with anchored procfs reads, the bundled local workbench
+indexes the selected read-approved session's TypeScript workspace in memory.
+Select a function to see direct callers and possible impact up to three hops.
+The view refreshes when it sees a newer task revision; use **Re-index** for
+intermediate edits. Unsaved editor buffers and the original checkout are not
+the task workspace. The index covers named functions and const functions,
+including relative imports, not methods, dynamic dispatch or tsconfig aliases.
+It reads up to 80 files (128 KiB each, 1 MiB total) and shows up to 180 nodes
+and 360 relationships. No project code runs or leaves the device.
+
+To use a Graphify graph instead, set `MARS_DESKTOP_GRAPHIFY_WRAPPER` to the absolute
 path of an operator-installed, OS-sandboxed wrapper for the pinned graphify
-CLI. The wrapper is not read from project settings. A code graph appears only
+CLI. The wrapper is not read from project settings. A Graphify graph appears only
 when an approved session has built one for its current workspace revision;
-without the wrapper, saved memory can still appear.
+saved memory can still appear independently.
 
 **Editor.** Unsaved editor tabs persist per project in the local desktop
 profile. The Editor's recovery notice appears after relaunch until the

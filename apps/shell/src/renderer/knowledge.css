@@ -106,6 +106,11 @@
   stroke-width: 1.8;
   opacity: 1;
 }
+.knowledge-network .graph-edge.caller-path {
+  stroke: var(--knowledge-gold);
+  stroke-width: 1.8;
+  opacity: 0.9;
+}
 .knowledge-network .confidence-inferred {
   stroke-dasharray: 5 5;
 }
@@ -125,6 +130,9 @@
 }
 .knowledge-network .node-symbol circle {
   fill: var(--knowledge-sage);
+}
+.knowledge-network .graph-node.affected circle {
+  stroke: var(--knowledge-gold);
 }
 .knowledge-network .node-source circle {
   fill: var(--knowledge-gold);
@@ -146,6 +154,8 @@
   padding: 24px 20px;
   border-left: 1px solid var(--borderMuted);
   overflow-wrap: anywhere;
+  max-height: 650px;
+  overflow-y: auto;
 }
 .graph-inspector h2 {
   font-size: 16px;
@@ -180,6 +190,17 @@
   font-size: 12px;
   margin: 6px 0;
   overflow-wrap: anywhere;
+}
+.caller-impact p,
+.caller-impact small {
+  display: block;
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.caller-impact .related-node {
+  border-left: 2px solid var(--knowledge-gold);
 }
 .knowledge-main .graph-node-list {
   display: grid;

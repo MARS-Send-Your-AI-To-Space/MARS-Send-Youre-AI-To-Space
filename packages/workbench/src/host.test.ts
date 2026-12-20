@@ -28,6 +28,7 @@ import type {
   Task,
   WorkspaceRef,
 } from "@mars/contracts";
+import { WorkbenchInspectFields } from "@mars/contracts";
 import {
   EXECUTION_PACKAGE_VERSION,
   initialRequestAllowance,
@@ -484,6 +485,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
       | "review"
       | "watch"
       | "knowledgeGraph"
+      | "localTypeScriptGraph"
       | "conventions"
       | "image"
       | "providerStatus"
@@ -5552,6 +5554,88 @@ test("read-denied tasks never reach background review, even when completed", asy
   expect(calls.map((call) => call.kind)).toEqual(["begin", "end"]);
   await api.close();
 });
+
+test.skipIf(process.platform !== "linux")(
+  "desktop TypeScript graph requires read approval, refreshes edits and drops racing revisions",
+  async () => {
+    const f = await fixture();
+    await repositoryFixture(f.root);
+    const file = join(f.root, "isolated", "entry.ts");
+    await writeFile(
+      file,
+      'import {OriginalMapVerifier as verify} from "./verifier";\nexport const launch = () => verify();',
+    );
+    const api = await f.makeHost(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { localTypeScriptGraph: true },
+    );
+    cleanup.push(() => api.close());
+    for (const read of [false, true]) {
+      const id = read ? "allowed" : "denied";
+      await api.create(context(), task(id));
+      await api.start(context(), {
+        task_id: id,
+        expected_revision: 0,
+        approvals: { read, write: false, execute: false },
+      });
+      const session = required(f.sessions.at(-1));
+      expect(session.options.knowledgeGraph).toBeUndefined();
+      session.finish("completed");
+      await session.disposed;
+    }
+    expect(
+      (await api.inspect(context(), "denied", true)).context_map?.graph.state,
+    ).toBe("unavailable");
+    expect(await api.inspect(context(), "allowed")).not.toHaveProperty(
+      "context_map",
+    );
+    const inspect = async () =>
+      WorkbenchInspectFields.context_map.parse(
+        (await api.inspect(context(), "allowed", true)).context_map,
+      )?.graph;
+    const graph = await inspect();
+    expect(graph).toMatchObject({
+      state: "ready",
+      revision: "r1",
+      typescript_files: 2,
+      truncated: false,
+    });
+    expect(graph?.edges).toHaveLength(1);
+    const edge = required(graph?.edges[0]);
+    expect(edge).toMatchObject({ line: 2, relation: "calls" });
+    expect(graph?.nodes.find((n) => n.id === edge.source)).toMatchObject({
+      label: "launch",
+      source_file: "entry.ts",
+      line: 2,
+    });
+    expect(graph?.nodes.find((n) => n.id === edge.target)?.label).toBe(
+      "OriginalMapVerifier",
+    );
+    expect(JSON.stringify(graph)).not.toContain(f.root);
+    await writeFile(file, "export const launch = () => 0;");
+    f.revision = "r2";
+    expect(await inspect()).toMatchObject({
+      state: "ready",
+      revision: "r2",
+      edges: [],
+    });
+    const cwd = f.workspace.cwd;
+    f.workspace.cwd = async (...args) => {
+      f.revision = "r3";
+      return cwd(...args);
+    };
+    expect(await inspect()).toMatchObject({
+      state: "stale",
+      nodes: [],
+      edges: [],
+    });
+  },
+);
 
 test.skipIf(process.platform !== "linux")(
   "knowledge graph summary is injected only for the current revision and graph tools are host-bound",

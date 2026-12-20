@@ -45,6 +45,8 @@ export interface InventoryResult {
 
 export interface InventoryOptions {
   root: string;
+  /** The call graph binds all files in one program instead of parsing each twice. */
+  typeScriptSourcesOnly?: boolean;
   confinement?: ConfinementMode;
   limits: RepositoryMapLimits;
   previous: ReadonlyMap<string, ParseCacheEntry>;
@@ -82,6 +84,26 @@ const reasons: SkippedReason[] = [
 
 export function inventory(options: InventoryOptions): Promise<InventoryResult> {
   return inventoryInternal(options);
+}
+
+/** Host-resolved workspace only. Keep repository-map exclusions and fail closed without anchored reads. */
+export async function inventoryTypeScriptSources(
+  root: string,
+  limits: RepositoryMapLimits,
+  check: () => void,
+) {
+  const { files, complete, skipped } = await inventoryInternal({
+    root,
+    limits,
+    check,
+    confinement: "anchored",
+    previous: new Map(),
+    typeScriptSourcesOnly: true,
+  });
+  return {
+    files: files.map(({ path, text }) => ({ path, text })),
+    complete: complete && !skipped.too_large && !skipped.invalid_name,
+  };
 }
 
 export function inventoryWithProcFdRootForTest(
@@ -278,6 +300,11 @@ async function inventoryInternal(
         continue;
       }
       if (name === ".gitignore" || !isSupportedLanguage(relative)) continue;
+      if (
+        options.typeScriptSourcesOnly &&
+        (!/\.(?:tsx?|[mc]ts)$/.test(name) || /\.d\.[mc]?ts$/.test(name))
+      )
+        continue;
       if (isGeneratedName(relative)) {
         skip("generated");
         continue;
@@ -319,6 +346,17 @@ async function inventoryInternal(
       }
       const { text } = content;
       const sha256 = createHash("sha256").update(bytes).digest("hex");
+      if (options.typeScriptSourcesOnly) {
+        files.push({
+          path: relative,
+          sha256,
+          text,
+          size: bytes.length,
+          defs: [],
+          refs: new Map(),
+        });
+        continue;
+      }
       const extractor = selectExtractor(relative);
       const previous = options.previous.get(relative);
       let parsed: ExtractedFile;

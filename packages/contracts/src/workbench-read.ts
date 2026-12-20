@@ -97,6 +97,8 @@ export const WorkbenchInspectFields = {
         .object({
           state: z.enum(["ready", "not_built", "stale", "unavailable"]),
           revision: z.string().max(1024).nullable(),
+          /** Only the in-memory TypeScript index guarantees directed call edges. */
+          typescript_files: count.max(80).optional(),
           nodes: z
             .array(
               z
@@ -105,6 +107,7 @@ export const WorkbenchInspectFields = {
                   label: z.string().max(512),
                   kind: z.enum(["file", "symbol", "other"]),
                   source_file: z.string().max(1024).nullable(),
+                  line: count.positive().optional(),
                 })
                 .strict(),
             )
@@ -117,6 +120,7 @@ export const WorkbenchInspectFields = {
                   target: z.string().max(512),
                   relation: z.string().max(64),
                   confidence: z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]),
+                  line: count.positive().optional(),
                 })
                 .strict(),
             )
