@@ -225,7 +225,33 @@ function maskAssignments(text: string) {
   return result + maskBlock(text.slice(start));
 }
 
+// A here-document is data, even inside a shell fence. In particular,
+// whitespace in a dotenv password is not the start of a new command.
+function hereDocLines(text: string) {
+  const literal = new Set<number>();
+  if (!text.includes("<<")) return literal;
+  const delimiters: { marker: string; stripTabs: boolean }[] = [];
+  for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    const pending = delimiters[0];
+    if (pending) {
+      const body = pending.stripTabs ? line[0].replace(/^\t+/, "") : line[0];
+      if (body === pending.marker) delimiters.shift();
+      else literal.add(line.index);
+      continue;
+    }
+    for (const match of line[0].matchAll(
+      /(?<!<)<<-?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([^\s<>&;|()]+))/g,
+    )) {
+      const marker = match[1] ?? match[2] ?? match[3];
+      if (marker)
+        delimiters.push({ marker, stripTabs: match[0].startsWith("<<-") });
+    }
+  }
+  return literal;
+}
+
 function maskBlock(text: string) {
+  const literalLines = hereDocLines(text);
   let out = "";
   let cursor = 0;
   let tailBoundary: RegExp | undefined;
@@ -288,6 +314,7 @@ function maskBlock(text: string) {
     if (
       value !== MASK &&
       /^[\w -]+=$/i.test(prefix) &&
+      !literalLines.has(match.index - line.length) &&
       /(?:^|[\s'";&|()])\w*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {

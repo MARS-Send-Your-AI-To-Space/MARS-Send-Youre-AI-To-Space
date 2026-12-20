@@ -84,6 +84,27 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("here-document bodies are literal data, not shell commands", () => {
+  for (const marker of ["EOF", "'EOF'", '"EOF"', "\\EOF", "-EOF"]) {
+    const example = [
+      "~~~bash",
+      "cat > .env <<" + marker,
+      "PASSWORD=first inert-tail",
+      "MODE=debug",
+      "EOF",
+      "PASSWORD=second && echo done",
+      "~~~",
+    ].join("\r\n");
+    const safe = redactSecrets(example);
+    expect(safe).toBe(
+      example
+        .replace("first inert-tail", "[redacted]")
+        .replace("second", "[redacted]"),
+    );
+    expect(redactSecrets(safe)).toBe(safe);
+  }
+});
+
 test("a shell argument's closing quote is not part of the password", () => {
   for (const quote of ["'", '"']) {
     for (const prefix of ["$ ", "```bash\n"]) {

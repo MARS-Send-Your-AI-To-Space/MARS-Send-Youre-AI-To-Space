@@ -239,7 +239,12 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     "~~~sh",
     'PASSWORD=first"part; inert-placeholder"',
     "export DB_PASSWORD='first'inert-placeholder",
+    "cat > .env <<'EOF'",
+    "PASSWORD=first inert-placeholder",
+    "EOF",
+    'echo "export PASSWORD=inert-placeholder" > .env && echo done',
     "~~~",
+    "Keep this instruction.",
   ].join("\n");
   const mixed =
     "API_TOKEN=\n\npassword: inert-placeholder\nTOKEN:\r\n\r\n  API key = inert-placeholder";
@@ -345,7 +350,17 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       }),
       "Result: [redacted]",
       cookieSettings,
-      "~~~sh\nPASSWORD=[redacted]\nexport DB_PASSWORD=[redacted]\n~~~",
+      [
+        "~~~sh",
+        "PASSWORD=[redacted]",
+        "export DB_PASSWORD=[redacted]",
+        "cat > .env <<'EOF'",
+        "PASSWORD=[redacted]",
+        "EOF",
+        'echo "export PASSWORD=[redacted]" > .env && echo done',
+        "~~~",
+        "Keep this instruction.",
+      ].join("\n"),
       codes.replaceAll("31415926", "[redacted]"),
       '{"mfa_code":0,"count":27}',
     ]);
