@@ -3499,6 +3499,27 @@ pre {
 }
 .team-ref {
   margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.team-ref .team-ref-btn {
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+  font: 12px / 1.5 var(--mono);
+}
+.team-ref-status {
+  margin: 6px 0;
+  color: var(--muted);
+  font: 12px / 1.5 var(--body);
+}
+.team-ref-status[data-comparison="moved"] {
+  color: var(--accent);
+}
+.team-ref-status:is([data-comparison="changed"], [data-comparison="missing"]) {
+  color: var(--warning);
+}
+.team-ref .untrusted-text {
+  font-family: var(--mono);
 }
 .team-ref button,
 .team-load-older-btn {

@@ -37,7 +37,11 @@ export interface ReferenceService {
     actor: TeamActor,
     input: CreateReferenceParams,
   ): Promise<GitRangeReference>;
-  resolve(actor: TeamActor, referenceId: string): Promise<ReferencePreview>;
+  resolve(
+    actor: TeamActor,
+    referenceId: string,
+    compareHead?: boolean,
+  ): Promise<ReferencePreview>;
   searchPaths(
     actor: TeamActor,
     input: SearchPathsParams,
@@ -140,7 +144,7 @@ export function createReferenceService(
           throw unavailable("Repository is unavailable");
       }
     },
-    async resolve(actor, referenceId) {
+    async resolve(actor, referenceId, compareHead = false) {
       const viewed = store.viewReference(actor, referenceId);
       if (!viewed.accessible) return { state: "restricted" };
       const { reference } = viewed;
@@ -149,9 +153,10 @@ export function createReferenceService(
         repos,
         locatorOf(reference),
         resolveLimits,
+        { compareHead },
       );
-      // Access may have been revoked while git ran: fail closed.
-      if (!store.hasRepoAccess(actor, reference.repo_id))
+      // Conversation or repo access may have been revoked while Git ran.
+      if (!store.viewReference(actor, referenceId).accessible)
         return { state: "restricted" };
       const located = {
         reference_id: reference.reference_id,
@@ -171,6 +176,7 @@ export function createReferenceService(
             text: resolved.text,
             total_lines: resolved.total_lines,
             truncated: resolved.truncated,
+            ...(resolved.comparison ? { comparison: resolved.comparison } : {}),
           };
         case "unknown_repo":
         case "unavailable":

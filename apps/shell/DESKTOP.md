@@ -76,6 +76,11 @@ MARS, use **Mention / quote code** to find a path at the current commit. Add a
 suffix such as `source.ts:10-20` to quote only those lines, or prefix the path
 with `repo-id::` to choose a specific authorized repository or fork. Long
 paths are searched by prefix; select the full path in the results.
+Choose **Inspect** on a quote to see the original lines at the pinned commit.
+On Team servers with tracking enabled, the preview also shows whether the
+code changed or moved, including its new location when known. **Refresh**
+checks the registered repository's committed HEAD again, ignoring unsaved
+and staged edits. It never replaces the original quote.
 
 **Knowledge.** On Linux with anchored procfs reads, the bundled local workbench
 indexes the selected read-approved session's TypeScript workspace in memory.

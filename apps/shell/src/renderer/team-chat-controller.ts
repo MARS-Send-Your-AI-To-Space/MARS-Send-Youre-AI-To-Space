@@ -66,11 +66,12 @@ export function createTeamChatController(
     id = teamState.activeConversationId,
   ) => JSON.stringify([viewer, id]);
   let teamContext = 0;
+  const resolvingRefs = new Map<string, number>();
   let searchVersion = 0;
 
   const closeTeamChat = () => {
     teamContext++;
-    teamState = { ...teamState, open: false };
+    teamState = { ...teamState, open: false, resolvedRefs: {} };
     delete teamState.searchHits;
   };
 
@@ -154,6 +155,7 @@ export function createTeamChatController(
       loading: true,
       ...(switchedConversation
         ? {
+            resolvedRefs: {},
             searchQuery: "",
             draft:
               teamDrafts.get(teamKey(teamState.viewer, conversationId))?.text ??
@@ -445,24 +447,30 @@ export function createTeamChatController(
   ) => {
     if (!teamChat) return;
     const context = teamContext;
+    const key = `${messageId}:${referenceId}`;
+    if (resolvingRefs.get(key) === context) return;
+    resolvingRefs.set(key, context);
+    render();
     const res = await teamAction(() =>
       teamChat["team.resolveReference"]({
         message_id: messageId,
         reference_id: referenceId,
       }),
     );
+    if (resolvingRefs.get(key) === context) resolvingRefs.delete(key);
     if (context !== teamContext) return;
-    if (!res.ok) {
-      teamState = { ...teamState, notice: `Team chat error: ${res.code}` };
-      render();
-      return;
-    }
-    const key = `${messageId}:${referenceId}`;
-    const resolved: Record<string, ReferencePreview> = {
-      ...teamState.resolvedRefs,
-      [key]: res.value,
+    const preview: ReferencePreview = res.ok
+      ? res.value
+      : {
+          state: ["not_found", "forbidden", "unauthorized"].includes(res.code)
+            ? "restricted"
+            : "unavailable",
+          reference_id: referenceId,
+        };
+    teamState = {
+      ...teamState,
+      resolvedRefs: { ...teamState.resolvedRefs, [key]: preview },
     };
-    teamState = { ...teamState, resolvedRefs: resolved };
     render();
   };
 
@@ -595,6 +603,7 @@ export function createTeamChatController(
         void toggleTeamReaction(messageId, emoji, on),
       onResolveReference: (messageId, referenceId) =>
         void resolveTeamReference(messageId, referenceId),
+      isResolvingReference: (key) => resolvingRefs.get(key) === teamContext,
       onSearch: (query) => void searchTeamMessages(query),
       onSearchChange: (searchQuery) => {
         teamState = { ...teamState, searchQuery };

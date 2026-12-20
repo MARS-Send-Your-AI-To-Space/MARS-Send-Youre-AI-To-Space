@@ -448,6 +448,44 @@ describe("TeamClient", () => {
 });
 
 describe("RpcTeamService through the controller", () => {
+  test("quote comparisons require both client opt-in and server support", async () => {
+    const server = new FakeTeamServer();
+    server.members.add(ADA);
+    const transport = server.transport(ADA);
+    const queries: unknown[] = [];
+    let tracking = false;
+    const client = new TeamClient({
+      async send(request, signal) {
+        if (request.method === "references.resolve") {
+          queries.push(request.params);
+          return { state: "restricted" };
+        }
+        const result = (await transport.send(request, signal)) as {
+          capabilities: object;
+        };
+        return {
+          ...result,
+          capabilities: {
+            ...result.capabilities,
+            references: true,
+            ...(tracking ? { reference_tracking: true } : {}),
+          },
+        };
+      },
+    });
+    await client.describe();
+    await client.resolveReference("ref", undefined, true);
+    tracking = true;
+    await client.describe();
+    await client.resolveReference("ref");
+    await client.resolveReference("ref", undefined, true);
+    expect(queries).toEqual([
+      { reference_id: "ref" },
+      { reference_id: "ref" },
+      { reference_id: "ref", compare_head: true },
+    ]);
+  });
+
   test("mention snapshots coalesce asynchronous HEAD and origin reads and track checkout changes", async () => {
     const server = new FakeTeamServer();
     server.members.add(ADA);
