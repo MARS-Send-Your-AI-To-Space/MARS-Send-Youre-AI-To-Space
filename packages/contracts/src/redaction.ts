@@ -179,6 +179,13 @@ function inShellFence(text: string, offset: number) {
   return shellFence.test(line);
 }
 
+function startsScript(prefix: string) {
+  const options = /\b(?:bash|sh|zsh|ksh)((?:[ \t]+--?[\w-]+)+)[ \t]+$/.exec(
+    prefix,
+  )?.[1];
+  return !!options && /(?:^|\s)-[a-zA-Z]*c[a-zA-Z]*(?:\s|$)/.test(options);
+}
+
 // A shell word can concatenate bare, escaped and quoted segments. Only
 // an unquoted separator ends the assignment, not one inside a segment.
 function shellWordEnd(text: string, lineStart: number, start: number) {
@@ -186,18 +193,30 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
   let script = "";
   let i = lineStart;
   let enclosing = false;
+  let closing = "";
   let depth = 0;
   for (; i < text.length; i++) {
     if (i === start) enclosing = !!quote;
-    const ch = text.charAt(i);
+    let ch = text.charAt(i);
     if (ch === script) {
       if (i >= start) break;
       script = "";
-    } else if (ch === "\\" && quote !== "'") i++;
+      continue;
+    }
+    // In bash -c "...", an escaped double quote is a real delimiter
+    // for the nested script. Skip only the outer shell's escape.
+    if (script === '"' && ch === "\\" && text.charAt(i + 1) === '"') {
+      ch = text.charAt(++i);
+    }
+    if (ch === "\\" && quote !== "'") i++;
     else if (quote) {
       if (ch === quote) {
-        // Preserve the enclosing argument's closing quote.
-        if (enclosing) break;
+        // The label's enclosing quote must survive, but the shell word
+        // can continue in adjacent segments after that quote.
+        if (enclosing) {
+          closing = script === '"' && ch === '"' ? '\\"' : ch;
+          enclosing = false;
+        }
         quote = "";
       }
     } else if (
@@ -206,18 +225,15 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
     ) {
       // Quotes in shell comments are prose, not multiline strings.
-      const end = text.indexOf("\n", start);
-      return end < 0
-        ? text.length
-        : text.charAt(end - 1) === "\r"
-          ? end - 1
-          : end;
+      for (let end = start; end < text.length; end++) {
+        const current = text.charAt(end);
+        if (current === script || current === "\r" || current === "\n")
+          return { end, closing };
+        if (script && script !== "'" && current === "\\") end++;
+      }
+      return { end: text.length, closing };
     } else if (ch === "'" || ch === '"' || ch === "`") {
-      if (
-        i < start &&
-        !script &&
-        /\b(?:bash|sh|zsh|ksh)\s+-\w*c\s+$/.test(text.slice(lineStart, i))
-      )
+      if (i < start && !script && startsScript(text.slice(lineStart, i)))
         script = ch;
       else quote = ch;
     } else if (i >= start) {
@@ -226,7 +242,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       else if (!depth && /[\s;&|<>()]/.test(ch)) break;
     }
   }
-  return Math.min(i, text.length);
+  return { end: Math.min(i, text.length), closing };
 }
 
 function maskAssignments(text: string) {
@@ -271,8 +287,9 @@ function hereDocLines(text: string) {
       else literal.add(line.index);
       continue;
     }
+    // Ignore << inside quotes, comments and arithmetic shifts.
     for (const match of line[0].matchAll(
-      /(?<!<)<<-?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([^\s<>&;|()]+))/g,
+      /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|(?:^|(?<=[\s;&|()]))#.*|\(\(.*?\)\)|(?<!<)<<-?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([^\s<>&;|()]+))/g,
     )) {
       const marker = match[1] ?? match[2] ?? match[3];
       if (marker)
@@ -345,14 +362,17 @@ function maskBlock(text: string) {
       out += raw;
       continue;
     }
-    // Keep the numeric type in serialized JSON, just as in redactData.
-    if (
-      /"\s*:\s*$/.test(prefix) &&
-      /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) &&
-      /^\s*[,}]/.test(text.slice(cursor))
-    ) {
-      out += prefix + "0";
-      continue;
+    // Keep JSON scalar types consistent with redactData. Quoted strings
+    // like "null" are still credentials, unlike an actual null.
+    if (/"\s*:\s*$/.test(prefix) && /^\s*[,}]/.test(text.slice(cursor))) {
+      if (/^(?:null|true|false)$/.test(value)) {
+        out += raw;
+        continue;
+      }
+      if (/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)) {
+        out += prefix + "0";
+        continue;
+      }
     }
     const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
     const line = text.slice(
@@ -367,9 +387,14 @@ function maskBlock(text: string) {
       !/\?[^\s'"]*&[\w-]*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
-      const end = shellWordEnd(text, match.index - line.length, next);
-      const wrapper = end === cursor ? quote : "";
-      out += prefix + wrapper + MASK + wrapper;
+      const { end, closing } = shellWordEnd(
+        text,
+        match.index - line.length,
+        next,
+      );
+      const wrapper =
+        !closing && end === cursor && quote !== '\\"' ? quote : "";
+      out += prefix + wrapper + MASK + wrapper + closing;
       fields.lastIndex = cursor = end;
       continue;
     }

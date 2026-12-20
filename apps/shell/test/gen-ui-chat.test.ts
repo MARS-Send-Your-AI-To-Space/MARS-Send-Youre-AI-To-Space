@@ -89,6 +89,8 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
     "```bash\nexport PASSWORD=opaque-tail && npm start\n```",
     "~~~ sh\nexport PASSWORD=opaque-tail && npm start\n~~~",
     "$ export PASSWORD=opaque-tail && npm start",
+    '$ bash -c "export PASSWORD=\\"first opaque-tail\\" && echo done"',
+    '~~~sh\nbash -c "export PASSWORD=\\"first\\$ opaque-tail\\" && echo done"\n~~~',
     '```bash\nexport PASSWORD=first"; opaque-tail" && npm start\n```',
     '```bash\necho "export PASSWORD=opaque-tail" && echo done\n```\nKeep this.',
     'Password:\n "token=first opaque-tail"\n',
@@ -174,6 +176,7 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
     "ok " +
     key +
     "\npassword:\n  mfa_code: 123456\nverification code: 123456" +
+    '\n~~~sh\nbash -c "export PASSWORD=\\"first\\$ opaque-tail\\" && echo done"\n~~~' +
     '\n<gen-ui name="Bad">{"refresh_token":"other-canary"}</gen-ui>';
   const chat = createAssistant({
     directory,
@@ -208,6 +211,8 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
       expect(source.includes(key)).toBe(false);
       expect(source.includes("other-canary")).toBe(false);
       expect(source.includes("123456")).toBe(false);
+      expect(source).not.toContain("opaque-tail");
+      expect(source).toContain("echo done");
     }
     for (const text of [
       "Bearer other-canary",
