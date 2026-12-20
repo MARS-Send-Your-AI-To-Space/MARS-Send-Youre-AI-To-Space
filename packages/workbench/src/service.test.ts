@@ -1111,6 +1111,84 @@ test("HTTP + actual Oh My Pi + real private workspace writes, progress, artifact
   await expect(stat(join(launch.cwd, "greet.txt"))).rejects.toThrow();
 }, 30_000);
 
+test("automatic resume uses a saved free alternative when the original provider is disabled", async () => {
+  const f = await fixture();
+  const backup = f.registry.getModel("fixture/free");
+  if (!backup) throw new Error("Missing fixture model");
+  const registry = (enabled: boolean, route: string[]) =>
+    f.registry.extend({
+      providers: [
+        {
+          id: "primary",
+          kind: "openai-compatible",
+          baseUrl: "https://primary.invalid/v1",
+          enabled,
+        },
+      ],
+      models: [
+        {
+          ...backup,
+          id: "primary/free",
+          providerId: "primary",
+          model: "first",
+        },
+        { ...backup, id: "fixture/new", model: "new" },
+      ],
+      routes: { default: ["primary/free", ...route] },
+    });
+  const entered = deferred();
+  const never = deferred();
+  const first = await f.start(
+    async (_url, init) => {
+      entered.resolve();
+      await waitGate(never.promise, init?.signal);
+      return sse({ content: "unreachable" });
+    },
+    undefined,
+    registry(true, [backup.id]),
+  );
+  const { task_id } = await first.client.create(task());
+  await first.client.start(task_id, {
+    expectedRevision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  await entered.promise;
+  await first.service.close();
+
+  const calls: string[] = [];
+  const restart = (route: string[]) =>
+    f.start(
+      async (_url, init) => {
+        calls.push(JSON.parse(String(init?.body)).model);
+        return sse({ content: "Resumed." });
+      },
+      undefined,
+      registry(false, route),
+    );
+  const blocked = await restart(["fixture/new"]);
+  const paused = await blocked.client.inspect(task_id);
+  await expect(
+    blocked.client.resume(task_id, paused.revision),
+  ).rejects.toMatchObject({
+    code: "model_unavailable",
+  });
+  expect((await blocked.client.inspect(task_id)).status).toBe("paused");
+  await blocked.service.close();
+
+  const { client } = await restart(["fixture/new", backup.id]);
+  await client.resume(task_id, paused.revision);
+  const finished = await eventually(
+    () => client.inspect(task_id),
+    (value) => value.status !== "running",
+  );
+  expect(finished.status).toBe("completed");
+  expect(calls).toEqual([backup.model]);
+  expect(f.launches[1]?.resumed).toBe(f.launches[0]?.journal);
+  const journal = await readFile(f.launches[0]?.journal ?? "", "utf8");
+  expect(journal).toContain("mars.model_fallback");
+  expect(journal).not.toContain("mars.model_rebind");
+}, 30_000);
+
 test("HTTP shutdown/restart resumes the actual SDK journal and exact workspace; cancel aborts without another model request", async () => {
   const f = await fixture();
   const entered = deferred();

@@ -630,9 +630,18 @@ export async function createWorkbenchHost(
       .reconcileTask(internalContext(options.scope), taskId)
       .catch(() => undefined);
   };
-  const selectModel = (modelId: string | undefined, needsTools: boolean) => {
+  const selectModel = (
+    modelId: string | undefined,
+    needsTools: boolean,
+    fallbackModelIds?: readonly string[],
+  ) => {
     try {
-      return selectExecutionModel(options.registry, modelId, needsTools);
+      return selectExecutionModel(
+        options.registry,
+        modelId,
+        needsTools,
+        fallbackModelIds,
+      );
     } catch {
       throw new WorkbenchError("model_unavailable");
     }
@@ -3760,10 +3769,14 @@ export async function createWorkbenchHost(
       const specialistRevision = launch.model_rebinds
         ? (launch.routing?.specialist_revision ?? null)
         : task.specialist_revision;
-      selectModel(
+      const fallbackModelIds = launch.fallback_model_ids?.filter((id) =>
+        options.registry.routes.default?.includes(id),
+      );
+      const resumeModel = selectModel(
         launch.model_id,
         task.created_by_kind === "bot" ||
           toolsRequired(launch.approvals, Boolean(launch.collaboration)),
+        fallbackModelIds,
       );
       const workspace = await options.workspace.reopen(context, taskId);
       if (
@@ -3802,7 +3815,7 @@ export async function createWorkbenchHost(
         const editFormat = await editFormatFor(
           context,
           running.task_id,
-          launch.model_id,
+          resumeModel.id,
         );
         runtime = await runtimeFactory({
           ...(options.mcp ? { mcp: options.mcp } : {}),
@@ -3815,13 +3828,7 @@ export async function createWorkbenchHost(
           sessionFile: binding.session_file,
           registry: options.registry,
           modelId: launch.model_id,
-          ...(launch.fallback_model_ids
-            ? {
-                fallbackModelIds: launch.fallback_model_ids.filter((id) =>
-                  options.registry.routes.default?.includes(id),
-                ),
-              }
-            : {}),
+          ...(fallbackModelIds ? { fallbackModelIds } : {}),
           ...(launch.model_rebinds
             ? {
                 rebindFromModelIds: launch.model_rebinds.map(

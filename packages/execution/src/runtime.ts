@@ -909,7 +909,17 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const selected = selectExecutionModel(
     options.registry,
     options.modelId,
-    Object.values(approvals).some(Boolean) || options.teamContext !== undefined,
+    Object.values(approvals).some(Boolean) ||
+      Boolean(
+        options.teamContext ||
+          options.collaboration ||
+          options.research ||
+          options.browser ||
+          options.watch ||
+          options.knowledgeGraph,
+      ) ||
+      task.created_by_kind === "bot",
+    options.fallbackModelIds,
   );
   const editFormat = resolveEditFormat(
     options.editFormat === undefined
@@ -945,7 +955,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const providerId = `mars-${scopeKey}`;
   const binding = {
     scope_key: scopeKey,
-    model_id: selected.id,
+    // A route can change its serving model without rebinding the SDK journal.
+    model_id: options.modelId ?? selected.id,
     budget: task.budget,
     cwd,
   };
@@ -970,7 +981,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         : null;
     const rebind =
       savedModel !== null &&
-      savedModel !== selected.id &&
+      savedModel !== binding.model_id &&
       (options.rebindFromModelIds ?? []).includes(savedModel);
     if (
       saved?.type !== "custom" ||
@@ -985,7 +996,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     if (rebind) {
       manager.appendCustomEntry("mars.model_rebind", {
         from_model_id: savedModel,
-        to_model_id: selected.id,
+        to_model_id: binding.model_id,
       });
       manager.appendCustomEntry("mars.binding", binding);
     }
@@ -1093,8 +1104,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     streamSimple: bridge,
     models: [
       {
-        id: selected.id,
-        name: selected.id,
+        id: binding.model_id,
+        name: binding.model_id,
         reasoning: false,
         input: ["text"],
         supportsTools: selected.capabilities.tools,
@@ -1218,7 +1229,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       );
     }
     await persistLedger(ledger);
-    const model = models.find(providerId, selected.id);
+    const model = models.find(providerId, binding.model_id);
     if (!model)
       throw new Error("Failed to register the selected execution model.");
     created = await createAgentSession({
@@ -1347,7 +1358,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   return {
     sessionId: manager.getSessionId(),
     journalPath,
-    modelId: selected.id,
+    modelId: binding.model_id,
     editFormat,
     /** Exact tool allow-list of this session, sorted; nothing outside it exists for the model. */
     toolNames: [...expectedTools],

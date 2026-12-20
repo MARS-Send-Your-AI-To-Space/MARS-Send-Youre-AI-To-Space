@@ -48,8 +48,11 @@ export function selectExecutionModel(
   registry: ModelProviderRegistry,
   requested?: string,
   needsTools = true,
+  fallbackModelIds?: readonly string[],
 ): ModelConfig {
-  const ids = requested ? [requested] : (registry.routes.default ?? []);
+  const ids = requested
+    ? [requested, ...(fallbackModelIds ?? [])]
+    : (registry.routes.default ?? []);
   for (const id of ids) {
     const model = registry.getModel(id);
     if (
@@ -59,7 +62,12 @@ export function selectExecutionModel(
     )
       continue;
     // Automatic selection never opts into paid routing.
-    if (!model.pricing.free && (!requested || !registry.policy.allowPaid))
+    if (
+      !model.pricing.free &&
+      (!requested ||
+        fallbackModelIds !== undefined ||
+        !registry.policy.allowPaid)
+    )
       continue;
     if (
       !model.pricing.free &&
@@ -406,10 +414,12 @@ export function createModelBridge(options: ModelBridgeOptions) {
                 streamOptions,
               );
               signal.throwIfAborted();
-              if (target.id !== selected.id) {
+              if (sessionRouter && target.id !== model.id) {
                 const from =
                   lastFailure ??
-                  `${routeLabel(selected)} (cooldown or unavailable)`;
+                  (model.id === selected.id
+                    ? `${routeLabel(selected)} (cooldown or unavailable)`
+                    : "Original model unavailable");
                 await options.onFallback?.(
                   `${from}; trying ${routeLabel(target)}.`,
                   target.id,

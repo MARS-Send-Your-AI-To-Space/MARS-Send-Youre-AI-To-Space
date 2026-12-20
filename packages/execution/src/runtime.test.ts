@@ -782,6 +782,13 @@ test("execution chooses free models automatically and rejects unpriced paid mode
     expect(selectExecutionModel(f.registry, "fixture/paid").id).toBe(
       "fixture/paid",
     );
+    expect(
+      selectExecutionModel(f.registry, "fixture/paid", true, ["fixture/free"])
+        .id,
+    ).toBe("fixture/free");
+    expect(() =>
+      selectExecutionModel(f.registry, "removed", true, ["fixture/paid"]),
+    ).toThrow("No eligible");
     expect(() => selectExecutionModel(f.registry, "fixture/unknown")).toThrow(
       "No eligible",
     );
