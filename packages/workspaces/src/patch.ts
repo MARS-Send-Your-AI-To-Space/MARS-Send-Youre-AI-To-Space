@@ -58,7 +58,7 @@ export async function planWorkspacePatch(
     }
     for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
       const parent = path.slice(0, i);
-      if (files.has(parent) || blocked.has(parent) || seen.has(parent))
+      if (files.has(parent) || blocked.has(parent))
         throw new WorkspacePolicyError(`Invalid patch parent: ${parent}`);
       directories.add(parent);
     }

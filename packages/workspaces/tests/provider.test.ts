@@ -127,12 +127,12 @@ test("a failed patch restores files, directories and revision under the workspac
     await expect(
       fx.provider.commitPatch(context, ws, [
         { path: "tracked.txt", artifact: null },
-        { path: "created/sub/new.txt", artifact: value },
+        { path: "tracked.txt/sub/new.txt", artifact: value },
         { path: "run.sh", artifact: value },
       ]),
     ).rejects.toThrow("late failure");
     expect(await hashDirectory(tree)).toEqual(before);
-    expect(await readdir(tree)).not.toContain("created");
+    expect((await lstat(join(tree, "tracked.txt"))).isFile()).toBe(true);
     expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
     expect(await readdir(join(fx.rootDir, "staging"))).toEqual([]);
   } finally {

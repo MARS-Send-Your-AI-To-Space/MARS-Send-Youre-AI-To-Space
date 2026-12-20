@@ -782,24 +782,23 @@ export async function createRemoteWorkspaceProvider(
         row.manifest.files.map((file) => [file.path, file]),
       );
       const directories = new Set(row.manifest.directories);
+      const present = new Set(current.manifest.files.map((file) => file.path));
+      const currentDirs = new Set(current.manifest.directories);
       const created = new Set<string>();
+      const restore = [];
       for (const { path, artifact } of journal.originals) {
         validate(path);
-        assertParentsSafe(current, path);
         const file = prior.get(path);
         if (artifact && file && artifact.sha256 === file.sha256) {
-          const data = await options.artifacts.get(context, artifact);
-          assertArtifactBytes(data, artifact);
-          await uploadVerified(root, path, data);
-          await setModes(root, [file]);
+          assertParentsSafe(current, path);
+          restore.push({ file, artifact });
         } else if (!artifact && !file) {
-          await removePaths(root, [path], "-f");
+          if (present.has(path)) {
+            assertParentsSafe(current, path);
+            await removePaths(root, [path], "-f");
+          }
           for (const dir of ancestors(path)) {
-            if (
-              !directories.has(dir) &&
-              current.manifest.directories.includes(dir)
-            )
-              created.add(dir);
+            if (!directories.has(dir) && currentDirs.has(dir)) created.add(dir);
           }
         } else
           throw new IntegrityError(
@@ -811,6 +810,12 @@ export async function createRemoteWorkspaceProvider(
           `rmdir -- ${shellQuote(remotePath(root, dir))}`,
           "patch rollback",
         );
+      for (const { file, artifact } of restore) {
+        const data = await options.artifacts.get(context, artifact);
+        assertArtifactBytes(data, artifact);
+        await uploadVerified(root, file.path, data);
+        await setModes(root, [file]);
+      }
       await verifyRemote(row);
       await syncMirror(row, row.manifest);
       row.journal = null;

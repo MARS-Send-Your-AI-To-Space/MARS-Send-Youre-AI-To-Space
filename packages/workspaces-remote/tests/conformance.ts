@@ -139,7 +139,11 @@ export function defineProviderConformance(
         expect(await readText(fx, ws, "src/a.ts")).toBe(
           "export const a = 1;\n",
         );
-        await fx.provider.commitPatch(context, ws, changes);
+        await fx.provider.commitPatch(context, ws, [
+          ...changes,
+          { path: "README.md", artifact: null },
+          { path: "README.md/sub/file", artifact },
+        ]);
         const current = await fx.provider.inspect(context, ws.workspace_id);
         expect(current.revision).toMatch(/^1\./);
         expect(await readText(fx, current, "nested/new.txt")).toBe("changed");
@@ -148,10 +152,12 @@ export function defineProviderConformance(
         );
         await expect(
           fx.provider.commitPatch(context, ws, [
-            { path: "README.md", artifact },
+            { path: "nested/new.txt", artifact: null },
           ]),
         ).rejects.toThrow();
-        expect(await readText(fx, current, "README.md")).toBe("hello\n");
+        expect(await readText(fx, current, "README.md/sub/file")).toBe(
+          "changed",
+        );
       }),
       T,
     );

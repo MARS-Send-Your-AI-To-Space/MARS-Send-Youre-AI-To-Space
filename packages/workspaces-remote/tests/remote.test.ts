@@ -88,7 +88,7 @@ describe("remote provider robustness (FAKE Agent Server)", () => {
           fx.provider.commitPatch(context, ws, [
             { path: "src/a.ts", artifact: null },
             { path: "README.md", artifact },
-            { path: "new/sub/file", artifact },
+            { path: "src/a.ts/sub/file", artifact },
             { path: "last.txt", artifact },
           ]),
         ).rejects.toThrow();

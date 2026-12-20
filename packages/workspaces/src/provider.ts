@@ -1018,8 +1018,7 @@ export async function createLocalWorkspaceProvider(
         // The manifest is case-sensitive even when the backing volume isn't.
         // Only journal paths as new if their first missing component is absent.
         for (const path of [...patch.directories, ...patch.added]) {
-          const parent = path.slice(0, path.lastIndexOf("/"));
-          if (path.includes("/") && !directories.has(parent)) continue;
+          if (path.includes("/") && !directories.has(dirname(path))) continue;
           if (
             !existing.has(path) &&
             (await pathExists(await resolveSafePath(tree, path)))
@@ -1903,14 +1902,23 @@ async function rollbackPatch(
   const safe = (path: string) =>
     resolveSafePath(tree, validateRelativePath(path, limits, extraIgnores));
   if (await pathExists(stage)) await ensureDirectory(stage);
+  // A deleted file may become a directory. It may also still be a file
+  // after an early failure or a previous recovery attempt.
+  const missing = new Set<string>();
+  const created = [];
+  for (const dir of patch.directories) {
+    if (missing.has(dirname(dir)) || !(await isRealDirectory(await safe(dir))))
+      missing.add(dir);
+    else created.push(dir);
+  }
+  for (const path of patch.added) {
+    if (!missing.has(dirname(path)))
+      await rm(await safe(path), { force: true });
+  }
+  for (const dir of created.reverse()) await rmdir(await safe(dir));
   for (const [i, path] of patch.prior.entries()) {
     const backup = join(stage, `old-${i}`);
     if (await pathExists(backup)) await rename(backup, await safe(path));
-  }
-  for (const path of patch.added) await rm(await safe(path), { force: true });
-  for (const dir of patch.directories.toSorted((a, b) => b.length - a.length)) {
-    const absolute = await safe(dir);
-    if (await pathExists(absolute)) await rmdir(absolute);
   }
 }
 
