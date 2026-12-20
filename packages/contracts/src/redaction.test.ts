@@ -136,6 +136,16 @@ test("newline escapes in quoted scripts retain shell command boundaries", () => 
   }
 });
 
+test("quoted markers in nested scripts do not open here-documents", () => {
+  const input = [
+    "~~~sh",
+    'bash -c "echo \\"<<EOF\\""',
+    "PASSWORD=inert && echo done",
+    "~~~",
+  ].join("\n");
+  expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+});
+
 test("quoted, commented and arithmetic shifts do not open here-documents", () => {
   for (const marker of [
     '"<<EOF"',
@@ -222,7 +232,7 @@ test("shell password words include concatenated and escaped segments", () => {
 });
 
 test("escaped quotes in a double-quoted script delimit the inner password", () => {
-  for (const prefix of ["$ ", "~~~sh\n"]) {
+  for (const prefix of ["", "$ ", "~~~sh\n", "$ sudo ", "~~~sh\nenv "]) {
     for (const word of [
       String.raw`\"first inert-tail\"`,
       String.raw`first\" second inert-tail\"`,
@@ -242,6 +252,8 @@ test("escaped quotes in a double-quoted script delimit the inner password", () =
 test("quoted scripts preserve commands and URLs preserve query parameters", () => {
   for (const line of [
     "bash -c 'export PASSWORD=inert && echo done'",
+    "sudo bash -c 'export PASSWORD=inert && echo done'",
+    "env bash -c 'export PASSWORD=inert && echo done'",
     "sh -ce 'export PASSWORD=inert && echo done'",
     "bash --noprofile --norc -c 'export PASSWORD=inert && echo done'",
     "bash -c -e 'export PASSWORD=inert && echo done'",
@@ -323,6 +335,18 @@ test("shell operators after a password preserve commands but not later credentia
   );
   for (const text of ["PASSWORD=first;second", "Password: first; second"])
     expect(redactSecrets(text)).not.toContain("second");
+});
+
+test("compact diff JSON preserves settings in a second encoded string", () => {
+  const input =
+    "+" +
+    JSON.stringify({
+      before: "PASSWORD=inert",
+      after: "PASSWORD=inert\nMODE=debug",
+    });
+  const safe = input.replaceAll("inert", "[redacted]");
+  expect(redactSecrets(input)).toBe(safe);
+  expect(redactSecrets(safe)).toBe(safe);
 });
 
 test("multiline JSON preserves blank settings, diff markers and neighboring lines", () => {

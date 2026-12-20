@@ -174,14 +174,22 @@ test("quoted shell scripts retain trailing commands through chat redaction", () 
     String.raw`first\" second inert-tail\"`,
     String.raw`first\\\"inert-tail`,
   ]) {
-    const command = `$ bash -c "export PASSWORD=${word} && echo done"`;
-    const expected = command.replace(word, "[redacted]");
-    const chunks: string[] = [];
-    const send = chatDeltaFilter([], (chunk) => chunks.push(chunk));
-    for (const char of command) send(char);
-    send("", true);
-    expect(chunks.join("")).toBe(expected);
-    expect(redactChatText(command)).toBe(expected);
+    for (const prefix of ["", "$ ", "sudo ", "env "]) {
+      const command = `${prefix}bash -c "export PASSWORD=${word} && echo done"`;
+      const expected = command.replace(word, "[redacted]");
+      expect(redactChatText(command)).toBe(expected);
+      for (let cut = 0; cut <= command.length; cut++) {
+        let output = "";
+        const send = chatDeltaFilter([], (chunk) => {
+          output += chunk;
+          expect(expected.startsWith(output)).toBe(true);
+        });
+        send(command.slice(0, cut));
+        send(command.slice(cut));
+        send("", true);
+        expect(output).toBe(expected);
+      }
+    }
   }
 });
 

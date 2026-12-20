@@ -2,6 +2,7 @@ import {
   hasCredentialContext,
   isCredentialField,
   redactSecrets,
+  startsShellScript,
 } from "@mars/contracts";
 
 // Cards are JSON embedded in Markdown. Check decoded string values too, but
@@ -17,7 +18,7 @@ export function redactChatText(text: string, known: readonly string[] = []) {
       // The shared redactor needs the command prefix and original escapes
       // to distinguish inner shell quotes from word boundaries.
       if (
-        /\b(?:bash|sh|zsh|ksh)(?:[ \t]+--?[\w-]+)*[ \t]+-[a-zA-Z]*c[a-zA-Z]*[ \t]+$/.test(
+        startsShellScript(
           text.slice(text.lastIndexOf("\n", offset) + 1, offset),
         )
       )
