@@ -2,18 +2,20 @@ import { canonicalJson, sha256 } from "@mars/contracts/canonical";
 import type { CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { z } from "zod";
 
+// Keep paths out of the serialized SDK result. Only their digests go in receipts.
+export const patchPaths = Symbol("patchPaths");
+const fileKey = (path: string) => `file:${sha256(path)}`;
+const fileSchema = z.string().regex(/^file:[a-f0-9]{64}$/);
 const stepSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
   name: z.string().min(1),
   call: z.string().min(1),
-  file: z
-    .string()
-    .regex(/^file:[a-f0-9]{64}$/)
-    .optional(),
+  file: fileSchema.optional(),
 });
 const receiptSchema = z.object({
   step: z.string(),
   text: z.string().nullable(),
+  files: z.array(fileSchema).optional(),
 });
 const verificationLookup = z.object({ action: z.enum(["show", "checks"]) });
 const fileMutations = new Set([
@@ -44,7 +46,10 @@ const readOnly = new Set([
   "mars_list_models_and_skills",
 ]);
 
-type Step = z.infer<typeof stepSchema> & { text?: string | null };
+type Step = z.infer<typeof stepSchema> & {
+  text?: string | null;
+  files?: string[];
+};
 
 export interface RunResume {
   steeringIds: readonly string[];
@@ -116,6 +121,7 @@ export function runCheckpoints(
         if (!step || step.text !== undefined)
           throw new Error("Invalid execution checkpoint.");
         step.text = receipt.text;
+        if (receipt.files) step.files = receipt.files;
         break;
       }
     }
@@ -130,6 +136,8 @@ export function runCheckpoints(
     for (const step of steps.values()) {
       // New instructions may restore an earlier version. Only the latest
       // successful write still describes the file; failed calls stay blocked.
+      if (newSteering.length && step.files)
+        for (const file of step.files) replay.delete(file);
       if (newSteering.length && step.file && step.text != null) {
         if (step.name === "mars_write") {
           // A successful retry supersedes the same call's earlier failure.
@@ -230,7 +238,7 @@ export function runCheckpoints(
             params !== null &&
             "path" in params &&
             typeof params.path === "string"
-              ? `file:${sha256(params.path)}`
+              ? fileKey(params.path)
               : undefined;
           const prior = replay.get(key) ?? (file && replay.get(file));
           if (prior && prior.key === key) {
@@ -256,7 +264,9 @@ export function runCheckpoints(
             call,
             ...(file ? { file } : {}),
           });
-          let result: Awaited<ReturnType<CustomTool["execute"]>>;
+          let result: Awaited<ReturnType<CustomTool["execute"]>> & {
+            [patchPaths]?: ReadonlySet<string>;
+          };
           try {
             result = await tool.execute(call, params, update, context, signal);
           } catch (error) {
@@ -269,7 +279,14 @@ export function runCheckpoints(
                 .filter((part) => part.type === "text")
                 .map((part) => part.text)
                 .join("");
-          await persist("mars.receipt", { step, text });
+          const paths = result[patchPaths];
+          const files = paths?.size ? Array.from(paths, fileKey) : undefined;
+          await persist("mars.receipt", {
+            step,
+            text,
+            ...(files ? { files } : {}),
+          });
+          if (files) for (const path of files) replay.delete(path);
           if (file && text !== null) replay.delete(file);
           return result;
         },

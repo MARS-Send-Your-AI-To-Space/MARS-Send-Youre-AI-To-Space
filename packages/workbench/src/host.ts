@@ -1942,7 +1942,7 @@ export async function createWorkbenchHost(
       const bytes = await options.store.artifacts.get(context, ref);
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     };
-    const files = {
+    const files = (onMutation?: (path: string) => void) => ({
       read: readText,
       async write(path: string, text: string) {
         const context = await authorize();
@@ -1954,11 +1954,13 @@ export async function createWorkbenchHost(
         );
         await authorize();
         await options.workspace.write(context, workspace, path, artifact);
+        onMutation?.(path);
       },
       async remove(path: string) {
         const context = await authorize();
         claimed(path);
         await options.workspace.remove(context, workspace, path);
+        onMutation?.(path);
       },
       // Existence never decodes content, so binary files can be deleted or
       // moved; only Update hunks require UTF-8 text. A provider policy refusal
@@ -1976,10 +1978,10 @@ export async function createWorkbenchHost(
           throw error;
         }
       },
-    };
+    });
     return {
       patch: {
-        async apply(patch) {
+        async apply(patch, onMutation) {
           await authorize();
           const hookContext = { tool: "mars_apply_patch" };
           await dispatchHooks(
@@ -1990,7 +1992,7 @@ export async function createWorkbenchHost(
             "pre-tool",
             hookContext,
           );
-          const result = await applyPatch(patch, files);
+          const result = await applyPatch(patch, files(onMutation));
           await dispatchHooks(
             taskId,
             workspace,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { applyPatch } from "@mars/codex-tools";
 import type { RequestContext } from "@mars/contracts";
 import { openRuntimeSession } from "@mars/execution";
 import { loadModelRegistry } from "@mars/providers";
@@ -15,6 +16,7 @@ if (!root || !phase) throw new Error("Missing crash fixture arguments");
 const resume = [
   "resume",
   "confirm",
+  "restore",
   "queued",
   "queued-after",
   "queued-dispatched",
@@ -60,6 +62,9 @@ const api = await createWorkbenchHost({
   workspaceLabel: "offline",
   canExecute: true,
   stateRoot: join(root, "host"),
+  ...(phase === "patch" || phase === "restore"
+    ? { conventions: { applyPatch } }
+    : {}),
   store,
   ...(phase === "local" || phase === "reopen"
     ? {
@@ -99,10 +104,11 @@ const api = await createWorkbenchHost({
     );
     const runtime = await openRuntimeSession({
       ...options,
+      ...(options.patch ? { editFormat: "apply_patch" as const } : {}),
       async fetch(_url, init) {
         requests++;
         if (phase === "queued-after" && requests === 2) crash();
-        if (phase === "after" && requests === 3) crash();
+        if ((phase === "after" || phase === "patch") && requests === 3) crash();
         if (resume && phase !== "queued" && requests === 1)
           await writeFile(join(root, "history"), String(init?.body));
         // The provider reissues completed calls with new IDs on recovery.
@@ -115,26 +121,35 @@ const api = await createWorkbenchHost({
               : resume && requests === (options.approvals.execute ? 3 : 2)
                 ? "second.txt"
                 : null;
-        const delta =
-          path || command
+        const tool =
+          phase === "patch" && requests === 2
             ? {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: phase + requests,
-                    type: "function",
-                    function: {
-                      name: command ? "mars_execute" : "mars_write",
-                      arguments: JSON.stringify(
-                        command
-                          ? { argv: ["fixture"] }
-                          : { path, content: "ok" },
-                      ),
-                    },
-                  },
-                ],
+                name: "mars_apply_patch",
+                args: {
+                  patch:
+                    "*** Begin Patch\n*** Update File: first.txt\n*** Move to: moved.txt\n@@\n-ok\n+changed\n*** End Patch",
+                },
               }
-            : { content: "Finished." };
+            : command
+              ? { name: "mars_execute", args: { argv: ["fixture"] } }
+              : path
+                ? { name: "mars_write", args: { path, content: "ok" } }
+                : null;
+        const delta = tool
+          ? {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: phase + requests,
+                  type: "function",
+                  function: {
+                    name: tool.name,
+                    arguments: JSON.stringify(tool.args),
+                  },
+                },
+              ],
+            }
+          : { content: "Finished." };
         return new Response(
           [
             "data: " +
@@ -147,7 +162,7 @@ const api = await createWorkbenchHost({
                     finish_reason:
                       phase === "prepare"
                         ? "length"
-                        : path || command
+                        : tool
                           ? "tool_calls"
                           : "stop",
                   },
@@ -188,11 +203,13 @@ if (phase === "reopen") {
         `instruction-${i}:`.padEnd(16 * 1024, "x"),
       );
   }
-  if (phase === "confirm")
+  if (phase === "confirm" || phase === "restore")
     await api.steer(
       context(),
       "task",
-      "Verified first write. Continue with second.",
+      phase === "restore"
+        ? "Restore the original first.txt and write second.txt."
+        : "Verified first write. Continue with second.",
     );
   const paused = await api.inspect(context(), "task");
   if (paused.status !== "paused") throw new Error("Expected crash recovery");

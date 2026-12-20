@@ -155,6 +155,22 @@ test(
 );
 
 test(
+  "SIGKILL after moving a written file by patch: steering can restore the original path",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "patch", true);
+      expect(await read("writes")).toBe("first.txt\nmoved.txt\n");
+      await worker(root, "restore");
+      expect(await read("history")).toContain("Restore the original first.txt");
+      expect(await read("writes")).toBe(
+        "first.txt\nmoved.txt\nfirst.txt\nsecond.txt\n",
+      );
+      expect(await read("status")).toBe("completed");
+    }),
+  30000,
+);
+
+test(
   "SIGKILL after dispatching a recovered batch: do not resend it on the next restart",
   () =>
     withTask(async (root, read) => {

@@ -55,7 +55,7 @@ import {
   ReadSummaryOptionsSchema,
   renderRead,
 } from "./read-summary";
-import { type RunResume, runCheckpoints } from "./run-checkpoints";
+import { patchPaths, type RunResume, runCheckpoints } from "./run-checkpoints";
 
 export const MAX_RUNTIME_INSTRUCTION_LENGTH = 128 * 1024;
 /** Maximum characters a host-backed tool may return to the model. */
@@ -750,7 +750,8 @@ export function boundPatchSummary(
 }
 
 export interface RuntimePatch {
-  apply(patch: string): Promise<string>;
+  /** Report each committed write/removal, including both sides of a move. */
+  apply(patch: string, onMutation?: (path: string) => void): Promise<string>;
 }
 
 export interface DelegationRequest {
@@ -2746,8 +2747,11 @@ function applyPatchTool(
       // oversized summary is truncated instead of failing the call. Mark the
       // bounded result with pagedSource so Oh My Pi does not middle-elide >50 KiB
       // summaries into unreadable artifact:// references.
+      const paths = new Set<string>();
+      const summary = await patch.apply(input.patch, (path) => paths.add(path));
       return {
-        ...toolResult(boundPatchSummary(await patch.apply(input.patch))),
+        ...toolResult(boundPatchSummary(summary)),
+        [patchPaths]: paths,
         details: { meta: { pagedSource: true } },
       };
     },
