@@ -137,6 +137,35 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("quoted scripts preserve commands and URLs preserve query parameters", () => {
+  for (const line of [
+    "bash -c 'export PASSWORD=inert && echo done'",
+    'sh -c "PASSWORD=inert;echo done"',
+    'curl "https://example.test/?x=1&password=inert&mode=debug"',
+  ]) {
+    const command = "$ " + line;
+    expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
+  }
+});
+
+test("shell comment punctuation never consumes the following command", () => {
+  for (const comment of ["# don't share", 'echo done # avoid "printing']) {
+    const script =
+      "```sh\r\n" + comment + " PASSWORD=inert\r\necho next\r\n```";
+    expect(redactSecrets(script)).toBe(script.replace("inert", "[redacted]"));
+  }
+});
+
+test("compact shell arrays preserve the closing parenthesis", () => {
+  for (const word of ["inert", "'inert'", '"inert"']) {
+    const command = "$ vars=(PASSWORD=" + word + ") && echo done";
+    expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
+  }
+  expect(redactSecrets("$ PASSWORD=$(echo inert) && echo done")).toBe(
+    "$ PASSWORD=[redacted] && echo done",
+  );
+});
+
 test("compact shell commands preserve adjacent command boundaries", () => {
   for (const separator of [";", "&&", "||", "|", "&"]) {
     const command =

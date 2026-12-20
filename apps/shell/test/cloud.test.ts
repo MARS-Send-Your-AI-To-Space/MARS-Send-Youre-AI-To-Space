@@ -243,6 +243,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     "PASSWORD=first inert-placeholder",
     "EOF",
     'echo "export PASSWORD=inert-placeholder" > .env && echo done',
+    "PASSWORD=$(printf inert-placeholder); echo done",
     "~~~",
     "Keep this instruction.",
   ].join("\n");
@@ -358,6 +359,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         "PASSWORD=[redacted]",
         "EOF",
         'echo "export PASSWORD=[redacted]" > .env && echo done',
+        "PASSWORD=[redacted]; echo done",
         "~~~",
         "Keep this instruction.",
       ].join("\n"),
