@@ -176,24 +176,76 @@ function collectChanges(
       if (!run.added) i += run.count;
       if (!run.removed) j += run.count;
     }
-  } else {
-    // Dense rewrites: align unchanged lines in order in linear time, so
-    // distant blocks remain separately selectable even after an insertion.
-    const positions = new Map<string, number[]>();
-    for (const [index, line] of after.entries()) {
-      const indices = positions.get(line);
-      if (indices) indices.push(index);
-      else positions.set(line, [index]);
+    match(before.length, after.length, 0);
+    return;
+  }
+  const limit = Math.min(before.length, after.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < limit && before[prefix] === after[prefix]) prefix++;
+  while (
+    prefix + suffix < limit &&
+    before.at(-suffix - 1) === after.at(-suffix - 1)
+  )
+    suffix++;
+  match(0, 0, prefix);
+  const oldEnd = before.length - suffix;
+  const newEnd = after.length - suffix;
+  const anchors = denseMatches(
+    before.slice(prefix, oldEnd),
+    after.slice(prefix, newEnd),
+  );
+  for (const anchor of anchors)
+    match(prefix + anchor.oldIndex, prefix + anchor.newIndex, 1);
+  match(oldEnd, newEnd, suffix);
+}
+
+interface LineMatch {
+  oldIndex: number;
+  newIndex: number;
+  previous: LineMatch | undefined;
+}
+
+// Hunt–Szymanski: keep the longest ordered chain, not the first matching
+// copy of a line, which can skip an entire unchanged block. Pair very common
+// lines by occurrence to bound the work on files full of repeated rows.
+function denseMatches(before: string[], after: string[]) {
+  const positions = new Map<string, { indices: number[]; seen: number }>();
+  for (const [index, line] of after.entries()) {
+    const row = positions.get(line);
+    if (row) row.indices.push(index);
+    else positions.set(line, { indices: [index], seen: 0 });
+  }
+  const tails: LineMatch[] = [];
+  const consider = (oldIndex: number, newIndex: number) => {
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const tail = tails[mid];
+      if (tail && tail.newIndex < newIndex) low = mid + 1;
+      else high = mid;
     }
-    for (const indices of positions.values()) indices.reverse();
-    for (const [index, line] of before.entries()) {
-      const indices = positions.get(line);
-      let next = indices?.pop();
-      while (next !== undefined && next < newStart) next = indices?.pop();
-      if (next !== undefined) match(index, next, 1);
+    if (tails[low]?.newIndex !== newIndex)
+      tails[low] = { oldIndex, newIndex, previous: tails[low - 1] };
+  };
+  for (const [oldIndex, line] of before.entries()) {
+    const row = positions.get(line);
+    if (!row) continue;
+    if (row.indices.length > 16) {
+      const newIndex = row.indices[row.seen++];
+      if (newIndex !== undefined) consider(oldIndex, newIndex);
+      continue;
+    }
+    // Visit matches backwards so one old line cannot extend its own chain.
+    for (let i = row.indices.length - 1; i >= 0; i--) {
+      const newIndex = row.indices[i];
+      if (newIndex !== undefined) consider(oldIndex, newIndex);
     }
   }
-  match(before.length, after.length, 0);
+  const matches: LineMatch[] = [];
+  for (let tail = tails.at(-1); tail; tail = tail.previous) matches.push(tail);
+  return matches.reverse();
 }
 
 // `ignoreBOM` keeps a leading U+FEFF in the decoded text, so adding or

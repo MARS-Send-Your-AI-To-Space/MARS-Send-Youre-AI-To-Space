@@ -97,6 +97,32 @@ test("a large CSV rewrite stays bounded and preserves independently selectable b
   expect(applyChanges(base, separated)).toBe(target);
 });
 
+test("a copied line in a dense rewrite does not absorb unchanged rows into its edit", () => {
+  const rows = (label: string) =>
+    Array.from({ length: 1500 }, (_, i) => `${label} ${i}\n`).join("");
+  const middle = rows("keep");
+  const before = `repeat\n${rows("old")}${middle}repeat\n`;
+  const after = `${rows("new")}${middle}repeat\nrepeat\n`;
+  const rewritten = changes(before, after);
+  const independent = changes(before, before.replace("keep 12\n", "updated\n"));
+  const plan = planChanges([...rewritten, ...independent]);
+  expect(plan.conflicts.size).toBe(0);
+  expect(applyChanges(before, plan.files.get("a.ts") ?? [])).toBe(
+    after.replace("keep 12\n", "updated\n"),
+  );
+});
+
+test("repeated lines in a removed block do not consume the unchanged suffix", () => {
+  const body = "}\n".repeat(400);
+  const suffix = `keep\n${body}`;
+  const before = body + suffix;
+  const after = `replacement\n${suffix}`;
+  const rewritten = changes(before, after);
+  expect(rewritten).toHaveLength(1);
+  expect(rewritten[0]?.end).toBe(400);
+  expect(applyChanges(before, rewritten)).toBe(after);
+});
+
 test("an insertion before a replaced line doesn't consume that line", () => {
   const base = "first\nlast\n";
   const insert = changes(base, "first\ninserted\nlast\n");
