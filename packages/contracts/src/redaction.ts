@@ -200,6 +200,17 @@ function scriptIndex(text: string, index: number, script: string) {
     : index;
 }
 
+// Inside a quoted script a comment ends at the outer quote or newline,
+// whichever comes first. Inner quote marks in the comment are prose.
+function commentEnd(text: string, start: number, script: string) {
+  for (let i = start; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === script || ch === "\r" || ch === "\n") return i;
+    if (script === '"' && ch === "\\") i++;
+  }
+  return text.length;
+}
+
 // A shell word can concatenate bare, escaped and quoted segments. Only
 // an unquoted separator ends the assignment, not one inside a segment.
 function shellWordEnd(text: string, lineStart: number, start: number) {
@@ -236,14 +247,9 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       ch === "#" &&
       (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
     ) {
-      // Quotes in shell comments are prose, not multiline strings.
-      for (let end = start; end < text.length; end++) {
-        const current = text.charAt(end);
-        if (current === script || current === "\r" || current === "\n")
-          return { end, closing };
-        if (script && script !== "'" && current === "\\") end++;
-      }
-      return { end: text.length, closing };
+      const end = commentEnd(text, i, script);
+      if (end >= start) return { end, closing };
+      i = end - 1;
     } else if (ch === "'" || ch === '"' || ch === "`") {
       if (i < start && !script && startsShellScript(text.slice(lineStart, i)))
         script = ch;
@@ -314,7 +320,10 @@ function hereDocLines(text: string) {
       const ch = source.charAt(i);
       // An escaped separator belongs to the current word, so a following
       // hash cannot start a comment and hide a real redirection.
-      if (ch === "#" && !quote && wordStart) break;
+      if (ch === "#" && !quote && wordStart) {
+        i = commentEnd(source, i, script) - 1;
+        continue;
+      }
       wordStart = !quote && /[\s;&|()]/.test(ch);
       if (ch === "\\" && quote !== "'") {
         i = scriptIndex(source, i + 1, script);

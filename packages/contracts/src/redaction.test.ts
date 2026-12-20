@@ -266,6 +266,15 @@ test("quoted scripts preserve commands and URLs preserve query parameters", () =
 });
 
 test("shell comment punctuation never consumes the following command", () => {
+  for (const quote of ["'", '"']) {
+    const input =
+      "~~~sh\nsudo bash -c " +
+      quote +
+      "echo yes # ok" +
+      quote +
+      " && PASSWORD=inert echo done\n~~~";
+    expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+  }
   for (const input of [
     "$ bash -c 'echo yes # PASSWORD=inert' && echo done",
     '$ sh -ce "echo yes # PASSWORD=inert" && echo done',
