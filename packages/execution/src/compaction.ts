@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatRequest } from "@mars/contracts";
+import type { ChatMessage, ChatRequest, ChatToolCall } from "@mars/contracts";
 
 type Assistant = Extract<ChatMessage, { role: "assistant" }>;
 type Tool = Extract<ChatMessage, { role: "tool" }>;
@@ -93,6 +93,33 @@ function toolPreview(
   );
 }
 
+function editTargets({ name, arguments: args }: ChatToolCall) {
+  if (name === "mars_apply_patch" && typeof args.patch === "string") {
+    const paths: string[] = [];
+    for (const match of args.patch.matchAll(
+      /^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$/gm,
+    )) {
+      paths.push(match[1] ?? "");
+      if (paths.length === 8) break;
+    }
+    return paths;
+  }
+  if (
+    typeof args.path === "string" &&
+    /^mars_(?:edit|write|replace|delete)$/.test(name)
+  )
+    return [args.path];
+}
+
+function compactEdit(call: ChatToolCall) {
+  const paths = editTargets(call);
+  if (!paths) return call;
+  const args = { compacted: true, paths };
+  return jsonBytes(args) < jsonBytes(call.arguments)
+    ? { ...call, arguments: args }
+    : call;
+}
+
 function shorterPreview(group: Exchange, detail: "brief" | "status") {
   const [first, ...results] = group.original;
   if (first?.role !== "assistant") return group.original;
@@ -100,7 +127,9 @@ function shorterPreview(group: Exchange, detail: "brief" | "status") {
     first.tool_calls?.filter((c) => c.name === "mars_execute").map((c) => c.id),
   );
   return [
-    first,
+    first.tool_calls
+      ? { ...first, tool_calls: first.tool_calls.map(compactEdit) }
+      : first,
     ...results.map((result) => {
       if (result.role !== "tool") return result;
       const output = commands.has(result.tool_call_id)
@@ -121,20 +150,16 @@ function assistantNote(message: Assistant) {
     .slice(-3);
   const paths: string[] = [];
   let edited = false;
-  for (const { name, arguments: args } of message.tool_calls ?? []) {
-    if (name === "mars_apply_patch" && typeof args.patch === "string") {
-      for (const match of args.patch.matchAll(
-        /^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$/gm,
-      )) {
-        paths.push(match[1] ?? "");
-      }
+  for (const call of message.tool_calls ?? []) {
+    const targets = editTargets(call);
+    if (targets) {
+      paths.push(...targets);
       edited = true;
     } else if (
-      typeof args.path === "string" &&
-      /^mars_(?:read|edit|write|replace|delete|grep)$/.test(name)
+      typeof call.arguments.path === "string" &&
+      (call.name === "mars_read" || call.name === "mars_grep")
     ) {
-      paths.push(args.path);
-      if (name !== "mars_read" && name !== "mars_grep") edited = true;
+      paths.push(call.arguments.path);
     }
   }
   const content = lines.map((line) => excerpt(line.trim(), 320));

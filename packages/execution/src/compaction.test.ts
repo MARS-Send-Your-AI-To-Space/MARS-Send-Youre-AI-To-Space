@@ -166,6 +166,70 @@ test("a tight request keeps the latest exit status without the whole diagnostic 
   }
 });
 
+test("oversized edit bodies do not block the next turn or hide a parallel test result", () => {
+  const path = "src/invoice.ts";
+  for (const [name, args] of [
+    ["mars_write", { path, content: noise }],
+    ["mars_replace", { path, old: "old", new: noise }],
+    [
+      "mars_edit",
+      { path, edits: [{ op: "replace", anchor: "1:ab", content: noise }] },
+    ],
+    [
+      "mars_apply_patch",
+      {
+        patch: `*** Begin Patch\n*** Update File: ${path}\n*** Move to: src/bill.ts\n+${noise}\n*** End Patch`,
+      },
+    ],
+  ] as const) {
+    const messages: ChatMessage[] = [
+      ...prompt,
+      {
+        role: "assistant",
+        content: "We chose UTC.",
+        tool_calls: [
+          { id: "edit", name, arguments: args },
+          {
+            id: "check",
+            name: "mars_execute",
+            arguments: { argv: ["bun", "test"] },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "check",
+        content: JSON.stringify({
+          exit_code: 1,
+          stdout: "FAIL invoice",
+          stderr: "",
+        }),
+      },
+      { role: "tool", tool_call_id: "edit", content: "Applied." },
+    ];
+    const original = structuredClone(messages);
+    const result = ChatRequestSchema.parse(compactRequest({ messages }, 1024));
+    const json = JSON.stringify(result);
+    expect(Buffer.byteLength(json)).toBeLessThanOrEqual(1024);
+    expect(json).toContain(path);
+    if (name === "mars_apply_patch") expect(json).toContain("src/bill.ts");
+    expect(result.messages[2]).toMatchObject({
+      role: "assistant",
+      content: "We chose UTC.",
+      tool_calls: [
+        { id: "edit", name, arguments: { compacted: true } },
+        {
+          id: "check",
+          name: "mars_execute",
+          arguments: { argv: ["bun", "test"] },
+        },
+      ],
+    });
+    expect(result.messages.slice(3)).toEqual(messages.slice(3));
+    expect(messages).toEqual(original);
+  }
+});
+
 test("a tight file read can shrink to a short excerpt or an explicit omission", () => {
   for (const body of ["a".repeat(500), noise]) {
     const messages: ChatMessage[] = [
