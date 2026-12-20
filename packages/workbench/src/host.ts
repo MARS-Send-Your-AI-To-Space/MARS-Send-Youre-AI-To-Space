@@ -880,8 +880,20 @@ export async function createWorkbenchHost(
       });
     };
   const runtimeResults = async (context: RequestContext, taskId: string) => {
-    const queued = new Map<string, string>();
+    let queued = new Map<string, string>();
     const applied = new Set<string>();
+    let preRecoveryIds = new Set<string>();
+    let awaitingGuidance = false;
+    const pendingSteering = () => {
+      const pending = [...queued].filter(([id]) => !applied.has(id));
+      if (awaitingGuidance) {
+        // A full backlog must not prevent the recovery instruction from
+        // reaching the model. Keep the remaining instructions in FIFO order.
+        const fresh = pending.findIndex(([id]) => !preRecoveryIds.has(id));
+        if (fresh > 0) pending.unshift(...pending.splice(fresh, 1));
+      }
+      return pending;
+    };
     let dispatchedThrough: string | undefined;
     let lastCheckpoint: string | undefined;
     let input = 0;
@@ -898,15 +910,24 @@ export async function createWorkbenchHost(
         event.producer === "mars.tasks" &&
         event.event_type === "task.updated"
       ) {
-        if (payload.change === "status" && payload.to === "running")
+        if (payload.change === "status" && payload.to === "running") {
+          if (awaitingGuidance) {
+            const pending = pendingSteering();
+            queued = new Map(pending);
+            awaitingGuidance = !pending.some(([id]) => !preRecoveryIds.has(id));
+          }
           dispatchedThrough = payload.steering_through;
+        }
         if (payload.change === "recovered") {
           // The interrupted batch may already have caused effects. Quarantine it,
           // but keep later, undispatched batches. Legacy runs lack a boundary.
-          for (const id of queued.keys()) {
-            queued.delete(id);
-            if (id === dispatchedThrough) break;
+          if (!awaitingGuidance) {
+            for (const id of queued.keys()) {
+              queued.delete(id);
+              if (id === dispatchedThrough) break;
+            }
           }
+          preRecoveryIds = new Set(queued.keys());
           dispatchedThrough = undefined;
         }
       }
@@ -923,18 +944,21 @@ export async function createWorkbenchHost(
         .object({
           operation: z.literal(EVENT_OPERATIONS.runtimeResult),
           checkpoint_id: z.string().optional(),
+          steering_deferred: z.literal(true).optional(),
           steering_event_ids: z.array(z.string()),
         })
         .safeParse(payload);
       if (event.producer === WORKBENCH_PRODUCER && result.success) {
         lastCheckpoint = result.data.checkpoint_id;
+        awaitingGuidance = result.data.steering_deferred === true;
         for (const id of result.data.steering_event_ids) applied.add(id);
         input += event.usage?.input_tokens ?? 0;
         output += event.usage?.output_tokens ?? 0;
       }
     }
     return {
-      queued: [...queued].filter(([id]) => !applied.has(id)),
+      queued: pendingSteering(),
+      preRecoveryIds,
       lastCheckpoint,
       input,
       output,
@@ -964,6 +988,7 @@ export async function createWorkbenchHost(
             ? { checkpoint_id: outcome.checkpoint_id }
             : {}),
           status: outcome.status,
+          ...(outcome.steering_deferred ? { steering_deferred: true } : {}),
           ...(checkpoint
             ? {
                 checkpoint: {
@@ -1498,7 +1523,9 @@ export async function createWorkbenchHost(
           task,
           runtime,
           outcome,
-          outcome.status === "cancelled" ? [] : steeringEventIds,
+          outcome.status === "cancelled" || outcome.steering_deferred
+            ? []
+            : steeringEventIds,
           checkpoint,
         );
         let current = await options.store.inspect(context, task.task_id);
@@ -3726,7 +3753,7 @@ export async function createWorkbenchHost(
       const savedLaunch = await readLaunch(launchLocation, task);
       if (savedLaunch.approvals.execute && !options.canExecute)
         throw new WorkbenchError("forbidden");
-      const { queued } = await runtimeResults(context, taskId);
+      const { queued, preRecoveryIds } = await runtimeResults(context, taskId);
       let instruction = "Continue the task from the saved session.";
       if (reviewedInterruption)
         instruction +=
@@ -3810,6 +3837,7 @@ export async function createWorkbenchHost(
           sessionFile: binding.session_file,
           resume: {
             steeringIds: steeringEventIds,
+            preRecoveryIds,
             reviewedInterruption: reviewedInterruption === true,
           },
           registry: options.registry,

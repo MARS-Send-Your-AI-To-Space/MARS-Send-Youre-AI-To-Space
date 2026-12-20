@@ -878,6 +878,8 @@ export type RuntimeFailureCode = ModelFailureCode | "sdk_error" | "no_response";
 export interface RuntimeOutcome {
   /** Durable run boundary, reused if the host died while publishing the result. */
   checkpoint_id?: string;
+  /** No prompt was dispatched; retain queued instructions until inspection. */
+  steering_deferred?: true;
   status: "completed" | "paused" | "cancelled" | "failed";
   content: string;
   error?: string;

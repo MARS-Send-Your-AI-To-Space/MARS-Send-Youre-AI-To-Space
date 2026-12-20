@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,9 +10,15 @@ import { createLocalWorkspaceProvider } from "@mars/workspaces";
 import { createWorkbenchHost } from "../host";
 
 // Subprocess fixture for host-crash.test.ts. No cleanup can run at a crash point.
-const [root, phase] = process.argv.slice(2);
+const [root, phase, queueLength] = process.argv.slice(2);
 if (!root || !phase) throw new Error("Missing crash fixture arguments");
-const resume = phase === "resume" || phase === "confirm";
+const resume = [
+  "resume",
+  "confirm",
+  "queued",
+  "pause-published",
+  "drain",
+].includes(phase);
 const scope = { owner_id: "owner", project_id: "project" };
 const context = (): RequestContext => ({
   schema_version: 1,
@@ -23,6 +30,24 @@ const workspace = await createLocalWorkspaceProvider({
   rootDir: join(root, "workspaces"),
   sourceRoot: join(root, "source"),
   artifacts: store.artifacts,
+  approveCommand: ({ argv }) => argv.length === 1 && argv[0] === "fixture",
+  sandbox: {
+    isolation: "fixture",
+    async verify() {},
+    async cleanup() {},
+    async run({ argv }) {
+      await appendFile(join(root, "commands"), `${argv.join(" ")}\n`);
+      return {
+        exitCode: 0,
+        stdout: new TextEncoder().encode("Command completed"),
+        stderr: new Uint8Array(),
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        cancelled: false,
+      };
+    },
+  },
 });
 const crash = () => process.kill(process.pid, "SIGKILL");
 const done = Promise.withResolvers<void>();
@@ -30,14 +55,20 @@ let requests = 0;
 const api = await createWorkbenchHost({
   scope,
   workspaceLabel: "offline",
-  canExecute: false,
+  canExecute: true,
   stateRoot: join(root, "host"),
   store,
+  ...(phase === "local" || phase === "reopen"
+    ? {
+        collectRecovered: (ctx, ref) =>
+          workspace.collect(ctx, ref, { requireCurrentRevision: true }),
+      }
+    : {}),
   registry: await loadModelRegistry({ cwd: root, home: root, env: {} }),
   workspace: {
     ...workspace,
     async collect(...args) {
-      if (phase === "published") crash();
+      if (["published", "local", "pause-published"].includes(phase)) crash();
       return workspace.collect(...args);
     },
     cwd: workspace.workspacePath,
@@ -49,40 +80,52 @@ const api = await createWorkbenchHost({
     async write(...args) {
       await workspace.write(...args);
       await appendFile(join(root, "writes"), `${args[2]}\n`);
-      if (phase === "during") crash();
+      if (phase === "during" || phase === "queued") crash();
     },
   },
   async runtimeFactory(options) {
+    assert.notEqual(
+      phase,
+      "reopen",
+      "Automatic collection must not run the agent",
+    );
     const runtime = await openRuntimeSession({
       ...options,
       async fetch(_url, init) {
         requests++;
-        if (phase === "after" && requests === 2) crash();
-        if (resume && requests === 1)
+        if (phase === "after" && requests === 3) crash();
+        if (resume && phase !== "queued" && requests === 1)
           await writeFile(join(root, "history"), String(init?.body));
-        // Even if a provider reissues the first call with a new ID, only
-        // the next distinct write may reach the workspace on recovery.
+        // The provider reissues completed calls with new IDs on recovery.
+        const command = options.approvals.execute && requests === 2;
         const path =
-          requests === 1
-            ? "first.txt"
-            : resume && requests === 2
-              ? "second.txt"
-              : null;
-        const delta = path
-          ? {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: phase + requests,
-                  type: "function",
-                  function: {
-                    name: "mars_write",
-                    arguments: JSON.stringify({ path, content: "ok" }),
+          phase === "prepare" || phase === "drain"
+            ? null
+            : requests === 1
+              ? "first.txt"
+              : resume && requests === (options.approvals.execute ? 3 : 2)
+                ? "second.txt"
+                : null;
+        const delta =
+          path || command
+            ? {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: phase + requests,
+                    type: "function",
+                    function: {
+                      name: command ? "mars_execute" : "mars_write",
+                      arguments: JSON.stringify(
+                        command
+                          ? { argv: ["fixture"] }
+                          : { path, content: "ok" },
+                      ),
+                    },
                   },
-                },
-              ],
-            }
-          : { content: "Finished." };
+                ],
+              }
+            : { content: "Finished." };
         return new Response(
           [
             "data: " +
@@ -90,7 +133,15 @@ const api = await createWorkbenchHost({
             "data: " +
               JSON.stringify({
                 choices: [
-                  { delta: {}, finish_reason: path ? "tool_calls" : "stop" },
+                  {
+                    delta: {},
+                    finish_reason:
+                      phase === "prepare"
+                        ? "length"
+                        : path || command
+                          ? "tool_calls"
+                          : "stop",
+                  },
                 ],
                 usage: { prompt_tokens: 50, completion_tokens: 12 },
               }),
@@ -115,7 +166,18 @@ const api = await createWorkbenchHost({
     };
   },
 });
-if (resume) {
+if (phase === "reopen") {
+  assert.equal((await api.inspect(context(), "task")).status, "completed");
+} else if (resume) {
+  if (phase === "queued") {
+    // Seven instructions fit this dispatch. Later batches survive a crash.
+    for (let i = 0; i < Number(queueLength); i++)
+      await api.steer(
+        context(),
+        "task",
+        `instruction-${i}:`.padEnd(16 * 1024, "x"),
+      );
+  }
   if (phase === "confirm")
     await api.steer(
       context(),
@@ -124,6 +186,13 @@ if (resume) {
     );
   const paused = await api.inspect(context(), "task");
   if (paused.status !== "paused") throw new Error("Expected crash recovery");
+  if (phase === "resume" || phase === "pause-published") {
+    assert.equal(paused.recovery, "review_required");
+    await assert.rejects(api.resume(context(), "task", paused.revision), {
+      code: "conflict",
+    });
+    assert.equal(requests, 0);
+  }
   await api.resume(
     context(),
     "task",
@@ -140,7 +209,7 @@ if (resume) {
     request: "Write two files",
     acceptance_criteria: ["Files exist"],
     budget: {
-      max_tokens: 200000,
+      max_tokens: 2000000,
       max_duration_ms: 120000,
       max_usd: 0,
       max_depth: 0,
@@ -153,10 +222,10 @@ if (resume) {
   await api.start(context(), {
     task_id: "task",
     expected_revision: 0,
-    approvals: { read: true, write: true, execute: false },
+    approvals: { read: true, write: true, execute: phase === "after" },
   });
 }
-await done.promise;
+if (phase !== "reopen") await done.promise;
 const task = await api.inspect(context(), "task");
 const results = [];
 for await (const event of store.events(context(), "task")) {

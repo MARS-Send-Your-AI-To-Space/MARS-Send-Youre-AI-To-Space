@@ -48,6 +48,7 @@ type Step = z.infer<typeof stepSchema> & { text?: string | null };
 
 export interface RunResume {
   steeringIds: readonly string[];
+  preRecoveryIds?: ReadonlySet<string>;
   reviewedInterruption: boolean;
 }
 
@@ -164,13 +165,19 @@ export function runCheckpoints(
   }
 
   function restore() {
-    if (!continuing || newSteering.length) return;
-    if (pending.length)
+    if (!continuing) return;
+    const unresolved = pending[0];
+    if (
+      unresolved &&
+      !newSteering.some((id) => !resume?.preRecoveryIds?.has(id))
+    )
       return {
         status: "paused" as const,
+        checkpoint_id: unresolved[0],
+        steering_deferred: true as const,
         content: `${uncertain} Send steering instructions, then resume.`,
       };
-    if (final?.content)
+    if (!newSteering.length && final?.content)
       return {
         status: "completed" as const,
         content: final.content,

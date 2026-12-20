@@ -3,13 +3,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-async function worker(root: string, phase: string) {
+async function worker(
+  root: string,
+  phase: string,
+  killed = false,
+  queueLength = 8,
+) {
   const child = Bun.spawn(
     [
       process.execPath,
       join(import.meta.dir, "__fixtures__", "crash-worker.ts"),
       root,
       phase,
+      String(queueLength),
     ],
     {
       stderr: "pipe",
@@ -20,79 +26,171 @@ async function worker(root: string, phase: string) {
     child.exited,
     new Response(child.stderr).text(),
   ]);
-  const killed = phase !== "resume" && phase !== "confirm";
   if (killed && child.signalCode === "SIGKILL") return;
   if (killed || code !== 0)
     throw new Error(`${phase}: unexpected exit ${code} ${errors}`);
 }
 
-for (const phase of ["after", "during", "final", "published", "steered"]) {
-  test(`SIGKILL ${phase} step: reopen task and journal without duplicate writes`, async () => {
-    const root = await mkdtemp(join(tmpdir(), "mars-crash-"));
-    try {
-      for (const dir of ["host", "source", ".mars"])
-        await mkdir(join(root, dir), { mode: 0o700 });
-      await writeFile(join(root, "source", "seed"), "fixture");
-      await writeFile(
-        join(root, ".mars", "models.json"),
-        JSON.stringify({
-          version: 1,
-          providers: [
-            {
-              id: "fixture",
-              kind: "openai-compatible",
-              baseUrl: "https://fixture.invalid/v1",
+async function withTask(
+  run: (root: string, read: (name: string) => Promise<string>) => Promise<void>,
+) {
+  const root = await mkdtemp(join(tmpdir(), "mars-crash-"));
+  try {
+    for (const dir of ["host", "source", ".mars"])
+      await mkdir(join(root, dir), { mode: 0o700 });
+    await writeFile(join(root, "source", "seed"), "fixture");
+    await writeFile(
+      join(root, ".mars", "models.json"),
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: "fixture",
+            kind: "openai-compatible",
+            baseUrl: "https://fixture.invalid/v1",
+          },
+        ],
+        models: [
+          {
+            id: "fixture/free",
+            providerId: "fixture",
+            model: "stub",
+            capabilities: {
+              tools: true,
+              vision: false,
+              contextWindow: 524288,
             },
-          ],
-          models: [
-            {
-              id: "fixture/free",
-              providerId: "fixture",
-              model: "stub",
-              capabilities: {
-                tools: true,
-                vision: false,
-                contextWindow: 65536,
-              },
-              pricing: { free: true },
-            },
-          ],
-          routes: { default: ["fixture/free"] },
-          policy: { allowPaid: false },
-        }),
-      );
-      const read = (name: string) => readFile(join(root, name), "utf8");
-      await worker(root, phase === "steered" ? "final" : phase);
-      expect(await read("writes")).toBe("first.txt\n");
-      await worker(root, phase === "steered" ? "confirm" : "resume");
-      const continued = phase === "after" || phase === "steered";
-      expect(await read("writes")).toBe(
-        continued ? "first.txt\nsecond.txt\n" : "first.txt\n",
-      );
-      expect(await read("status")).toBe(
-        phase === "during" ? "paused" : "completed",
-      );
-      if (continued) {
-        const history = await read("history");
-        if (phase === "steered")
-          expect(history).toContain("Verified first write");
-        expect(history).toContain("Write two files");
-        expect(history).toContain("Wrote 2 bytes");
-      } else {
-        expect(await Bun.file(join(root, "history")).exists()).toBe(false);
-      }
-      if (phase === "during") {
-        await worker(root, "confirm");
-        expect(await read("history")).toContain("Verified first write");
-        expect(await read("history")).toContain("effects are unknown");
-        expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
-        expect(await read("status")).toBe("completed");
-      }
-      expect(await read("results")).toBe(
-        phase === "during" ? "paused,completed" : "completed",
-      );
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  }, 30000);
+            pricing: { free: true },
+          },
+        ],
+        routes: { default: ["fixture/free"] },
+        policy: { allowPaid: false },
+      }),
+    );
+    await run(root, (name) => readFile(join(root, name), "utf8"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
+
+for (const phase of ["after", "during", "final", "published", "steered"]) {
+  test(
+    `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
+    () =>
+      withTask(async (root, read) => {
+        await worker(root, phase === "steered" ? "final" : phase, true);
+        expect(await read("writes")).toBe("first.txt\n");
+        if (phase === "after") expect(await read("commands")).toBe("fixture\n");
+        await worker(root, phase === "steered" ? "confirm" : "resume");
+        const continued = phase === "after" || phase === "steered";
+        expect(await read("writes")).toBe(
+          continued ? "first.txt\nsecond.txt\n" : "first.txt\n",
+        );
+        expect(await read("status")).toBe(
+          phase === "during" ? "paused" : "completed",
+        );
+        if (continued) {
+          const history = await read("history");
+          if (phase === "steered")
+            expect(history).toContain("Verified first write");
+          if (phase === "after") {
+            expect(history).toContain("Command completed");
+            expect(await read("commands")).toBe("fixture\n");
+          }
+          expect(history).toContain("Write two files");
+          expect(history).toContain("Wrote 2 bytes");
+        } else {
+          expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+        }
+        if (phase === "during") {
+          await worker(root, "confirm");
+          expect(await read("history")).toContain("Verified first write");
+          expect(await read("history")).toContain("effects are unknown");
+          expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+          expect(await read("status")).toBe("completed");
+        }
+        expect(await read("results")).toBe(
+          phase === "during" ? "paused,completed" : "completed",
+        );
+      }),
+    30000,
+  );
+}
+
+test(
+  "SIGKILL collecting a local result: restart finishes once without opening a runtime",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "local", true);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await worker(root, "reopen");
+        expect(await read("results")).toBe("completed");
+        expect(await read("writes")).toBe("first.txt\n");
+      }
+    }),
+  30000,
+);
+
+test(
+  "SIGKILL during a steered write: pre-crash queued instructions cannot unlock an uncertain effect",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      expect(await read("status")).toBe("paused");
+      await worker(root, "queued", true);
+      await worker(root, "resume");
+      expect(await read("status")).toBe("paused");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      expect(await read("writes")).toBe("first.txt\n");
+      await worker(root, "confirm");
+      const history = await read("history");
+      expect(history).toContain("Verified first write");
+      for (let i = 0; i < 8; i++)
+        expect(history.split(`instruction-${i}:`)).toHaveLength(2);
+      expect(await read("status")).toBe("completed");
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("results")).toBe("paused,paused,completed");
+    }),
+  30000,
+);
+
+test(
+  "SIGKILL publishing an uncertainty pause: another restart does not publish it twice",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "during", true);
+      await worker(root, "pause-published", true);
+      await worker(root, "resume");
+      expect(await read("results")).toBe("paused");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      expect(await read("writes")).toBe("first.txt\n");
+    }),
+  30000,
+);
+
+test(
+  "SIGKILL twice with a full backlog: retain deferred steering and deliver new guidance before resuming",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      await worker(root, "queued", true, 15);
+      await worker(root, "pause-published", true);
+      await worker(root, "resume");
+      expect(await read("results")).toBe("paused,paused");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      await worker(root, "confirm");
+      const first = await read("history");
+      expect(first).toContain("Verified first write");
+      expect(first).toContain("instruction-13:");
+      expect(first).not.toContain("instruction-14:");
+      expect(await read("status")).toBe("paused");
+      await worker(root, "drain");
+      const history = await read("history");
+      for (let i = 0; i < 15; i++)
+        expect(history.split(`instruction-${i}:`)).toHaveLength(2);
+      expect(history.split("Verified first write")).toHaveLength(2);
+      expect(await read("status")).toBe("completed");
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+    }),
+  60000,
+);
