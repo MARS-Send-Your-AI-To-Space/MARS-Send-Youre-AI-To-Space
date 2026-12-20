@@ -226,6 +226,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   const path = join(folder, workspace + ".sqlite");
   const user = { id: randomUUID(), email: "fixture@example.test" };
   const configured = "opaque-canary";
+  const card =
+    '<gen-ui name="DiffViewer" id="settings">{"diff":"+password:\\n+  one_time_code: 31415926\\n+max_connections: 100","file":"settings.yml"}</gen-ui>';
   const codes = [
     "password:",
     "  one_time_code: 31415926",
@@ -275,6 +277,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       { role: "assistant", content: shellExample },
       { role: "user", content: codes },
       { role: "assistant", content: '{"mfa_code":31415926,"count":27}' },
+      { role: "user", content: "Review this diff." },
+      { role: "assistant", content: card },
     ],
   };
   let revision = 0;
@@ -365,6 +369,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       ].join("\n"),
       codes.replaceAll("31415926", "[redacted]"),
       '{"mfa_code":0,"count":27}',
+      "Review this diff.",
+      card.replace("31415926", "[redacted]"),
     ]);
     expect(remote.messages[2]?.interaction?.action.payload).toEqual({
       values: { password: "[redacted]", keep },
