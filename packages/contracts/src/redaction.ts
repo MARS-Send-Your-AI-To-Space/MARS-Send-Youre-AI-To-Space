@@ -178,16 +178,22 @@ function inShellFence(text: string, offset: number) {
 
 // A shell word can concatenate bare, escaped and quoted segments. Only
 // an unquoted separator ends the assignment, not one inside a segment.
-function shellWordEnd(text: string, start: number) {
+function shellWordEnd(text: string, lineStart: number, start: number) {
   let quote = "";
-  let i = start;
+  let i = lineStart;
+  let enclosing = false;
   for (; i < text.length; i++) {
+    if (i === start) enclosing = !!quote;
     const ch = text.charAt(i);
     if (ch === "\\" && quote !== "'") i++;
     else if (quote) {
-      if (ch === quote) quote = "";
+      if (ch === quote) {
+        // Preserve the enclosing argument's closing quote.
+        if (enclosing) break;
+        quote = "";
+      }
     } else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
-    else if (/[\s;&|<>]/.test(ch)) break;
+    else if (i >= start && /[\s;&|<>]/.test(ch)) break;
   }
   return Math.min(i, text.length);
 }
@@ -270,10 +276,10 @@ function maskBlock(text: string) {
     if (
       value !== MASK &&
       /^[\w -]+=$/i.test(prefix) &&
-      /(?:^|\s)[\w]*$/.test(line) &&
+      /(?:^|[\s'";&|()])\w*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
-      const end = shellWordEnd(text, next);
+      const end = shellWordEnd(text, match.index - line.length, next);
       const wrapper = end === cursor ? quote : "";
       out += prefix + wrapper + MASK + wrapper;
       fields.lastIndex = cursor = end;

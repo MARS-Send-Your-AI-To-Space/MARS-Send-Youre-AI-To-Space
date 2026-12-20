@@ -84,6 +84,23 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("a shell argument's closing quote is not part of the password", () => {
+  for (const quote of ["'", '"']) {
+    for (const prefix of ["$ ", "```bash\n"]) {
+      const example =
+        prefix +
+        "echo " +
+        quote +
+        "export PASSWORD=inert-value" +
+        quote +
+        " && echo done\nMore instructions.";
+      expect(redactSecrets(example)).toBe(
+        example.replace("inert-value", "[redacted]"),
+      );
+    }
+  }
+});
+
 test("shell password words include concatenated and escaped segments", () => {
   for (const word of [
     'first"; inert-tail"',
@@ -95,6 +112,18 @@ test("shell password words include concatenated and escaped segments", () => {
     for (const prompt of ["$ ", "```bash\n"]) {
       const command = prompt + "export DB_PASSWORD=" + word + " && npm start";
       expect(redactSecrets(command)).toBe(command.replace(word, "[redacted]"));
+    }
+  }
+});
+
+test("compact shell commands preserve adjacent command boundaries", () => {
+  for (const separator of [";", "&&", "||", "|", "&"]) {
+    const command =
+      "true" + separator + "PASSWORD=inert-value" + separator + "echo done";
+    for (const example of ["$ " + command, "```sh\n" + command + "\n```"]) {
+      expect(redactSecrets(example)).toBe(
+        example.replace("inert-value", "[redacted]"),
+      );
     }
   }
 });
