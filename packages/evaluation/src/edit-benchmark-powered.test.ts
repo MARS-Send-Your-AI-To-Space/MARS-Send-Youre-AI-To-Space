@@ -10,6 +10,11 @@ test("on the powered v2 suite the pre-registered verdict is computed whichever w
   const fluent = await offlineRun("default-fluent", {
     arms: ["mars:hashline", "omp-stock"],
   });
+  for (const arm of ["mars:hashline", "omp-stock"]) {
+    expect(fluent.run.trials.filter((trial) => trial.arm === arm)).toHaveLength(
+      suiteV2.tasks.length,
+    );
+  }
   expect(fluent.run.report.verdict).toMatchObject({
     candidate: "mars:hashline",
     confirmatory_arm: "mars:hashline",

@@ -9,6 +9,11 @@ test("without the confirmatory arm the bar is not evaluable and never falls back
     tasks: MIN_POWERED_TASKS,
     arms: ["mars:apply_patch", "omp-stock"],
   });
+  for (const arm of ["mars:apply_patch", "omp-stock"]) {
+    expect(run.trials.filter((trial) => trial.arm === arm)).toHaveLength(
+      MIN_POWERED_TASKS,
+    );
+  }
   expect(run.report.verdict).toMatchObject({
     candidate: null,
     confirmatory_arm: "mars:hashline",

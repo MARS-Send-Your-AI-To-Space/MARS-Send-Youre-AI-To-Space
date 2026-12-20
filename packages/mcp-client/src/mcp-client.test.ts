@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
+import { afterEach, describe, expect, it, jest, setSystemTime } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -1298,7 +1298,24 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
   });
 
   it("enforces a single total timeout budget across initialize and paginated tools/list", async () => {
+    jest.useFakeTimers();
+    try {
+      await checkPaginatedTimeout("in-flight");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("does not start another tools/list page after the shared deadline", async () => {
     setSystemTime(Date.now());
+    await checkPaginatedTimeout("between-pages");
+  });
+
+  async function checkPaginatedTimeout(expiry: "in-flight" | "between-pages") {
+    const advance = (ms: number) => {
+      if (expiry === "in-flight") jest.advanceTimersByTime(ms);
+      else setSystemTime(Date.now() + ms);
+    };
     let initializeCompleted = false;
     const seenCursors: Array<string | undefined> = [];
     const slowPaginated = Bun.serve({
@@ -1310,7 +1327,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
           params?: { cursor?: string };
         };
         if (body.method === "initialize") {
-          setSystemTime(Date.now() + 500);
+          advance(500);
           initializeCompleted = true;
           return Response.json({
             jsonrpc: "2.0",
@@ -1328,7 +1345,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
         if (body.method === "tools/list") {
           const cursor = body.params?.cursor;
           seenCursors.push(cursor);
-          setSystemTime(Date.now() + 1000);
+          advance(1000);
           if (!cursor) {
             return Response.json({
               jsonrpc: "2.0",
@@ -1357,7 +1374,8 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
                     inputSchema: { type: "object" },
                   },
                 ],
-                nextCursor: "page3",
+                // The final response must itself time out in the in-flight case.
+                ...(expiry === "between-pages" ? { nextCursor: "page3" } : {}),
               },
             });
           }
@@ -1380,8 +1398,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
     });
     activeServers.push(slowPaginated);
 
-    // Each request fits. Only a shared budget (500 + 1000 + 1000 ms)
-    // expires before page 3, even if the event loop is busy.
+    // Each request fits. Only the shared budget expires on page 2.
     const transport = new StreamableHttpMcpTransport({
       type: "streamable-http",
       url: `http://127.0.0.1:${slowPaginated.port}/mcp`,
@@ -1392,7 +1409,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
     expect(initializeCompleted).toBe(true);
     expect(seenCursors).toEqual([undefined, "page2"]);
     await transport.close();
-  });
+  }
 
   it("ignores null and other non-object stdio lines instead of crashing the host", async () => {
     const cp = await createControlPlane();
