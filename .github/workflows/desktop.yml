@@ -116,6 +116,9 @@ jobs:
       - name: Verify Windows ACL enforcement
         if: runner.os == 'Windows'
         run: bun test packages/contracts/src/private-state.test.ts
+      - name: Verify Windows workspace paths and Docker mounts
+        if: runner.os == 'Windows'
+        run: bun test packages/workspaces/tests/host-paths.test.ts packages/workspaces/tests/docker-host.test.ts
       - name: Verify Windows workspace checkpoints
         if: runner.os == 'Windows'
         run: bun test packages/workbench/src/service.test.ts -t 'persists and reopens a workspace checkpoint'

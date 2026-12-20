@@ -8,14 +8,14 @@ import {
   readFile,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { sha256 } from "@mars/contracts/canonical";
 import {
   IntegrityError,
   LimitExceededError,
   WorkspacePolicyError,
 } from "./errors";
-import { hasUnsupportedPathCharacters, isIgnored, isSecret } from "./paths";
+import { isIgnored, isSecret, isSupportedWorkspacePath } from "./paths";
 
 export interface WorkspaceLimits {
   maxFiles: number;
@@ -88,7 +88,7 @@ export async function snapshotTree(
     for (const entry of entries) {
       const path = parent ? `${parent}/${entry.name}` : entry.name;
       if (isIgnored(path, options.extraIgnores)) continue;
-      if (path.includes("\\") || hasUnsupportedPathCharacters(path)) {
+      if (!isSupportedWorkspacePath(path)) {
         if (options.tolerateUnsupportedNames) {
           options.skipped?.push({ path, reason: "unsupported-name" });
           continue;
@@ -186,14 +186,25 @@ export async function materializeSnapshot(
   snapshot: Pick<TreeSnapshot, "files" | "directories">,
 ): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o700 });
-  for (const directory of snapshot.directories) {
-    await mkdir(join(destination, directory), { recursive: true, mode: 0o700 });
-  }
-  for (const file of snapshot.files) {
-    const target = join(destination, file.path);
-    await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-    await writeFile(target, file.data, { mode: file.mode });
-    await chmod(target, file.mode);
+  // Snapshots list parents first. Let the staging filesystem decide which
+  // names alias: even on Windows, case sensitivity can vary by directory.
+  try {
+    for (const directory of snapshot.directories) {
+      await mkdir(join(destination, directory), { mode: 0o700 });
+    }
+    for (const file of snapshot.files) {
+      const target = join(destination, file.path);
+      await writeFile(target, file.data, { flag: "wx", mode: file.mode });
+      if (process.platform !== "win32") await chmod(target, file.mode);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new IntegrityError(
+        "Workspace paths collide on the destination filesystem",
+        { cause: error },
+      );
+    }
+    throw error;
   }
 }
 

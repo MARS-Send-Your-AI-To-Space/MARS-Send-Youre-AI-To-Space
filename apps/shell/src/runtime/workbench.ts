@@ -175,6 +175,7 @@ async function serve(): Promise<void> {
             })),
           })
         : baseRegistry;
+    const sandboxDockerPath = dockerPath ?? Bun.which("docker");
     const service = await createWorkbenchService({
       sourceRoot: source,
       ...(image ? { image } : {}),
@@ -182,7 +183,7 @@ async function serve(): Promise<void> {
       ...(verificationUnavailableReason
         ? { verificationUnavailableReason }
         : {}),
-      sandboxDockerPath: dockerPath ?? Bun.which("docker") ?? "/usr/bin/docker",
+      ...(sandboxDockerPath ? { sandboxDockerPath } : {}),
       ...(dockerHost ? { sandboxDockerHost: dockerHost } : {}),
       allowUnavailableSandbox: true,
       ...(verifiedExportsOnly !== undefined ? { verifiedExportsOnly } : {}),

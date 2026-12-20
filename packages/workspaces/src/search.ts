@@ -1,15 +1,15 @@
 import { lstat, realpath } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { isSecretPath } from "@mars/contracts";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { isInsideOrEqual } from "@mars/contracts/path-containment";
 import { grep } from "@oh-my-pi/pi-natives";
 import { z } from "zod";
 import { WorkspacePolicyError } from "./errors";
 import {
   ignoredNames,
-  isIgnored,
+  relativeWorkspacePath,
   resolveSafePath,
   validateRelativePath,
+  workspacePathKey,
 } from "./paths";
 import { DEFAULT_WORKSPACE_LIMITS, type WorkspaceLimits } from "./tree";
 
@@ -62,11 +62,15 @@ export async function searchWorkspaceTree(
   let root: string;
   let fileScope: boolean;
   try {
-    target = scope === undefined ? tree : await resolveSafePath(tree, scope);
+    const requested =
+      scope === undefined ? tree : await resolveSafePath(tree, scope);
     root = await realpath(tree);
-    if (!isInsideOrEqual(root, await realpath(target)))
+    // The native grep glob matches the on-disk spelling, even when the
+    // filesystem accepts a differently cased scope.
+    target = await realpath(requested);
+    if (!isInsideOrEqual(root, target))
       throw new WorkspacePolicyError("Invalid search scope");
-    fileScope = (await lstat(target)).isFile();
+    fileScope = (await lstat(requested)).isFile();
   } catch {
     throw new WorkspacePolicyError(
       "Search scope is unavailable or not allowed",
@@ -122,13 +126,18 @@ export async function searchWorkspaceTree(
     return { lineNumber: value.lineNumber, line };
   };
   for (const match of found.matches) {
-    const path = relative(
-      tree,
+    const path = relativeWorkspacePath(
+      root,
       isAbsolute(match.path) ? match.path : join(searchRoot, match.path),
     );
-    if (fileScope && path !== scope) continue;
+    if (
+      path === null ||
+      (fileScope &&
+        scope !== undefined &&
+        workspacePathKey(path) !== workspacePathKey(scope))
+    )
+      continue;
     try {
-      if (isIgnored(path, extraIgnores) || isSecretPath(path)) continue;
       validateRelativePath(path, limits, extraIgnores);
       const safe = await resolveSafePath(tree, path);
       if (
