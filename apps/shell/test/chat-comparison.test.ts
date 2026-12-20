@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { compareMessages, initialPair } from "../src/renderer/chat-comparison";
+import {
+  compareMessages,
+  initialPair,
+  submittedFields,
+} from "../src/renderer/chat-comparison";
 
 test("prefers recorded forks and falls back to the current chat without title matching", () => {
   const chat = { id: "a", title: "Same", messages: [] };
@@ -71,6 +75,24 @@ test("an inserted turn repeating the old answer doesn't displace the prompt", ()
     });
     expect(rows[3]).toEqual({ left: a.at(-1), right: b.at(-1), same: false });
   }
+});
+
+test("form details distinguish values and preserve field types", () => {
+  const fields = (region: string) =>
+    submittedFields({
+      messageIndex: 0,
+      action: {
+        event: "submit",
+        componentId: "config",
+        payload: { values: { region, count: 2, enabled: false } },
+      },
+    });
+  expect(fields("east")).toEqual([
+    "count: 2",
+    "enabled: false",
+    'region: "east"',
+  ]);
+  expect(fields("west")).not.toEqual(fields("east"));
 });
 
 test("role and card actions are part of message identity", () => {

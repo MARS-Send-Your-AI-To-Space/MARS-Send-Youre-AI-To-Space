@@ -3,6 +3,15 @@ import { describeAction } from "../gen-ui/useGenUIActions";
 import type { AssistantSession } from "../shared/assistant";
 
 type Message = AssistantSession["messages"][number];
+type Interaction = NonNullable<Message["interaction"]>;
+export function submittedFields({ action }: Interaction) {
+  if (action.event !== "submit") return [];
+  const { values } = action.payload;
+  return Object.keys(values)
+    .sort()
+    .map((key) => `${key}: ${JSON.stringify(values[key])}`);
+}
+
 type Row = {
   left: Message | undefined;
   right: Message | undefined;
@@ -204,8 +213,16 @@ export function showChatComparison(
         cell.append(label);
         if (message.interaction) {
           cell.append(describeAction(message.interaction));
-          if (!same && first?.interaction && second?.interaction)
-            cell.append(" (different card action or parameters)");
+          const fields = submittedFields(message.interaction);
+          if (fields.length) {
+            const details = doc.createElement("details");
+            const summary = doc.createElement("summary");
+            summary.textContent = "Show submitted values";
+            details.append(summary, fields.join("\n"));
+            cell.append(details);
+          }
+          if (!same)
+            cell.append(`\nCard: ${message.interaction.action.componentId}`);
         } else if (changes) {
           for (const part of changes) {
             if (index === 0 ? part.added : part.removed) continue;
