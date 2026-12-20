@@ -222,7 +222,7 @@ test("shell password words include concatenated and escaped segments", () => {
 });
 
 test("escaped quotes in a double-quoted script delimit the inner password", () => {
-  for (const prefix of ["$ ", "~~~sh\n"]) {
+  for (const prefix of ["$ ", "~~~sh\n", "$ sudo ", "~~~sh\nenv "]) {
     for (const word of [
       String.raw`\"first inert-tail\"`,
       String.raw`first\" second inert-tail\"`,
@@ -242,6 +242,8 @@ test("escaped quotes in a double-quoted script delimit the inner password", () =
 test("quoted scripts preserve commands and URLs preserve query parameters", () => {
   for (const line of [
     "bash -c 'export PASSWORD=inert && echo done'",
+    "sudo bash -c 'export PASSWORD=inert && echo done'",
+    "env bash -c 'export PASSWORD=inert && echo done'",
     "sh -ce 'export PASSWORD=inert && echo done'",
     "bash --noprofile --norc -c 'export PASSWORD=inert && echo done'",
     "bash -c -e 'export PASSWORD=inert && echo done'",

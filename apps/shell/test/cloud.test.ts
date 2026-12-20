@@ -256,6 +256,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     ...scriptWords.map(
       (word) => `bash -c "export PASSWORD=${word} && echo done"`,
     ),
+    "sudo bash -c 'export PASSWORD=inert-placeholder && echo done'",
+    "env bash -c 'export PASSWORD=inert-placeholder && echo done'",
     "bash -c 'echo hi # PASSWORD=inert-placeholder' && echo next",
     'echo "<<EOF"',
     "PASSWORD=inert-placeholder && echo last",
@@ -384,6 +386,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         ...scriptWords.map(
           () => 'bash -c "export PASSWORD=[redacted] && echo done"',
         ),
+        "sudo bash -c 'export PASSWORD=[redacted] && echo done'",
+        "env bash -c 'export PASSWORD=[redacted] && echo done'",
         "bash -c 'echo hi # PASSWORD=[redacted]' && echo next",
         'echo "<<EOF"',
         "PASSWORD=[redacted] && echo last",

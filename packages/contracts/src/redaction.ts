@@ -182,7 +182,7 @@ function inShellFence(text: string, offset: number) {
 function startsScript(prefix: string) {
   // Shell names printed as arguments do not introduce a nested script.
   const options =
-    /(?:^[ \t]*(?:\$[ \t]+)?|[;&|(][ \t]*)(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|ksh)((?:[ \t]+--?[\w-]+)+)[ \t]+$/.exec(
+    /(?:^[ \t]*(?:\$[ \t]+)?|[;&|(][ \t]*)(?:(?:sudo|env)[ \t]+)*(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|ksh)((?:[ \t]+--?[\w-]+)+)[ \t]+$/.exec(
       prefix,
     )?.[1];
   return !!options && /(?:^|\s)-[a-zA-Z]*c[a-zA-Z]*(?:\s|$)/.test(options);
