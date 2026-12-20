@@ -19,6 +19,7 @@ import type { ArtifactStore } from "./types";
 export interface WorkspacePatchChange {
   path: string;
   artifact: ArtifactRef | null;
+  recreated?: boolean;
 }
 
 type Entry = Omit<TreeFile, "data">;
@@ -74,7 +75,7 @@ export async function planWorkspacePatch(
       path,
       sha256: ref.sha256,
       size: data.byteLength,
-      mode: prior?.mode ?? 0o644,
+      mode: change.recreated ? 0o644 : (prior?.mode ?? 0o644),
     };
     files.set(path, file);
     writes.push({ ...file, data });

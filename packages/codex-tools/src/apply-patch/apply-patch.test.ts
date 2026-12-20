@@ -288,6 +288,21 @@ describe("exact upstream messages", () => {
 });
 
 describe("patch transactions", () => {
+  test("delete and recreate keeps the mode reset through subsequent edits", async () => {
+    const fs = Object.assign(new MemoryFs({ a: "old\n" }), {
+      async commitPatch(changes: readonly unknown[]) {
+        expect(changes).toMatchObject([
+          { path: "a", text: "final\n", recreated: true },
+        ]);
+      },
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Delete File: a\n*** Add File: a\n+middle\n*** Update File: a\n@@\n-middle\n+final\n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+  });
+
   test("native commit rejection never falls back to per-file writes", async () => {
     const fs = Object.assign(new MemoryFs({ a: "old\n" }), {
       async commitPatch() {

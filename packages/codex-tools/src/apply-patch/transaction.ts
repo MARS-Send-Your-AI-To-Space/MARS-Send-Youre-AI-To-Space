@@ -4,6 +4,7 @@ export interface PatchChange {
   path: string;
   text: string | null;
   hunk: number;
+  recreated?: boolean;
 }
 
 export interface PatchTarget extends PatchFileSystem {
@@ -40,13 +41,21 @@ export class PatchTransaction implements PatchFileSystem {
   }
 
   private stage(path: string, text: string | null) {
-    this.bytes -= Buffer.byteLength(this.changes.get(path)?.text ?? "");
+    const prior = this.changes.get(path);
+    this.bytes -= Buffer.byteLength(prior?.text ?? "");
     this.bytes += Buffer.byteLength(text ?? "");
     if (this.bytes > MAX_STAGING_BYTES)
       throw new Error(
         "Patch staging limit exceeded. Retry with smaller patches.",
       );
-    this.changes.set(path, { path, text, hunk: this.hunk });
+    const recreated =
+      text !== null && (prior?.text === null || prior?.recreated);
+    this.changes.set(path, {
+      path,
+      text,
+      hunk: this.hunk,
+      ...(recreated && { recreated }),
+    });
   }
 
   async write(path: string, text: string) {

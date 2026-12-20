@@ -162,6 +162,30 @@ export function defineProviderConformance(
       T,
     );
     test(
+      "patches preserve executable updates but reset recreated file permissions",
+      withFixture(async (fx) => {
+        const ws = await fx.provider.prepare(context, "patch-mode");
+        await writeText(fx, ws, "tool", "old", true);
+        const artifact = await fx.artifacts.put(
+          context,
+          text("changed"),
+          "text/plain",
+        );
+        for (const recreated of [false, true]) {
+          const base = await fx.provider.inspect(context, ws.workspace_id);
+          await fx.provider.commitPatch(context, base, [
+            { path: "tool", artifact, recreated },
+          ]);
+          const current = await fx.provider.inspect(context, ws.workspace_id);
+          const diff = await fx.provider.diff(context, current);
+          expect(diff.files[0]?.patch).toContain(
+            recreated ? "new file mode 100644" : "new file mode 100755",
+          );
+        }
+      }),
+      T,
+    );
+    test(
       "prepare is idempotent per task, scoped, and revisioned",
       withFixture(async (fx) => {
         const first = await fx.provider.prepare(context, "task-a");

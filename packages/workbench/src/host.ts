@@ -1950,7 +1950,7 @@ export async function createWorkbenchHost(
             target.commitPatch = async (changes) => {
               for (const change of changes) claimed(change.path);
               const staged = [];
-              for (const { path, text } of changes) {
+              for (const { path, text, recreated } of changes) {
                 const artifact =
                   text === null
                     ? null
@@ -1959,7 +1959,11 @@ export async function createWorkbenchHost(
                         new TextEncoder().encode(text),
                         "application/octet-stream",
                       );
-                staged.push({ path, artifact });
+                staged.push({
+                  path,
+                  artifact,
+                  ...(recreated && { recreated }),
+                });
               }
               await provider.commitPatch(await authorize(), base, staged);
             };
