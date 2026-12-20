@@ -226,6 +226,13 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   const path = join(folder, workspace + ".sqlite");
   const user = { id: randomUUID(), email: "fixture@example.test" };
   const configured = "opaque-canary";
+  const codes = [
+    "password:",
+    "  one_time_code: 31415926",
+    "  max_connections: 100",
+    "verification code: 31415926",
+    "one time pass code: 31415926",
+  ].join("\n");
   const cookieSettings =
     "+Cookie:\n+  \n+  SameSite: Lax\n+  Secure: true\n+  HttpOnly: true";
   const shellExample = [
@@ -260,6 +267,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       { role: "assistant", content: "Result: " + configured },
       { role: "user", content: cookieSettings },
       { role: "assistant", content: shellExample },
+      { role: "user", content: codes },
+      { role: "assistant", content: '{"mfa_code":31415926,"count":27}' },
     ],
   };
   let revision = 0;
@@ -315,6 +324,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     expect(state.message).toContain("Synced");
     expect(writes).toHaveLength(2);
     for (const body of writes) {
+      expect(body).not.toContain("31415926");
       expect(body).not.toContain("canary");
       expect(body).not.toContain("inert-placeholder");
     }
@@ -336,6 +346,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       "Result: [redacted]",
       cookieSettings,
       "~~~sh\nPASSWORD=[redacted]\nexport DB_PASSWORD=[redacted]\n~~~",
+      codes.replaceAll("31415926", "[redacted]"),
+      '{"mfa_code":0,"count":27}',
     ]);
     expect(remote.messages[2]?.interaction?.action.payload).toEqual({
       values: { password: "[redacted]", keep },
@@ -369,6 +381,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     expect(writes).toHaveLength(3);
     expect(writes[2]).not.toContain("canary");
     expect(writes[2]).not.toContain("inert-placeholder");
+    expect(writes[2]).not.toContain("31415926");
     expect(chats[0]?.messages.at(-2)?.content).toBe("Follow up");
   } finally {
     gateway.stop(true);
