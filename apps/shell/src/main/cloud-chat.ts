@@ -266,13 +266,31 @@ export function cloudChat(
   };
 }
 
-export function mergeCloudMessages(
-  local: AssistantSession["messages"],
-  remote: AssistantSession["messages"],
-) {
-  const common = Math.min(local.length, remote.length);
+type Projection = { chat: AssistantSession; wire: AssistantSession };
+
+function original(message: AssistantSession["messages"][number] | undefined) {
+  return message?.interaction ?? (message && cloudText(message.content));
+}
+
+export function mergeCloudMessages(local: Projection, remote: Projection) {
+  const left = local.wire.messages;
+  const right = remote.wire.messages;
+  const common = Math.min(left.length, right.length);
   // JSONB can reorder form fields. Compare by value and keep the server's
   // order in the shared prefix so the next poll does not write it again.
-  if (isDeepStrictEqual(local.slice(0, common), remote.slice(0, common)))
-    return [...remote, ...local.slice(common)];
+  for (let i = 0; i < common; i++) {
+    if (!isDeepStrictEqual(left[i], right[i])) return;
+    // Two different legacy turns can collapse to one masked value. If both
+    // originals are available, don't append a continuation to the wrong one.
+    const a = original(local.chat.messages[i]);
+    const b = original(remote.chat.messages[i]);
+    const shared = original(left[i]);
+    if (
+      !isDeepStrictEqual(a, b) &&
+      !isDeepStrictEqual(a, shared) &&
+      !isDeepStrictEqual(b, shared)
+    )
+      return;
+  }
+  return [...right, ...left.slice(common)];
 }

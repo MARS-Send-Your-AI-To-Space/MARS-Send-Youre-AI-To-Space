@@ -416,6 +416,40 @@ test("a second legacy device without a provider key honors the first device's ma
   }
 });
 
+test("distinct unmasked offline turns remain separate when their cloud text collides", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-legacy-collision-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const base = { id: randomUUID(), title: "Test", messages: turn("Shared") };
+    const local = {
+      ...base,
+      messages: [...base.messages, ...turn("password=left-canary")],
+    };
+    const remote = {
+      ...base,
+      messages: [
+        ...base.messages,
+        ...turn("password=right-canary"),
+        ...turn("Right only"),
+      ],
+    };
+    seedLegacyHistory(path, local);
+    const { chats, forks } = await mergeHistory(path, [remote]);
+    expect(forks).toHaveLength(1);
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    const history = await readHistory(path);
+    expect(history.find((chat) => chat.id === forks[0]?.to)?.messages).toEqual(
+      local.messages,
+    );
+    expect(
+      history.find((chat) => chat.id === base.id)?.messages.at(-2)?.content,
+    ).toBe("Right only");
+    expect((await mergeHistory(path, chats)).forks).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("real offline branches sync once without leaking a clipped title or a rotated key", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mars-redacted-fork-"));
   try {

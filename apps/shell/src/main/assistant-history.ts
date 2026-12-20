@@ -145,7 +145,10 @@ export function mergeHistory(
       const remote = cloudChat(incomingChat, mask, entry?.wire);
       if (entry) {
         const { chat: here, wire } = entry;
-        const messages = mergeCloudMessages(wire.messages, remote.messages);
+        const messages = mergeCloudMessages(entry, {
+          chat: incomingChat,
+          wire: remote,
+        });
         if (messages) {
           wire.messages = messages;
           if (messages.length > here.messages.length) {
