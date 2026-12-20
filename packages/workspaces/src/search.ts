@@ -62,11 +62,15 @@ export async function searchWorkspaceTree(
   let root: string;
   let fileScope: boolean;
   try {
-    target = scope === undefined ? tree : await resolveSafePath(tree, scope);
+    const requested =
+      scope === undefined ? tree : await resolveSafePath(tree, scope);
     root = await realpath(tree);
-    if (!isInsideOrEqual(root, await realpath(target)))
+    // The native grep glob matches the on-disk spelling, even when the
+    // filesystem accepts a differently cased scope.
+    target = await realpath(requested);
+    if (!isInsideOrEqual(root, target))
       throw new WorkspacePolicyError("Invalid search scope");
-    fileScope = (await lstat(target)).isFile();
+    fileScope = (await lstat(requested)).isFile();
   } catch {
     throw new WorkspacePolicyError(
       "Search scope is unavailable or not allowed",
@@ -123,7 +127,7 @@ export async function searchWorkspaceTree(
   };
   for (const match of found.matches) {
     const path = relativeWorkspacePath(
-      tree,
+      root,
       isAbsolute(match.path) ? match.path : join(searchRoot, match.path),
     );
     if (

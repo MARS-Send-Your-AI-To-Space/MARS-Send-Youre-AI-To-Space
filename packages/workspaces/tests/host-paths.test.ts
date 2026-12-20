@@ -325,7 +325,14 @@ test("private provider roots support nested search and reject public Windows ACL
         true,
       );
       const workspace = await provider.prepare(context, "task-nested");
-      for (const path of [undefined, "src", "src/one.ts"]) {
+      const scopes = [undefined, "src", "src/one.ts"];
+      if (
+        process.platform === "win32" &&
+        existsSync(join(sourceRoot, "SRC", "ONE.TS"))
+      ) {
+        scopes.push("SRC", "SRC/ONE.TS");
+      }
+      for (const path of scopes) {
         const result = await provider.search(context, workspace, {
           ...(path ? { path } : {}),
           pattern: "needle",
