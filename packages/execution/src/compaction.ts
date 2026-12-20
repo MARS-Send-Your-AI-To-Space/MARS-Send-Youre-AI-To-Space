@@ -47,6 +47,12 @@ function toolPreview(
 ): Tool {
   const content = text(result);
   if (detail === "normal" && content.length <= 640) return result;
+  function shrink(preview: string): Tool {
+    const bytes = jsonBytes(preview);
+    return bytes < content.length || bytes < jsonBytes(result.content)
+      ? { ...result, content: preview }
+      : result;
+  }
   if (output) {
     const { exit_code, stdout, stderr } = output;
     if (detail !== "normal") {
@@ -58,35 +64,32 @@ function toolPreview(
             stderr ||
             stdout
           : "";
-      return {
-        ...result,
-        content: JSON.stringify({
+      return shrink(
+        JSON.stringify({
           exit_code,
           compacted: true,
           diagnostic: line ? excerpt(line, 100) : undefined,
         }),
-      };
+      );
     }
     const diagnostics = [...stderr.split("\n"), ...stdout.split("\n")]
       .filter((line) => diagnostic.test(line))
       .slice(0, 6)
       .map((line) => excerpt(line, 180));
-    return {
-      ...result,
-      content: JSON.stringify({
+    return shrink(
+      JSON.stringify({
         exit_code,
         compacted: true,
         diagnostics,
         stderr: excerpt(stderr, 180),
         stdout: excerpt(stdout, 180),
       }),
-    };
+    );
   }
   if (content.length <= 640) return result;
-  return {
-    ...result,
-    content: `[compacted tool output; re-read before editing]\n${excerpt(content, 400)}`,
-  };
+  return shrink(
+    `[compacted tool output; re-read before editing]\n${excerpt(content, 400)}`,
+  );
 }
 
 function shorterPreview(group: Exchange, detail: "brief" | "status") {
@@ -102,8 +105,7 @@ function shorterPreview(group: Exchange, detail: "brief" | "status") {
       const output = commands.has(result.tool_call_id)
         ? commandOutput(text(result))
         : undefined;
-      const shortened = toolPreview(result, output, detail);
-      return jsonBytes(shortened) < jsonBytes(result) ? shortened : result;
+      return toolPreview(result, output, detail);
     }),
   ];
 }

@@ -14,14 +14,17 @@ const prompt: ChatMessage[] = [
   },
 ];
 const noise = "👩‍💻 noisy λ\n".repeat(2000);
-function execute(id: string, exit_code: number, stdout: string): ChatMessage[] {
+function execute(
+  id: string,
+  exit_code: number,
+  stdout: string,
+  argv = ["bun", "test"],
+): ChatMessage[] {
   return [
     {
       role: "assistant",
       content: "",
-      tool_calls: [
-        { id, name: "mars_execute", arguments: { argv: ["bun", "test"] } },
-      ],
+      tool_calls: [{ id, name: "mars_execute", arguments: { argv } }],
     },
     {
       role: "tool",
@@ -160,6 +163,24 @@ test("a tight request keeps the latest exit status without the whole diagnostic 
       compacted: true,
     });
     if (limit === 550) expect(result?.content).toContain("FAIL invoice replay");
+  }
+});
+
+test("a preview that repeats diagnostics cannot evict another failure", () => {
+  const lint = execute("lint", 1, "FAIL lint", ["bun", "lint"]);
+  const tests = execute("test", 1, `${"error ".padEnd(115, "x")}\n`.repeat(6));
+  const request = {
+    messages: [
+      ...prompt,
+      ...lint,
+      { role: "assistant" as const, content: noise },
+      ...tests,
+    ],
+  };
+  const both = { messages: [...prompt, ...lint, ...tests] };
+  const bytes = Buffer.byteLength(JSON.stringify(both));
+  for (const limit of [bytes, bytes + 100, bytes + 500]) {
+    expect(compactRequest(request, limit)).toEqual(both);
   }
 });
 
