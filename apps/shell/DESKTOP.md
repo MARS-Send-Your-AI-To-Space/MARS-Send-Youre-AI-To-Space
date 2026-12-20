@@ -145,12 +145,26 @@ one library. Choose a different local profile and email for a separate library.
   project can reconnect. The refresh token uses the OS key store where
   available; otherwise verify again after restart. Deleting the Supabase
   Auth user cascades to the server copy, not to device copies.
+- **Remove my cloud copy** in **Profile → Cloud sync** asks you to confirm
+  the linked account and project. It removes all synced chats and personal
+  task summaries for that account, not the account or any device's local
+  history. The server keeps only the account ID and two counters so offline
+  and in-flight updates cannot restore the copy. If removal isn't confirmed,
+  reconnect and retry it.
+- Sync pauses on each device, including devices that reconnect after another
+  has resumed. Signing in again does not undo the pause. **Resume sync →
+  Resume and upload** opts just that device back in and can upload previously
+  deleted history from its local copy. Leave it paused to keep that data local.
 
 ### Service operator
 
 1. Use a dedicated Supabase project. Apply [sessions.sql](cloud/sessions.sql)
-   once in the SQL editor. Keep row-level security enabled. The desktop
-   reads only the signed-in user's row and saves with a revision check.
+   in the SQL editor, including on existing installations before enabling
+   removal. The upgrade preserves existing libraries. Keep row-level security
+   enabled: users can read only their own row and write only through the
+   account-scoped RPCs. Saves check both the revision and the deletion
+   generation. Older desktops can sync until the first removal; upgrade
+   them before resuming. Do not clear a library by deleting its row.
 2. Enable email OTP with email confirmations and new email signups. Include
    `{{ .Token }}` in both **Confirm signup** and **Magic link** email templates.
    Configure SMTP for non-team addresses and appropriate Auth rate limits.

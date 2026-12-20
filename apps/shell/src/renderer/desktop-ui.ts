@@ -184,10 +184,13 @@ export function createDesktopUI(host: DesktopHost) {
   async function cloudAction(request: CloudRequest, background = false) {
     if (!host.marsCloud || !accountName || syncing) return;
     syncing = true;
-    if (request.action === "oauth") {
-      browserSignIn = true;
+    if (request.action === "oauth") browserSignIn = true;
+    if (
+      browserSignIn ||
+      request.action === "deleteHistory" ||
+      request.action === "resume"
+    )
       render();
-    }
     const previous = cloud;
     try {
       cloud = await host.marsCloud.request(request);
@@ -221,6 +224,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (disposed) return;
     if (
       !background ||
+      page === "profile" ||
       (page === "sessions" &&
         JSON.stringify(previous?.tasks) !== JSON.stringify(cloud?.tasks))
     )
@@ -4550,7 +4554,10 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
     if (cloud.phase === "unavailable") return panel;
-    const on = cloud.phase === "connected" || cloud.phase === "other";
+    const on =
+      cloud.phase === "connected" ||
+      cloud.phase === "paused" ||
+      cloud.phase === "other";
     panel.append(
       el(
         "p",
@@ -4559,14 +4566,43 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
     if (on) {
-      if (cloud.phase === "connected")
+      const paused = cloud.phase === "paused";
+      if (paused)
         panel.append(
-          button("Sync now", () => void cloudAction({ action: "sync" })),
+          el(
+            "p",
+            { class: "muted" },
+            "Resuming sync can put previously removed history back in the cloud.",
+          ),
+        );
+      const linked = cloud.phase !== "other";
+      const control = (
+        label: string,
+        request: CloudRequest,
+        style = "button",
+      ) =>
+        button(
+          label,
+          () => void cloudAction(request),
+          style,
+          undefined,
+          syncing,
         );
       panel.append(
-        button(
-          "Turn off on this device",
-          () => void cloudAction({ action: "disconnect" }),
+        el(
+          "div",
+          { class: "task-actions" },
+          linked &&
+            (paused
+              ? control("Resume sync", { action: "resume" })
+              : control("Sync now", { action: "sync" })),
+          control("Turn off on this device", { action: "disconnect" }),
+          linked &&
+            control(
+              "Remove my cloud copy",
+              { action: "deleteHistory" },
+              "button danger",
+            ),
         ),
       );
     } else {
@@ -5006,6 +5042,12 @@ export function createDesktopUI(host: DesktopHost) {
     chatWorkspace = undefined;
     render();
     void refresh();
+    if (
+      cloud?.phase === "other" ||
+      cloud?.phase === "connected" ||
+      cloud?.phase === "paused"
+    )
+      void cloudAction({ action: "status" });
     if (page === "editor") void ide?.load();
   });
   const stopExtensions = host.marsExtensions?.onChanged?.(

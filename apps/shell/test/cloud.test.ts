@@ -228,7 +228,13 @@ test("cloud configuration fails closed, and a local username alone never syncs",
         return [];
       },
     });
-    for (const action of ["status", "sync", "verify"])
+    for (const action of [
+      "status",
+      "sync",
+      "verify",
+      "deleteHistory",
+      "resume",
+    ])
       expect((await cloud({ action })).phase).toBe("off");
     expect(called).toBe(false);
   } finally {
@@ -236,12 +242,137 @@ test("cloud configuration fails closed, and a local username alone never syncs",
   }
 });
 
+test("removal needs current-project confirmation; a lost reply or a stale resume never restarts uploads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mars-remove-"));
+  const user = { id: randomUUID(), email: "fixture@example.test" };
+  let project = "local";
+  const workspace = createHash("sha256").update(project).digest("hex");
+  const path = join(directory, "assistant-history", workspace + ".sqlite");
+  const chat = { id: randomUUID(), title: "Keep locally", messages: turn("A") };
+  let generation = 0;
+  let supported = false;
+  let uploads = 0;
+  let deletions = 0;
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const { pathname, searchParams } = new URL(req.url);
+      if (pathname === "/auth/v1/otp") return Response.json({});
+      if (pathname === "/auth/v1/verify")
+        return Response.json({
+          user,
+          access_token: "fixture",
+          refresh_token: "fixture",
+          expires_in: 3600,
+        });
+      if (req.headers.get("authorization") !== "Bearer fixture")
+        return new Response(null, { status: 401 });
+      if (pathname === "/rest/v1/mars_sessions") {
+        if (searchParams.get("select") === "generation")
+          return supported
+            ? Response.json([{ generation }])
+            : new Response(null, { status: 400 });
+        return Response.json([
+          {
+            revision: generation + 1,
+            ...(supported ? { generation } : {}),
+            payload: generation
+              ? null
+              : { version: 1, chats: [chat], tasks: [] },
+          },
+        ]);
+      }
+      if (pathname === "/rest/v1/rpc/mars_delete_history") {
+        deletions++;
+        generation++;
+        return deletions === 1
+          ? new Response(null, { status: 503 })
+          : Response.json(true);
+      }
+      if (pathname === "/rest/v1/rpc/mars_save") {
+        uploads++;
+        const body = (await req.json()) as { expected_generation: number };
+        return Response.json(body.expected_generation === generation);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    const prompts: string[] = [];
+    let approve = () => false;
+    const open = () =>
+      openCloud({
+        directory,
+        origin: gateway.url.origin,
+        publishableKey: "test",
+        workspace: () => ({ workspace: project }),
+        tasks: async () => [],
+        confirmHistory: async (action, email, source) => {
+          prompts.push(action);
+          return email === user.email && source === "local" && approve();
+        },
+      });
+    let cloud = await open();
+    const signIn = async () => {
+      await cloud({ action: "email", email: user.email });
+      return cloud({ action: "verify", code: "123456", workspace });
+    };
+    const remove = () => cloud({ action: "deleteHistory" });
+    expect((await signIn()).message).toContain("Synced");
+    expect((await remove()).message).toContain("needs an update");
+    supported = true;
+    await cloud({ action: "deleteHistory", owner: user.id });
+    expect(prompts).toEqual([]);
+    expect((await remove()).message).toContain("cancelled");
+    approve = () => {
+      project = "switched";
+      return true;
+    };
+    expect((await remove()).phase).toBe("other");
+    expect((await remove()).phase).toBe("other");
+    expect(prompts).toEqual(["deleteHistory", "deleteHistory"]);
+    expect(deletions).toBe(0);
+    project = "local";
+    approve = () => true;
+    const uncertain = await remove();
+    expect(uncertain.phase).toBe("paused");
+    expect(uncertain.message).toContain("Could not confirm");
+    expect(deletions).toBe(1);
+    await cloud({ action: "disconnect" });
+    cloud = await open();
+    expect((await signIn()).phase).toBe("paused");
+    expect((await cloud({ action: "sync" })).phase).toBe("paused");
+    approve = () => false;
+    expect((await cloud({ action: "resume" })).phase).toBe("paused");
+    approve = () => {
+      generation++; // Another removal while the dialog is open.
+      return true;
+    };
+    expect((await cloud({ action: "resume" })).phase).toBe("paused");
+    expect(prompts.slice(-2)).toEqual(["resume", "resume"]);
+    expect(uploads).toBe(0);
+    expect(await readHistory(path)).toEqual([chat]);
+    approve = () => true;
+    expect((await remove()).message).toContain("Cloud copy removed");
+    expect((await cloud({ action: "sync" })).phase).toBe("paused");
+    expect(uploads).toBe(0);
+    expect((await cloud({ action: "resume" })).message).toContain("Synced");
+    expect(uploads).toBe(1);
+  } finally {
+    gateway.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.if(process.env.MARS_TEST_CLOUD === "1")(
-  "email OTP, two installs, unrelated account, concurrent writes, disconnect and recovery",
+  "email OTP, two installs, isolated accounts, offline deletion, resume and concurrent writes",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "mars-cloud-"));
     // Stand in only for the hosted gateway. Auth, SMTP, REST and PostgreSQL are real.
     let offline = false;
+    let beforeSave: (() => Promise<void>) | undefined;
+    let saves = 0;
     const gateway = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -255,6 +386,12 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
         const body = await req.text();
         if (body.includes("device-only") || body.includes(root))
           return new Response(null, { status: 400 });
+        if (pathname === "/rest/v1/rpc/mars_save") {
+          saves++;
+          const run = beforeSave;
+          beforeSave = undefined;
+          await run?.();
+        }
         return fetch(
           "http://127.0.0.1:" +
             (auth ? "19426" : "19427") +
@@ -290,6 +427,11 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
           origin: gateway.url.origin,
           publishableKey: "test",
           workspace: () => ({ workspace: project }),
+          confirmHistory: async (
+            _action: string,
+            address: string,
+            source: string,
+          ) => address === email && source === project,
           tasks: async () =>
             name === "first"
               ? [
@@ -337,6 +479,8 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
             throw new Error("No OTP received");
           },
           sync: () => cloud({ action: "sync" }),
+          remove: () => cloud({ action: "deleteHistory" }),
+          resume: () => cloud({ action: "resume" }),
           disconnect: () => cloud({ action: "disconnect" }),
           restart: async () => {
             cloud = await openCloud(options);
@@ -395,6 +539,42 @@ test.if(process.env.MARS_TEST_CLOUD === "1")(
       expect(await a.history()).toHaveLength(3);
       expect(await b.history()).toHaveLength(3);
       await c.sync();
+      expect(await c.history()).toHaveLength(1);
+
+      // A is offline until B has both deleted and explicitly resumed.
+      await a.send("Not uploaded", 0, randomUUID());
+      const local = await a.history();
+      const shared = await b.history();
+      const removed = await b.remove();
+      expect(removed.phase).toBe("paused");
+      expect(removed.message).toContain("Cloud copy removed");
+      expect(removed.tasks).toBeUndefined();
+      expect(await b.history()).toEqual(shared);
+      await b.restart();
+      expect((await b.sync()).phase).toBe("paused");
+      expect((await b.resume()).tasks).toEqual([]);
+      await b.restart();
+      expect((await b.sync()).message).toContain("Synced");
+      const afterResume = saves;
+      await a.restart();
+      expect((await a.sync()).phase).toBe("paused");
+      expect(saves).toBe(afterResume);
+      expect(await a.history()).toEqual(local);
+      expect((await b.sync()).tasks).toEqual([]);
+      expect(await b.history()).toEqual(shared);
+      expect((await a.resume()).message).toContain("Synced");
+      expect((await b.sync()).tasks?.[0]?.request).toBe("Synthetic request");
+
+      // An already prepared upload must lose to a deletion and not retry stale data.
+      await b.send("In flight", 0, randomUUID());
+      const beforeRace = saves;
+      beforeSave = async () => {
+        expect((await a.remove()).message).toContain("Cloud copy removed");
+      };
+      expect((await b.sync()).phase).toBe("paused");
+      expect(saves).toBe(beforeRace + 1);
+      expect(await b.history()).toHaveLength(5);
+      expect((await c.sync()).message).toContain("Synced");
       expect(await c.history()).toHaveLength(1);
       expect((await a.disconnect()).phase).toBe("off");
       expect(await a.binding()).not.toContain("encrypted");
