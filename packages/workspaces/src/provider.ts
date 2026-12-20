@@ -1921,8 +1921,9 @@ async function rollbackPatch(
     const absolute = await safe(path);
     if (!(await isRealDirectory(absolute))) await rm(absolute, { force: true });
   }
-  // Two new names may have resolved to the same directory.
-  for (const dir of created.reverse()) {
+  // A later spelling can alias an earlier parent. Remove by depth, not order.
+  const depth = (path: string) => path.split("/").length;
+  for (const dir of created.sort((a, b) => depth(b) - depth(a))) {
     const absolute = await safe(dir);
     if (await isRealDirectory(absolute)) await rmdir(absolute);
   }

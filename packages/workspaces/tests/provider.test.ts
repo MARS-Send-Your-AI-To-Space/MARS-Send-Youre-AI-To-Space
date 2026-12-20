@@ -96,7 +96,7 @@ test("a case-only patch move never journals an existing file as newly added", as
       for (const path of ["NEW/b", "NEW"]) {
         await expect(
           fx.provider.commitPatch(context, ws, [
-            { path: "new/a", artifact },
+            { path: "new/sub/a", artifact },
             { path, artifact },
           ]),
         ).rejects.toThrow();
@@ -383,8 +383,8 @@ test("reopen rolls an interrupted patch back instead of adopting a partial revis
   );
   await mkdir(stage);
   await rename(join(tree, "tracked.txt"), join(stage, "old-0"));
-  await mkdir(join(tree, "created"));
-  await writeFile(join(tree, "created/new.txt"), "partial");
+  await mkdir(join(tree, "created/sub"), { recursive: true });
+  await writeFile(join(tree, "created/sub/new.txt"), "partial");
   const meta = join(fx.rootDir, "meta", ws.workspace_id, "workspace.json");
   const metadata = JSON.parse(await readFile(meta, "utf8"));
   metadata.write_in_progress = {
@@ -392,8 +392,9 @@ test("reopen rolls an interrupted patch back instead of adopting a partial revis
     patch: {
       token,
       prior: ["tracked.txt"],
-      added: ["created/new.txt"],
-      directories: ["created"],
+      added: ["created/sub/new.txt"],
+      // Simulate two spellings of the same parent even on Linux.
+      directories: ["created", "created/sub", "created"],
     },
   };
   await writeFile(meta, JSON.stringify(metadata));
