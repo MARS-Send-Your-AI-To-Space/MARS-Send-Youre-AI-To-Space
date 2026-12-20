@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,6 +34,30 @@ async function failure(
 const T = 30_000;
 
 describe("remote provider robustness (FAKE Agent Server)", () => {
+  test("stop falls back to the direct child if group signalling fails", async () => {
+    const base = await mkdtemp(join(tmpdir(), "mars-remote-stop-"));
+    const fake = await startFakeAgentServer({ workingDir: base });
+    try {
+      const client = createAgentServerClient({ url: fake.url });
+      const id = await client.startCommand("exec sleep 20", base, 30);
+      const kill = spyOn(process, "kill").mockImplementationOnce(() => {
+        throw new Error("process group unavailable");
+      });
+      try {
+        await client.stopCommand(id);
+        expect(kill).toHaveBeenCalledTimes(1);
+      } finally {
+        kill.mockRestore();
+      }
+      await fake.waitForCommands();
+      const { items } = await client.searchOutput(id, -1);
+      expect(items.at(-1)?.exit_code).toBe(-1);
+    } finally {
+      await fake.stop();
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   test(
     "unknown server versions and foreign servers fail closed",
     async () => {
@@ -504,7 +528,7 @@ describe("remote provider robustness (FAKE Agent Server)", () => {
           fx.provider.execute(
             context,
             ws,
-            ["sh", "-c", "sleep 1; echo late > late.txt"],
+            ["sh", "-c", "sleep 5; echo late > late.txt"],
             budget,
           ),
         );
@@ -514,7 +538,7 @@ describe("remote provider robustness (FAKE Agent Server)", () => {
             (entry) => entry.route === "/api/bash/bash_commands/{id}/stop",
           ),
         ).toBe(true);
-        await Bun.sleep(1500);
+        await fx.fake.waitForCommands();
         const after = await fx.provider.inspect(context, ws.workspace_id);
         expect(
           (await fx.provider.diff(context, after)).files.map((f) => f.path),

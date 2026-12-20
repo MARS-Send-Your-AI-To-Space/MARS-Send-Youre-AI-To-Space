@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   chmod,
   cp,
@@ -67,17 +67,19 @@ async function runnerFixture(
 ) {
   const root = await mkdtemp(join(tmpdir(), "mars-eval-"));
   const python = await fakeVenv(root, probe);
+  const pidfile = join(root, "pids");
   const runner = createHarborRunner({
     pythonPath: python,
     harborPath: FAKE_HARBOR,
     agentPythonPath: join(FIXTURES, "..", "python"),
     jobsDir: join(root, "jobs"),
     dockerPath: null,
-    env: { PATH: process.env.PATH, ...env },
+    env: { PATH: process.env.PATH, FAKE_HARBOR_PIDFILE: pidfile, ...env },
   });
   return {
     root,
     runner,
+    pidfile,
     cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
@@ -548,28 +550,31 @@ test("runner argv matches conditions across arms and never carries key values", 
   }
 });
 
+async function waitForHarbor(pidfile: string) {
+  const deadline = performance.now() + 5000;
+  while (!(await Bun.file(pidfile).exists())) {
+    if (performance.now() >= deadline) throw new Error("Harbor did not start");
+    await Bun.sleep(10);
+  }
+}
+
+async function expectHarborReaped(pidfile: string) {
+  const pids = (await readFile(pidfile, "utf8")).trim().split(" ").map(Number);
+  expect(pids).toHaveLength(2);
+  for (const pid of pids) {
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  }
+}
+
 test("runner kills the whole Harbor process group on deadline", async () => {
   const manifest = await sampleManifest();
-  const f = await runnerFixture(GOOD_PROBE, {
-    FAKE_HARBOR_MODE: "hang",
-    FAKE_HARBOR_PIDFILE: "",
-  });
-  const pidfile = join(f.root, "pids");
-  const runner = createHarborRunner({
-    pythonPath: await fakeVenv(f.root, GOOD_PROBE),
-    harborPath: FAKE_HARBOR,
-    agentPythonPath: join(FIXTURES, "..", "python"),
-    jobsDir: join(f.root, "jobs"),
-    dockerPath: null,
-    env: {
-      PATH: process.env.PATH,
-      FAKE_HARBOR_MODE: "hang",
-      FAKE_HARBOR_PIDFILE: pidfile,
-    },
-  });
+  const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
   try {
     const started = Date.now();
-    const outcome = await runner.run({
+    const outcome = await f.runner.run({
       manifest,
       arm: "baseline",
       tasks: ["regex-log"],
@@ -581,46 +586,84 @@ test("runner kills the whole Harbor process group on deadline", async () => {
     expect(outcome.killed).toBe("deadline");
     expect(outcome.exit_code).toBeNull();
     expect(Date.now() - started).toBeLessThan(15_000);
-    const [parent, child] = (await readFile(pidfile, "utf8"))
-      .trim()
-      .split(" ")
-      .map(Number);
-    await Bun.sleep(200);
-    for (const pid of [parent, child]) {
-      let alive = true;
-      try {
-        process.kill(pid!, 0);
-      } catch {
-        alive = false;
-      }
-      expect(alive).toBe(false);
-    }
+    await expectHarborReaped(f.pidfile);
   } finally {
     await f.cleanup();
   }
 }, 20_000);
 
-test("runner honours cancellation via AbortSignal", async () => {
+test(
+  "runner honours cancellation via AbortSignal",
+  () => checkCancellation("running"),
+  20_000,
+);
+
+test(
+  "runner honours cancellation from the spawn callback",
+  () => checkCancellation("spawn"),
+  20_000,
+);
+
+async function checkCancellation(when: "spawn" | "running") {
   const manifest = await sampleManifest();
   const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
   try {
     const controller = new AbortController();
-    setTimeout(() => controller.abort(), 300);
-    const outcome = await f.runner.run({
+    const outcome = f.runner.run({
       manifest,
       arm: "baseline",
       tasks: ["regex-log"],
       repeats: 1,
       jobName: "cancel",
-      deadlineMs: Date.now() + 60_000,
+      deadlineMs: Date.now() + 10_000,
       maxConcurrency: 1,
       signal: controller.signal,
+      onSpawn: () => {
+        if (when === "spawn") controller.abort();
+      },
     });
-    expect(outcome.killed).toBe("cancelled");
+    if (when === "running") {
+      try {
+        await Promise.race([waitForHarbor(f.pidfile), outcome]);
+      } finally {
+        controller.abort();
+        await outcome;
+      }
+      await expectHarborReaped(f.pidfile);
+    }
+    expect((await outcome).killed).toBe("cancelled");
   } finally {
     await f.cleanup();
   }
-}, 20_000);
+}
+
+test("a throwing spawn observer cannot leave Harbor running", async () => {
+  const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
+  let spawned = 0;
+  try {
+    await expect(
+      f.runner.run({
+        manifest: await sampleManifest(),
+        arm: "baseline",
+        tasks: ["regex-log"],
+        repeats: 1,
+        jobName: "observer-error",
+        deadlineMs: Date.now() + 60_000,
+        maxConcurrency: 1,
+        onSpawn(pid) {
+          spawned = pid;
+          throw new Error("observer failed");
+        },
+      }),
+    ).rejects.toThrow("observer failed");
+    expect(spawned).toBeGreaterThan(0);
+    expect(() => process.kill(spawned, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
 
 // ----------------------------------------------------------------- service
 
@@ -716,6 +759,31 @@ test("evaluation service runs both arms, stores report + trajectories durably an
         job.job_id,
       ),
     ).rejects.toThrow(/Unknown evaluation job/);
+
+    // Delay cancellation's read until a second job has finished. The stale
+    // snapshot must not be treated as an orphan left over from a restart.
+    const other = await service.submitComparison(
+      context,
+      manifestRef,
+      manifest.budget,
+    );
+    const read = service.store.read.bind(service.store);
+    const delayed = spyOn(service.store, "read").mockImplementationOnce(
+      async (id) => {
+        const snapshot = await read(id);
+        expect(snapshot?.status).toMatch(/pending|running/);
+        await service.settled(id);
+        return snapshot;
+      },
+    );
+    try {
+      await service.cancel(context, other.job_id);
+    } finally {
+      delayed.mockRestore();
+    }
+    const finished = await reopened.inspect(context, other.job_id);
+    expect(finished.status).toBe("completed");
+    expect(finished.artifacts).toHaveLength(1 + 12);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -723,6 +791,7 @@ test("evaluation service runs both arms, stores report + trajectories durably an
 
 test("evaluation service cancel kills a running Harbor job and records cancelled", async () => {
   const root = await mkdtemp(join(tmpdir(), "mars-eval-cancel-"));
+  const pidfile = join(root, "pids");
   const bundleDir = join(root, "bundle");
   await mkdir(bundleDir);
   await writeFile(join(bundleDir, "mars-agent"), "#!/bin/sh\nexit 0\n");
@@ -741,7 +810,11 @@ test("evaluation service cancel kills a running Harbor job and records cancelled
     agentPythonPath: join(FIXTURES, "..", "python"),
     jobsDir: join(root, "jobs"),
     dockerPath: null,
-    env: { PATH: process.env.PATH, FAKE_HARBOR_MODE: "hang" },
+    env: {
+      PATH: process.env.PATH,
+      FAKE_HARBOR_MODE: "hang",
+      FAKE_HARBOR_PIDFILE: pidfile,
+    },
   });
   const artifacts = new MemoryArtifacts();
   const service = createEvaluationService({
@@ -756,9 +829,13 @@ test("evaluation service cancel kills a running Harbor job and records cancelled
       COMPARISON_MANIFEST_MEDIA_TYPE,
     );
     const job = await service.submitComparison(context, ref, manifest.budget);
-    await Bun.sleep(500);
-    await service.cancel(context, job.job_id);
-    await service.settled(job.job_id);
+    try {
+      await waitForHarbor(pidfile);
+    } finally {
+      await service.cancel(context, job.job_id);
+      await service.settled(job.job_id);
+    }
+    await expectHarborReaped(pidfile);
     expect((await service.inspect(context, job.job_id)).status).toBe(
       "cancelled",
     );

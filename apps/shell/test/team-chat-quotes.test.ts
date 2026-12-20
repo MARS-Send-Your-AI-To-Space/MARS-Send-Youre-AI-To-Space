@@ -456,6 +456,8 @@ test.skipIf(!Bun.which("git"))(
       await rm(dir, { recursive: true, force: true });
     }
   },
+  // Real Git repositories, HTTP lookups and debounced searches share this budget.
+  20_000,
 );
 async function setup(api = team()) {
   const doc = new MiniDocument();

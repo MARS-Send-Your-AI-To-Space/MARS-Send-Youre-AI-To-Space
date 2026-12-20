@@ -21,7 +21,10 @@ import {
 } from "../src/main/extensions";
 import { startLocalWorkbench } from "../src/main/local-workbench";
 import { CATALOG } from "../src/runtime/extension-catalog";
-import type { OperatorAction } from "../src/runtime/extension-wire";
+import {
+  EXPIRED_PREFIX,
+  type OperatorAction,
+} from "../src/runtime/extension-wire";
 import { projectExtensions } from "../src/runtime/extensions";
 
 let root: string;
@@ -176,16 +179,21 @@ test("a stalled catalog releases callers without killing the task service or sen
         while (!await Bun.file("finish-task").exists()) await Bun.sleep(5);
         await Bun.write("task-completed", "yes");
       }
-      console.log("MARS_EXTENSIONS " + JSON.stringify({token:command.token,status:{installed:["mars-change-summary"],conflicts:[],expired:[]}}));
       await Bun.write("command-count", String(count));
+      console.log("MARS_EXTENSIONS " + JSON.stringify({token:command.token,status:{installed:["mars-change-summary"],conflicts:[],expired:[]}}));
+      if (count === 1) console.log("${EXPIRED_PREFIX}${mcp}");
     }
   `,
   );
+  // A subsequent line on the same pipe proves the host processed the late
+  // reply. The child's file write alone can race the host's stdout reader.
+  const replyProcessed = Promise.withResolvers<void>();
   const host = startLocalWorkbench({
     resources: root,
     state,
     source,
     extensionTimeoutMs: 200,
+    onExpired: () => replyProcessed.resolve(),
   });
   try {
     const results = await Promise.allSettled([
@@ -199,17 +207,13 @@ test("a stalled catalog releases callers without killing the task service or sen
       "rejected",
     ]);
     await Bun.write(join(root, "finish-task"), "finish");
-    for (
-      let i = 0;
-      i < 100 && !(await Bun.file(join(root, "command-count")).exists());
-      i++
-    )
-      await Bun.sleep(10);
+    await replyProcessed.promise;
     expect(await Bun.file(join(root, "task-completed")).text()).toBe("yes");
     expect(await Bun.file(join(root, "command-count")).text()).toBe("1");
     expect((await host.extensionAction({ action: "list" })).installed).toEqual([
       skill,
     ]);
+    expect(await Bun.file(join(root, "command-count")).text()).toBe("2");
   } finally {
     await host.stop();
   }

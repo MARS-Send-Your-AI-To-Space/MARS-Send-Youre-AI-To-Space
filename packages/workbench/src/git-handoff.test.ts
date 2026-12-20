@@ -20,7 +20,10 @@ async function repository(
     await mkdtemp(join(tmpdir(), "mars-git-test-")),
   );
   const git = (...args: string[]) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd: source });
+    const result = Bun.spawnSync(["git", ...args], {
+      cwd: source,
+      env: process.env,
+    });
     if (result.exitCode !== 0) throw new Error(result.stderr.toString());
     return result.stdout.toString().trimEnd();
   };
@@ -151,15 +154,31 @@ test("Git handoff does not execute a configured clean filter", async () => {
     await writeFile(join(source, ".gitattributes"), "sum.txt filter=mars\n");
     git("add", ".gitattributes");
     git("commit", "--no-gpg-sign", "-m", "attributes");
-    git("config", "filter.mars.clean", "echo ran > filter-ran; cat");
-    await utimes(join(source, "sum.txt"), 1, 1);
-    expect(
-      await createGitHandoff(source)("branch", async () => patch()),
-    ).toMatchObject({
-      status: "blocked",
-      reason: expect.stringContaining("content filters"),
-    });
-    expect(await Bun.file(join(source, "filter-ran")).exists()).toBe(false);
+    // An unrelated background git status can also run the fixture's filter.
+    // Only count invocations inherited from this test.
+    const previous = process.env.MARS_TEST_HANDOFF_SOURCE;
+    process.env.MARS_TEST_HANDOFF_SOURCE = source;
+    try {
+      git(
+        "config",
+        "filter.mars.clean",
+        'if [ "$MARS_TEST_HANDOFF_SOURCE" = "$PWD" ]; then echo ran > filter-ran; fi; cat',
+      );
+      await utimes(join(source, "sum.txt"), 1, 1);
+      expect(
+        await createGitHandoff(source)("branch", async () => patch()),
+      ).toMatchObject({
+        status: "blocked",
+        reason: expect.stringContaining("content filters"),
+      });
+      const marker = join(source, "filter-ran");
+      expect(await Bun.file(marker).exists()).toBe(false);
+      git("hash-object", "--path=sum.txt", "sum.txt");
+      expect(await readFile(marker, "utf8")).toBe("ran\n");
+    } finally {
+      if (previous === undefined) delete process.env.MARS_TEST_HANDOFF_SOURCE;
+      else process.env.MARS_TEST_HANDOFF_SOURCE = previous;
+    }
   });
 });
 
