@@ -1,9 +1,11 @@
 import { diffChars } from "diff/lib/diff/character.js";
-import type { IdeApi, IdeRequest, IdeResult } from "../shared/ide";
+import type { IdeApi, IdeFile, IdeRequest, IdeResult } from "../shared/ide";
 import { h, type ShellDocument, type ShellElement } from "./dom";
 import { IdeHistory } from "./ide-history";
 import {
   type IdeActions,
+  type IdeCheckpoint,
+  type IdeDiff,
   type IdeTab,
   type IdeViewState,
   renderIde,
@@ -60,6 +62,7 @@ function initial(): IdeViewState {
     entries: new Map(),
     expanded: new Set([""]),
     tabs: [],
+    checkpoints: new WeakMap(),
     writable: false,
     saving: false,
     query: "",
@@ -346,8 +349,40 @@ export function createIdeController(
     render();
   }
 
+  function acceptFile(
+    tab: IdeTab,
+    file: IdeFile,
+    source: IdeCheckpoint["source"],
+  ) {
+    // Keep the exact pre-edit bytes outside draft storage. A recovered draft
+    // isn't a trusted disk snapshot until the next successful save or read.
+    if (!tab.recovered && tab.savedWithLineEndings !== file.text) {
+      state.checkpoints.set(tab, {
+        text: tab.savedWithLineEndings,
+        expectedHash: file.hash,
+        source,
+      });
+    }
+    const clean = tab.text === tab.saved;
+    tab.hash = file.hash;
+    tab.savedWithLineEndings = file.text;
+    tab.saved = normalizeLineEndings(file.text);
+    delete tab.recovered;
+    if (source !== "save" && clean) {
+      tab.text = tab.saved;
+      editors.delete(tab.path);
+      histories.delete(tab);
+      tab.selectionStart = Math.min(tab.selectionStart, tab.text.length);
+      tab.selectionEnd = Math.min(tab.selectionEnd, tab.text.length);
+      tab.line = tab.text.slice(0, tab.selectionStart).split("\n").length;
+      tab.column =
+        tab.selectionStart - tab.text.lastIndexOf("\n", tab.selectionStart - 1);
+    }
+  }
+
   async function load() {
     const version = ++loadVersion;
+    if (state.diff?.rewind) delete state.diff;
     state.loading = true;
     delete state.error;
     render();
@@ -405,13 +440,9 @@ export function createIdeController(
           );
           continue;
         }
-        tab.text = normalizeLineEndings(file.file.text);
-        editors.delete(tab.path);
-        tab.saved = tab.text;
-        tab.hash = file.file.hash;
-        tab.savedWithLineEndings = file.file.text;
-        tab.selectionStart = Math.min(tab.selectionStart, tab.text.length);
-        tab.selectionEnd = Math.min(tab.selectionEnd, tab.text.length);
+        if (state.diff?.rewind && state.diff.path === tab.path)
+          delete state.diff;
+        acceptFile(tab, file.file, "refresh");
       }
       render();
       if (state.mode === "changes") await refreshChanges();
@@ -516,19 +547,67 @@ export function createIdeController(
     }
   }
 
-  async function save() {
+  async function previewRewind() {
     const workspace = state.workspace?.id;
     const tab = current();
+    const checkpoint = tab && state.checkpoints.get(tab);
+    if (!workspace || !tab || !checkpoint || state.saving || state.running)
+      return;
+    if (tab.text !== tab.saved) {
+      show(
+        "Undo unsaved edits before rewinding. Saving replaces this checkpoint.",
+        true,
+      );
+      render();
+      return;
+    }
+    const stamp = generation;
+    const version = ++openVersion;
+    const loadStamp = loadVersion;
+    const result = await call({
+      action: "previewRewind",
+      workspace,
+      path: tab.path,
+      hash: checkpoint.expectedHash,
+      text: checkpoint.text,
+    });
     if (
-      !workspace ||
-      !tab ||
-      !state.writable ||
+      disposed ||
+      stamp !== generation ||
+      version !== openVersion ||
+      loadStamp !== loadVersion ||
+      current() !== tab ||
+      state.diff ||
       state.saving ||
-      tab.text === tab.saved
+      tab.text !== tab.saved ||
+      state.checkpoints.get(tab) !== checkpoint
     )
       return;
-    const text = tab.text;
-    const fileText = restoreLineEndings(text, tab);
+    if (result.ok && result.kind === "diff") {
+      state.diff = { path: tab.path, text: result.text, rewind: checkpoint };
+      delete state.notice;
+      delete state.error;
+    } else if (!result.ok) show(result.error, true);
+    render();
+  }
+
+  async function save(preview?: IdeDiff) {
+    const workspace = state.workspace?.id;
+    const tab = current();
+    if (!workspace || !tab || !state.writable || state.saving) return;
+    const rewind = preview?.rewind;
+    if (rewind) {
+      if (
+        state.diff !== preview ||
+        preview.path !== tab.path ||
+        state.checkpoints.get(tab) !== rewind ||
+        tab.hash !== rewind.expectedHash ||
+        state.running ||
+        tab.text !== tab.saved
+      )
+        return;
+    } else if (state.diff?.rewind || tab.text === tab.saved) return;
+    const fileText = rewind?.text ?? restoreLineEndings(tab.text, tab);
     if (fileText === undefined) {
       show(
         "This edit is too large to preserve mixed line endings. Copy your edits or save smaller changes.",
@@ -540,22 +619,22 @@ export function createIdeController(
     const stamp = generation;
     state.saving = true;
     history(tab).boundary();
-    updateDirty();
+    if (rewind) render();
+    else updateDirty();
     const result = await call({
       action: "save",
       workspace,
       path: tab.path,
       text: fileText,
-      hash: tab.hash,
+      hash: rewind?.expectedHash ?? tab.hash,
     });
     if (disposed || stamp !== generation) return;
     state.saving = false;
+    if (rewind && state.diff === preview) delete state.diff;
     if (result.ok && result.kind === "file") {
-      tab.hash = result.file.hash;
-      tab.saved = text;
-      tab.savedWithLineEndings = fileText;
-      delete tab.recovered;
-      show(`Saved ${tab.path}.`);
+      if (state.tabs.includes(tab))
+        acceptFile(tab, result.file, rewind ? "restore" : "save");
+      show(`${rewind ? "Restored" : "Saved"} ${tab.path}.`);
       if (state.mode === "changes") void refreshChanges();
     } else if (!result.ok) show(result.error, true);
     render();
@@ -712,6 +791,7 @@ export function createIdeController(
       }
       const index = state.tabs.findIndex((item) => item.path === path);
       state.tabs = state.tabs.filter((item) => item.path !== path);
+      if (state.diff?.rewind && state.diff.path === path) delete state.diff;
       editors.delete(path);
       if (state.active === path) {
         const next = state.tabs[Math.max(0, index - 1)];
@@ -749,6 +829,8 @@ export function createIdeController(
       if (position) position.textContent = `Ln ${tab.line}, Col ${tab.column}`;
     },
     save: () => void save(),
+    previewRewind: () => void previewRewind(),
+    restoreFile: (preview) => void save(preview),
     writable() {
       state.writable = !state.writable;
       render();

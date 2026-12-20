@@ -11,6 +11,7 @@ import {
   type IdeResult,
 } from "../shared/ide";
 import { IDE_FILE_HELPER } from "./ide-files";
+import { previewRewind } from "./ide-rewind";
 
 const scope = { workspace: z.string().regex(/^[a-f0-9]{64}$/) };
 const path = z.string().max(4096);
@@ -20,7 +21,7 @@ const Request = z.discriminatedUnion("action", [
   z.object({ action: z.literal("read"), ...scope, path }).strict(),
   z
     .object({
-      action: z.literal("save"),
+      action: z.enum(["save", "previewRewind"]),
       ...scope,
       path,
       text: z.string().max(IDE_MAX_FILE_BYTES),
@@ -320,6 +321,14 @@ export function createIde(options: {
         case "read":
         case "find":
           return files(request, context);
+        case "previewRewind": {
+          const result = await files(
+            { action: "read", path: request.path },
+            context,
+          );
+          if (!result.ok || result.kind !== "file") return result;
+          return previewRewind(result.file, request.hash, request.text);
+        }
         case "save": {
           let result: IdeResult = failure("Could not save this file.");
           const pending = writes.then(async () => {

@@ -13,7 +13,7 @@ export type IdeRequest =
   | { action: "list"; workspace: string; path: string }
   | { action: "read"; workspace: string; path: string }
   | {
-      action: "save";
+      action: "save" | "previewRewind";
       workspace: string;
       path: string;
       text: string;

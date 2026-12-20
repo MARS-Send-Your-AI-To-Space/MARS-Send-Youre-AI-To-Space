@@ -88,6 +88,18 @@ without the wrapper, saved memory can still appear.
 profile. The Editor's recovery notice appears after relaunch until the
 recovered edits are saved or discarded.
 
+**Rewind a local edit.** Open the text files you want to protect in Editor
+before applying a reviewed agent patch locally. Keep them open and choose
+**Refresh** afterward. For each changed file, select its tab and choose
+**Preview rewind** to see the reverse diff. **Back to editor** cancels;
+**Edit files → Restore file** writes only that file. Unsaved edits, a changed
+disk hash, or an incomplete preview block restore. No Git reset is involved.
+
+One previous version per open tab is held in memory. Each save, restore, or
+refresh that loads a change replaces it; closing the tab or window drops it.
+Only versions the editor saw are available, not intermediate external writes,
+created or deleted files, or changes inside isolated task workspaces.
+
 ## Shortcuts
 
 | Shortcut | Action |
