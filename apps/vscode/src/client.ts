@@ -168,29 +168,10 @@ export class MarsClient {
     return created;
   }
 
-  private async readTasks(
-    method: typeof RPC_METHODS.list | typeof RPC_METHODS.inspect,
-    params: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    try {
-      return await this.call(
-        method,
-        { ...params, include_session_metadata: true },
-        signal,
-      );
-    } catch (error) {
-      // Older workbenches reject unknown parameters. Retry only these reads.
-      if (!(error instanceof RpcError) || error.code !== "invalid_request")
-        throw error;
-      return this.call(method, params, signal);
-    }
-  }
-
   async list(signal?: AbortSignal): Promise<Task[]> {
     const tasks = validate(
       TaskListSchema,
-      await this.readTasks(RPC_METHODS.list, {}, signal),
+      await this.call(RPC_METHODS.list, {}, signal),
       "task list",
     );
     const ids = new Set<string>();
@@ -286,6 +267,26 @@ export class MarsClient {
   }
 
   async inspect(taskId: string, signal?: AbortSignal): Promise<Task> {
+    let result: unknown;
+    try {
+      result = await this.call(
+        RPC_METHODS.inspect,
+        { task_id: taskId, include_session_metadata: true },
+        signal,
+      );
+    } catch (error) {
+      // Retry this read only if metadata is unsupported or exceeds the response limit.
+      if (
+        !(error instanceof RpcError) ||
+        (error.code !== "invalid_request" && error.code !== "too_large")
+      )
+        throw error;
+      result = await this.call(
+        RPC_METHODS.inspect,
+        { task_id: taskId },
+        signal,
+      );
+    }
     const {
       model_tier: _tier,
       usage_totals: _usage,
@@ -293,11 +294,7 @@ export class MarsClient {
       context_rows: _context,
       context_map: _map,
       ...task
-    } = validate(
-      InspectResultSchema,
-      await this.readTasks(RPC_METHODS.inspect, { task_id: taskId }, signal),
-      "task",
-    );
+    } = validate(InspectResultSchema, result, "task");
     return this.checkTask(task, taskId);
   }
 

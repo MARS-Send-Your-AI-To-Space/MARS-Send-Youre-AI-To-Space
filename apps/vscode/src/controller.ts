@@ -529,12 +529,17 @@ export class WorkbenchController {
         this.generation++;
         this.selection = undefined;
       } else {
-        this.replaceTask(fresh);
-        if (!this.poller && !TERMINAL.includes(fresh.status))
+        // Keep the list compact. Only a selected paused task needs recovery metadata.
+        if (fresh.status === "paused") {
+          await this.reloadSelected();
+          if (this.selection !== selected || !this.client) return;
+          if (selected.task.revision < fresh.revision) this.replaceTask(fresh);
+        } else this.replaceTask(fresh);
+        if (!this.poller && !TERMINAL.includes(selected.task.status))
           this.startPolling(selected.generation, fresh.task_id);
         // Another client may have restored or changed the candidate without
         // touching the task; a finished task's verdict is always re-asked.
-        else if (TERMINAL.includes(fresh.status))
+        else if (TERMINAL.includes(selected.task.status))
           void this.loadVerification(fresh.task_id);
       }
     }

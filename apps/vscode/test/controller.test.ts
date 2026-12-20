@@ -299,6 +299,8 @@ describe("task lifecycle", () => {
       type: "selectTask",
       taskId: "task-1",
     });
+    await ctx.controller.refresh();
+    expect(ctx.last().selected?.task.recovery).toBe("review_required");
     ctx.answer.value = false;
     await ctx.controller.resume("task-1");
     expect(ctx.confirms[0]?.detail).toContain("external actions");

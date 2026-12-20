@@ -42,21 +42,26 @@ describe("MarsClient", () => {
     expect(server.calls[2]?.context?.request_id).toBe("req-2");
   });
 
-  test("requests recovery metadata but can still read a legacy server", async () => {
+  test("keeps history compact and falls back on legacy or oversized inspection", async () => {
     const { client, server } = await connected();
     const task = makeTask();
-    for (const method of ["tasks.list", "tasks.inspect"]) {
-      server.on(method, (params) => {
-        if ("include_session_metadata" in params)
-          throw new RpcError("protocol", "Unknown field", "invalid_request");
-        return method === "tasks.list" ? [task] : task;
-      });
-    }
+    server.on("tasks.list", (params) => {
+      if ("include_session_metadata" in params)
+        throw new RpcError("protocol", "Response too large", "too_large");
+      return [task];
+    });
     expect(await client.list()).toEqual([task]);
-    expect(await client.inspect(task.task_id)).toEqual(task);
+    for (const code of ["invalid_request", "too_large"]) {
+      server.on("tasks.inspect", (params) => {
+        if ("include_session_metadata" in params)
+          throw new RpcError("protocol", "Metadata not available", code);
+        return task;
+      });
+      expect(await client.inspect(task.task_id)).toEqual(task);
+    }
     expect(
       server.calls.slice(1).map((call) => call.params.include_session_metadata),
-    ).toEqual([true, undefined, true, undefined]);
+    ).toEqual([undefined, true, undefined, true, undefined]);
   });
 
   test("refuses task calls before describe", async () => {
