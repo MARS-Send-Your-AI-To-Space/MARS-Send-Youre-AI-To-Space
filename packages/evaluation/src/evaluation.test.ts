@@ -67,17 +67,19 @@ async function runnerFixture(
 ) {
   const root = await mkdtemp(join(tmpdir(), "mars-eval-"));
   const python = await fakeVenv(root, probe);
+  const pidfile = join(root, "pids");
   const runner = createHarborRunner({
     pythonPath: python,
     harborPath: FAKE_HARBOR,
     agentPythonPath: join(FIXTURES, "..", "python"),
     jobsDir: join(root, "jobs"),
     dockerPath: null,
-    env: { PATH: process.env.PATH, ...env },
+    env: { PATH: process.env.PATH, FAKE_HARBOR_PIDFILE: pidfile, ...env },
   });
   return {
     root,
     runner,
+    pidfile,
     cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
@@ -548,28 +550,31 @@ test("runner argv matches conditions across arms and never carries key values", 
   }
 });
 
+async function waitForHarbor(pidfile: string) {
+  const deadline = performance.now() + 5000;
+  while (!(await Bun.file(pidfile).exists())) {
+    if (performance.now() >= deadline) throw new Error("Harbor did not start");
+    await Bun.sleep(10);
+  }
+}
+
+async function expectHarborReaped(pidfile: string) {
+  const pids = (await readFile(pidfile, "utf8")).trim().split(" ").map(Number);
+  expect(pids).toHaveLength(2);
+  for (const pid of pids) {
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  }
+}
+
 test("runner kills the whole Harbor process group on deadline", async () => {
   const manifest = await sampleManifest();
-  const f = await runnerFixture(GOOD_PROBE, {
-    FAKE_HARBOR_MODE: "hang",
-    FAKE_HARBOR_PIDFILE: "",
-  });
-  const pidfile = join(f.root, "pids");
-  const runner = createHarborRunner({
-    pythonPath: await fakeVenv(f.root, GOOD_PROBE),
-    harborPath: FAKE_HARBOR,
-    agentPythonPath: join(FIXTURES, "..", "python"),
-    jobsDir: join(f.root, "jobs"),
-    dockerPath: null,
-    env: {
-      PATH: process.env.PATH,
-      FAKE_HARBOR_MODE: "hang",
-      FAKE_HARBOR_PIDFILE: pidfile,
-    },
-  });
+  const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
   try {
     const started = Date.now();
-    const outcome = await runner.run({
+    const outcome = await f.runner.run({
       manifest,
       arm: "baseline",
       tasks: ["regex-log"],
@@ -581,43 +586,56 @@ test("runner kills the whole Harbor process group on deadline", async () => {
     expect(outcome.killed).toBe("deadline");
     expect(outcome.exit_code).toBeNull();
     expect(Date.now() - started).toBeLessThan(15_000);
-    const pids = (await readFile(pidfile, "utf8"))
-      .trim()
-      .split(" ")
-      .map(Number);
-    expect(pids).toHaveLength(2);
-    for (const pid of pids) {
-      expect(pid).toBeGreaterThan(0);
-      expect(() => process.kill(pid, 0)).toThrow(
-        expect.objectContaining({ code: "ESRCH" }),
-      );
-    }
+    await expectHarborReaped(f.pidfile);
   } finally {
     await f.cleanup();
   }
 }, 20_000);
 
-test("runner honours cancellation from the spawn callback", async () => {
+test(
+  "runner honours cancellation via AbortSignal",
+  () => checkCancellation("running"),
+  20_000,
+);
+
+test(
+  "runner honours cancellation from the spawn callback",
+  () => checkCancellation("spawn"),
+  20_000,
+);
+
+async function checkCancellation(when: "spawn" | "running") {
   const manifest = await sampleManifest();
   const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
   try {
     const controller = new AbortController();
-    const outcome = await f.runner.run({
+    const outcome = f.runner.run({
       manifest,
       arm: "baseline",
       tasks: ["regex-log"],
       repeats: 1,
       jobName: "cancel",
-      deadlineMs: Date.now() + 1500,
+      deadlineMs: Date.now() + 10_000,
       maxConcurrency: 1,
       signal: controller.signal,
-      onSpawn: () => controller.abort(),
+      onSpawn: () => {
+        if (when === "spawn") controller.abort();
+      },
     });
-    expect(outcome.killed).toBe("cancelled");
+    if (when === "running") {
+      try {
+        await Promise.race([waitForHarbor(f.pidfile), outcome]);
+      } finally {
+        controller.abort();
+        await outcome;
+      }
+      await expectHarborReaped(f.pidfile);
+    }
+    expect((await outcome).killed).toBe("cancelled");
   } finally {
     await f.cleanup();
   }
-}, 20_000);
+}
 
 test("a throwing spawn observer cannot leave Harbor running", async () => {
   const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
@@ -812,16 +830,12 @@ test("evaluation service cancel kills a running Harbor job and records cancelled
     );
     const job = await service.submitComparison(context, ref, manifest.budget);
     try {
-      const deadline = performance.now() + 5000;
-      while (!(await Bun.file(pidfile).exists())) {
-        if (performance.now() >= deadline)
-          throw new Error("Harbor did not start");
-        await Bun.sleep(10);
-      }
+      await waitForHarbor(pidfile);
     } finally {
       await service.cancel(context, job.job_id);
       await service.settled(job.job_id);
     }
+    await expectHarborReaped(pidfile);
     expect((await service.inspect(context, job.job_id)).status).toBe(
       "cancelled",
     );
