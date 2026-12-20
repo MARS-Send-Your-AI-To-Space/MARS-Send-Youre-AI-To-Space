@@ -91,6 +91,19 @@ test("a case-only patch move never journals an existing file as newly added", as
     const ws = fx.workspace;
     const tree = await fx.provider.workspacePath(context, ws);
     const aliases = existsSync(join(tree, "TRACKED.txt"));
+    if (aliases) {
+      const artifact = await putText(fx, "new");
+      for (const path of ["NEW/b", "NEW"]) {
+        await expect(
+          fx.provider.commitPatch(context, ws, [
+            { path: "new/a", artifact },
+            { path, artifact },
+          ]),
+        ).rejects.toThrow();
+        expect(existsSync(join(tree, "new"))).toBe(false);
+        expect(await fx.provider.inspect(context, ws.workspace_id)).toEqual(ws);
+      }
+    }
     const move = fx.provider.commitPatch(context, ws, [
       { path: "tracked.txt", artifact: null },
       { path: "TRACKED.txt", artifact: await putText(fx, "new") },

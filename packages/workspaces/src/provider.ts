@@ -71,6 +71,7 @@ import {
   snapshotTree,
   type TreeFile,
   type TreeSnapshot,
+  treeDigest,
   type WorkspaceLimits,
 } from "./tree";
 import type {
@@ -449,6 +450,7 @@ export async function createLocalWorkspaceProvider(
       undo: (priorPath: string) => Promise<void>;
       phaseHook?: () => void | Promise<void>;
       patch?: PatchJournal;
+      expectedDigest?: string;
     },
   ): Promise<void> => {
     const priorPath = join(
@@ -477,6 +479,8 @@ export async function createLocalWorkspaceProvider(
       applied = true;
       await mutation.phaseHook?.();
       const after = await treeSnapshot(current, true, false);
+      if (mutation.expectedDigest && mutation.expectedDigest !== after.digest)
+        throw new IntegrityError("Workspace does not match the planned patch");
       updateUnsupportedSkipped(current, after);
       current.counter += 1;
       current.tree_digest = after.digest;
@@ -1029,6 +1033,7 @@ export async function createLocalWorkspaceProvider(
         }
         await commitTreeMutation(current, {
           patch,
+          expectedDigest: treeDigest(plan.files, plan.directories),
           apply: async (stage) => {
             await mkdir(stage, { mode: 0o700 });
             for (const [i, file] of plan.writes.entries())
@@ -1912,10 +1917,15 @@ async function rollbackPatch(
     else created.push(dir);
   }
   for (const path of patch.added) {
-    if (!missing.has(dirname(path)))
-      await rm(await safe(path), { force: true });
+    if (missing.has(dirname(path))) continue;
+    const absolute = await safe(path);
+    if (!(await isRealDirectory(absolute))) await rm(absolute, { force: true });
   }
-  for (const dir of created.reverse()) await rmdir(await safe(dir));
+  // Two new names may have resolved to the same directory.
+  for (const dir of created.reverse()) {
+    const absolute = await safe(dir);
+    if (await isRealDirectory(absolute)) await rmdir(absolute);
+  }
   for (const [i, path] of patch.prior.entries()) {
     const backup = join(stage, `old-${i}`);
     if (await pathExists(backup)) await rename(backup, await safe(path));
