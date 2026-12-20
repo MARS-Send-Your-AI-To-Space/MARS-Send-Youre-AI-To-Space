@@ -1751,6 +1751,9 @@ export async function createWorkbenchHost(
       return result;
     };
     return {
+      readHooks: Boolean(
+        options.conventions?.hooks && approvals.execute && options.canExecute,
+      ),
       ...(includeSearch && options.workspace.search
         ? {
             grep: (request: Parameters<NonNullable<RuntimeTools["grep"]>>[0]) =>

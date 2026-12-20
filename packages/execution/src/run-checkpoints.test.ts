@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { type CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { runCheckpoints } from "./run-checkpoints";
 
-function fixture() {
+function fixture(readHooks = false) {
   const manager = SessionManager.inMemory();
   const abort = new AbortController();
   const open = (ids?: string[]) =>
@@ -10,6 +10,7 @@ function fixture() {
       manager,
       ids ? { steeringIds: ids, reviewedInterruption: false } : undefined,
       {
+        readHooks,
         abort: (error) => abort.abort(error),
         check: async () => abort.signal.throwIfAborted(),
       },
@@ -141,6 +142,21 @@ test("ordinary pause with a new instruction can repeat an earlier command", asyn
   next.begin();
   await f.invoke(next, "cmd2", { argv: ["build"] });
   expect(f.calls()).toBe(2);
+});
+
+test("only hooked reads and searches need replay protection", async () => {
+  for (const hooks of [true, false]) {
+    const f = fixture(hooks);
+    const first = f.open();
+    first.begin();
+    await f.invoke(first, "read", { path: "a" }, "mars_read");
+    await f.invoke(first, "grep", { pattern: "b" }, "mars_grep");
+    const resumed = f.open([]);
+    resumed.begin();
+    await f.invoke(resumed, "read2", { path: "a" }, "mars_read");
+    await f.invoke(resumed, "grep2", { pattern: "b" }, "mars_grep");
+    expect(f.calls()).toBe(hooks ? 2 : 4);
+  }
 });
 
 test("invalid receipts cannot authorize another execution", () => {

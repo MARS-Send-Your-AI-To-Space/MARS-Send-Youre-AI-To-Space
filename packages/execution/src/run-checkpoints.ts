@@ -44,6 +44,7 @@ export function runCheckpoints(
   manager: SessionManager,
   resume: RunResume | undefined,
   lifecycle: {
+    readHooks: boolean;
     abort(error: unknown): void;
     check(signal?: AbortSignal): Promise<void>;
   },
@@ -168,7 +169,10 @@ export function runCheckpoints(
       return manager.appendCustomEntry("mars.run_end", status);
     },
     wrap(tool: CustomTool): CustomTool {
-      if (readOnly.has(tool.name)) return tool;
+      const hookedRead =
+        lifecycle.readHooks &&
+        (tool.name === "mars_read" || tool.name === "mars_grep");
+      if (readOnly.has(tool.name) && !hookedRead) return tool;
       return {
         ...tool,
         async execute(call, params, update, context, signal) {
@@ -183,7 +187,9 @@ export function runCheckpoints(
             // about a workspace that may have changed since the interruption.
             return {
               isError:
-                tool.name === "mars_execute" || tool.name === "mars_verify",
+                hookedRead ||
+                tool.name === "mars_execute" ||
+                tool.name === "mars_verify",
               content: [
                 {
                   type: "text",

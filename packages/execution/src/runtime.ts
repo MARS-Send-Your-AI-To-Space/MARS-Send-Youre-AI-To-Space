@@ -320,6 +320,8 @@ const ledgerSchema = z
   .strict();
 
 export interface RuntimeTools {
+  /** Reads and searches may dispatch approved repository hooks. */
+  readHooks?: boolean;
   remove?(path: string): Promise<void>;
   grep?(request: WorkspaceSearchRequest): Promise<WorkspaceSearchResult>;
   read(
@@ -1200,6 +1202,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       );
     }
     checkpoints = runCheckpoints(manager, options.resume, {
+      readHooks: options.tools.readHooks === true,
       abort: (error) => controller.abort(error),
       check: (signal) => checkTool(null, signal),
     });
