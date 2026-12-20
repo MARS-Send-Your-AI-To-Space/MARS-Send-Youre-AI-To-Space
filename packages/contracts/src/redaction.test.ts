@@ -116,6 +116,17 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("quoted scripts preserve commands and URLs preserve query parameters", () => {
+  for (const line of [
+    "bash -c 'export PASSWORD=inert && echo done'",
+    'sh -c "PASSWORD=inert;echo done"',
+    'curl "https://example.test/?x=1&password=inert&mode=debug"',
+  ]) {
+    const command = "$ " + line;
+    expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
+  }
+});
+
 test("shell comment punctuation never consumes the following command", () => {
   for (const comment of ["# don't share", 'echo done # avoid "printing']) {
     const script =

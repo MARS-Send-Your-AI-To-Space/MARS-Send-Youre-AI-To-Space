@@ -180,13 +180,17 @@ function inShellFence(text: string, offset: number) {
 // an unquoted separator ends the assignment, not one inside a segment.
 function shellWordEnd(text: string, lineStart: number, start: number) {
   let quote = "";
+  let script = "";
   let i = lineStart;
   let enclosing = false;
   let depth = 0;
   for (; i < text.length; i++) {
     if (i === start) enclosing = !!quote;
     const ch = text.charAt(i);
-    if (ch === "\\" && quote !== "'") i++;
+    if (ch === script) {
+      if (i >= start) break;
+      script = "";
+    } else if (ch === "\\" && quote !== "'") i++;
     else if (quote) {
       if (ch === quote) {
         // Preserve the enclosing argument's closing quote.
@@ -205,8 +209,15 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
         : text.charAt(end - 1) === "\r"
           ? end - 1
           : end;
-    } else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
-    else if (i >= start) {
+    } else if (ch === "'" || ch === '"' || ch === "`") {
+      if (
+        i < start &&
+        !script &&
+        /\b(?:bash|sh|zsh|ksh)\s+-\w*c\s+$/.test(text.slice(lineStart, i))
+      )
+        script = ch;
+      else quote = ch;
+    } else if (i >= start) {
       if (ch === "(") depth++;
       else if (ch === ")" && depth) depth--;
       else if (!depth && /[\s;&|<>()]/.test(ch)) break;
@@ -294,6 +305,7 @@ function maskBlock(text: string) {
       value !== MASK &&
       /^[\w -]+=$/i.test(prefix) &&
       /(?:^|[\s'";&|()])\w*$/.test(line) &&
+      !/\?[^\s'"]*&[\w-]*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
       const end = shellWordEnd(text, match.index - line.length, next);
