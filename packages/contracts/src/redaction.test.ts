@@ -84,6 +84,21 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("shell password words include concatenated and escaped segments", () => {
+  for (const word of [
+    'first"; inert-tail"',
+    "first' && inert-tail'",
+    "'first'inert-tail",
+    "first\\ inert-tail",
+    'first" && token=second inert-tail"last',
+  ]) {
+    for (const prompt of ["$ ", "```bash\n"]) {
+      const command = prompt + "export DB_PASSWORD=" + word + " && npm start";
+      expect(redactSecrets(command)).toBe(command.replace(word, "[redacted]"));
+    }
+  }
+});
+
 test("shell operators after a password preserve commands but not later credentials", () => {
   for (const separator of ["; ", " && ", " || ", " | ", " & "]) {
     const command =

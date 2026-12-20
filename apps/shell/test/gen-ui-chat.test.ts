@@ -74,6 +74,7 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
     "```bash\nexport PASSWORD=opaque-tail && npm start\n```",
     "~~~ sh\nexport PASSWORD=opaque-tail && npm start\n~~~",
     "$ export PASSWORD=opaque-tail && npm start",
+    '```bash\nexport PASSWORD=first"; opaque-tail" && npm start\n```',
     'Password:\n "token=first opaque-tail"\n',
     "PASSWORD=\r\n\r\n 'token=first opaque-tail'\n",
     "TOKEN:\r\n \r\ntoken = opaque-tail\n",

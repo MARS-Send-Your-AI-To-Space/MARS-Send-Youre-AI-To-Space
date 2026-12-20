@@ -166,6 +166,22 @@ function inShellFence(text: string, offset: number) {
   return shellFence.test(line);
 }
 
+// A shell word can concatenate bare, escaped and quoted segments. Only
+// an unquoted separator ends the assignment, not one inside a segment.
+function shellWordEnd(text: string, start: number) {
+  let quote = "";
+  let i = start;
+  for (; i < text.length; i++) {
+    const ch = text.charAt(i);
+    if (ch === "\\" && quote !== "'") i++;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
+    else if (/[\s;&|<>]/.test(ch)) break;
+  }
+  return Math.min(i, text.length);
+}
+
 function maskAssignments(text: string) {
   let out = "";
   let cursor = 0;
@@ -213,6 +229,22 @@ function maskAssignments(text: string) {
       continue;
     }
     const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
+    const line = text.slice(
+      text.lastIndexOf("\n", match.index - 1) + 1,
+      match.index,
+    );
+    if (
+      value !== MASK &&
+      /^[\w -]+=$/i.test(prefix) &&
+      /(?:^|\s)[\w]*$/.test(line) &&
+      (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
+    ) {
+      const end = shellWordEnd(text, next);
+      const wrapper = end === cursor ? quote : "";
+      out += prefix + wrapper + MASK + wrapper;
+      fields.lastIndex = cursor = end;
+      continue;
+    }
     out += prefix + quote + MASK + quote;
     if (
       !quote &&
@@ -221,10 +253,6 @@ function maskAssignments(text: string) {
     ) {
       // Punctuation alone cannot end a plain-text passphrase. A closing
       // delimiter is meaningful only within a mapping or quoted example.
-      const line = text.slice(
-        text.lastIndexOf("\n", match.index - 1) + 1,
-        match.index,
-      );
       const mapping = line.lastIndexOf("{") > line.lastIndexOf("}");
       const quoted = (line.match(/["\x60]/g)?.length ?? 0) % 2 === 1;
       if (/[?&]/.test(text.charAt(match.index - 1)))
@@ -235,14 +263,6 @@ function maskAssignments(text: string) {
       else if (quoted) tailBoundary = /[\r\n"\\\x60]|[ \t][\w.-]+[ \t]*[:=]/;
       else if (/(?:^|[\s(])'[^']*$/.test(line))
         tailBoundary = /[\r\n']|[ \t][\w.-]+[ \t]*[:=]/;
-      // In dotenv even "export" and shell punctuation can be data.
-      // Only split commands in an explicit shell context.
-      else if (
-        prefix.includes("=") &&
-        (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
-      )
-        tailBoundary =
-          /[\r\n]|[ \t][\w.-]+[ \t]*[:=]|[ \t]?(?:;|&&?|\|\|?)(?=[ \t]+\S)/;
       else tailBoundary = /[\r\n]|[ \t][\w.-]+[ \t]*[:=]/;
     }
   }
