@@ -330,6 +330,18 @@ export function compactRequest(
       break;
     }
   }
+  // One oversized log need not force every parallel result into an excerpt.
+  for (const { selected, original } of newestFirst) {
+    if (!selected || selected === original || selected.length < 2) continue;
+    for (const [i, preview] of selected.entries()) {
+      const result = original[i];
+      if (result?.role !== "tool" || result === preview) continue;
+      const extra = jsonBytes(result) - jsonBytes(preview);
+      if (extra > remaining) continue;
+      selected[i] = result;
+      remaining -= extra;
+    }
+  }
   let reads = 0;
   for (const group of newestFirst) {
     if (group.note?.kind !== "read" || group.selected) continue;

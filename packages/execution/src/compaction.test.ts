@@ -262,6 +262,55 @@ test("a tight file read can shrink to a short excerpt or an explicit omission", 
   }
 });
 
+test("shortening a parallel command log preserves a file that fits", () => {
+  const read: ChatMessage = {
+    role: "tool",
+    tool_call_id: "read",
+    content: `${"a".repeat(250)}needed anchor${"z".repeat(250)}`,
+  };
+  const log: ChatMessage = {
+    role: "tool",
+    tool_call_id: "test",
+    content: JSON.stringify({
+      exit_code: 1,
+      stdout: `FAIL invoice\n${"error ".padEnd(190, "x").concat("\n").repeat(100)}`,
+      stderr: "",
+    }),
+  };
+  for (const results of [
+    [read, log],
+    [log, read],
+  ]) {
+    const messages: ChatMessage[] = [
+      ...prompt,
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "read", name: "mars_read", arguments: { path: "invoice.ts" } },
+          {
+            id: "test",
+            name: "mars_execute",
+            arguments: { argv: ["bun", "test"] },
+          },
+        ],
+      },
+      ...results,
+    ];
+    const compact = ChatRequestSchema.parse(compactRequest({ messages }, 1100));
+    expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThanOrEqual(
+      1100,
+    );
+    expect(compact.messages.slice(0, 3)).toEqual(messages.slice(0, 3));
+    expect(compact.messages[3 + results.indexOf(read)]).toEqual(read);
+    expect(compact.messages[3 + results.indexOf(log)]).toMatchObject({
+      role: "tool",
+      tool_call_id: "test",
+      content: expect.stringContaining("FAIL invoice"),
+    });
+  }
+});
+
 test("a preview that repeats diagnostics cannot evict another failure", () => {
   const lint = execute("lint", 1, "FAIL lint", ["bun", "lint"]);
   const tests = execute("test", 1, `${"error ".padEnd(115, "x")}\n`.repeat(6));
