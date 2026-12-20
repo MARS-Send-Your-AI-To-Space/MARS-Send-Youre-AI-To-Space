@@ -35,20 +35,29 @@ export function renderCodeDiff(
   doc: ShellDocument,
   { file, before, after }: Props<"CodeDiff">,
 ) {
-  const patch = createPatch(file, before, after, undefined, undefined, {
-    context: 3,
-    headerOptions: OMIT_HEADERS,
-  });
-  const showCR =
-    patch.includes("\r") &&
-    [before, after].some((text) => /(?<!\r)\n|\r(?!\n)/.test(text));
-  const lines =
-    before === after
-      ? []
-      : patch
-          .replaceAll("\r", showCR ? "␍" : "")
-          .split("\n")
-          .slice(0, -1);
+  const endings = new Set(
+    [before, after].flatMap((text) => text.match(/\r\n?|\n/g) ?? []),
+  );
+  // jsdiff splits on LF. Keep mixed endings distinct from literal marker text.
+  const normalize = (text: string) =>
+    endings.size > 1
+      ? text
+          .replaceAll("␍", "␍␍")
+          .replaceAll("\r\n", "␍\n")
+          .replaceAll("\r", "␍ (no LF)\n")
+      : text.replace(/\r\n?/g, "\n");
+  const patch = createPatch(
+    file,
+    normalize(before),
+    normalize(after),
+    undefined,
+    undefined,
+    {
+      context: 3,
+      headerOptions: OMIT_HEADERS,
+    },
+  );
+  const lines = before === after ? [] : patch.split("\n").slice(0, -1);
   return h(
     doc,
     "div",
@@ -67,8 +76,14 @@ export function renderCodeDiff(
     lines.length
       ? diffBlock(doc, file, lines)
       : h(doc, "p", { class: "gen-note" }, "No changes"),
-    showCR
-      ? h(doc, "p", { class: "gen-note" }, "␍ marks a carriage return.")
+    endings.size > 1 && patch.includes("␍")
+      ? h(
+          doc,
+          "p",
+          { class: "gen-note" },
+          "␍ marks a carriage return.",
+          patch.includes("␍␍") ? " Literal ␍ characters are doubled." : null,
+        )
       : null,
   );
 }

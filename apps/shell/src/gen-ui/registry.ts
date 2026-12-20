@@ -22,8 +22,8 @@ const code = z
   .max(8_000)
   .refine(
     (text) =>
-      text.replace(/\n$/, "").split("\n", MAX_CODE_LINES + 1).length <=
-      MAX_CODE_LINES,
+      text.replace(/(?:\r\n?|\n)$/, "").split(/\r\n?|\n/, MAX_CODE_LINES + 1)
+        .length <= MAX_CODE_LINES,
   );
 function summaryFits(props: object, snippets: (string | undefined)[]) {
   return (

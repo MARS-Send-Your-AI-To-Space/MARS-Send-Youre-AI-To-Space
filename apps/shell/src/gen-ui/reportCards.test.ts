@@ -72,6 +72,42 @@ test("CodeDiff makes a change in line endings visible in either direction", () =
   }
 });
 
+test("CodeDiff treats bare CR as a line ending, including at EOF", () => {
+  const root = render(
+    block("CodeDiff", {
+      file: "f",
+      before: "same\rold\r",
+      after: "same\rnew\rextra\r",
+    }),
+  );
+  expect(root.textContent).toContain("+2−1");
+  expect(findAll(root, (el) => el.tagName === "PRE")[0]?.textContent).toBe(
+    "@@ -1,2 +1,3 @@\n same\n-old\n+new\n+extra\n",
+  );
+});
+
+test("CodeDiff distinguishes bare CR, CRLF and LF within the same hunk", () => {
+  const root = render(
+    block("CodeDiff", {
+      file: "f",
+      before: "one\rtwo\r\nthree\n",
+      after: "one\r\ntwo\nthree\r",
+    }),
+  );
+  expect(root.textContent).toContain("+3−3");
+  expect(findAll(root, (el) => el.tagName === "PRE")[0]?.textContent).toBe(
+    "@@ -1,3 +1,3 @@\n-one␍ (no LF)\n-two␍\n-three\n+one␍\n+two\n+three␍ (no LF)\n",
+  );
+});
+
+test("CodeDiff does not mistake a literal marker for a line ending", () => {
+  const root = render(
+    block("CodeDiff", { file: "f", before: "x␍\n", after: "x\r\n" }),
+  );
+  expect(root.textContent).toContain("-x␍␍\n+x␍\n");
+  expect(root.textContent).toContain("Literal ␍ characters are doubled.");
+});
+
 test("CodeDiff preserves blank lines, empty sides and final newline markers", () => {
   for (const [before, after, expected] of [
     ["", "  x\n\n", "+  x\n+\n"],
@@ -140,17 +176,20 @@ test("TestResults accepts zero duration and failures without captured output", (
   expect(findAll(root, (el) => el.tagName === "DETAILS")).toHaveLength(1);
 });
 
-test("a full 200-line replacement renders, but a larger one falls back to raw data", () => {
-  const before = "old\n".repeat(200);
-  const after = "new\n".repeat(200);
-  expect(
-    render(block("CodeDiff", { ...diff, before, after })).textContent,
-  ).toContain("+200−200");
-  expect(
-    render(block("CodeDiff", { ...diff, before, after: `${after}extra` }))
-      .textContent,
-  ).toContain("View Raw Data");
-});
+test.each(["\n", "\r\n", "\r"])(
+  "CodeDiff enforces the 200-line limit with %j endings",
+  (ending) => {
+    const before = `old${ending}`.repeat(200);
+    const after = `new${ending}`.repeat(200);
+    expect(
+      render(block("CodeDiff", { ...diff, before, after })).textContent,
+    ).toContain("+200−200");
+    expect(
+      render(block("CodeDiff", { ...diff, before, after: `${after}extra` }))
+        .textContent,
+    ).toContain("View Raw Data");
+  },
+);
 
 test("both cards are prompt-visible, read-only and reject decision replay", () => {
   const prompt = buildGenUISystemPrompt();
