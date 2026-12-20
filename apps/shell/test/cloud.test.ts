@@ -207,6 +207,18 @@ function seedLegacyHistory(path: string, chat: AssistantSession) {
   }
 }
 
+function storedChats(path: string): AssistantSession[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return db
+      .prepare("SELECT data FROM chats")
+      .all()
+      .map((row) => JSON.parse(String(row.data)));
+  } finally {
+    db.close();
+  }
+}
+
 test("sync scrubs legacy SQLite chats on every save without forking or rewriting the local prefix", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mars-legacy-"));
   const workspace = createHash("sha256").update("project").digest("hex");
@@ -319,17 +331,9 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     revision++;
     expect((await cloud({ action: "sync" })).forks).toEqual([]);
     expect(writes).toHaveLength(2);
-    const stored = new DatabaseSync(path);
-    try {
-      const rows = stored.prepare("SELECT data FROM chats").all();
-      expect(rows).toHaveLength(1);
-      expect(JSON.parse(String(rows[0]?.data))).toEqual({
-        ...local,
-        messages: [...local.messages, ...more],
-      });
-    } finally {
-      stored.close();
-    }
+    expect(storedChats(path)).toEqual([
+      { ...local, messages: [...local.messages, ...more] },
+    ]);
     const [reloaded] = await readHistory(path);
     if (!reloaded) throw new Error("Missing local history");
     const updated = {
@@ -398,7 +402,7 @@ test("a second legacy device without a provider key honors the first device's ma
     ]);
     expect(JSON.stringify(chats)).not.toContain("canary");
     expect(await mergeHistory(second, chats)).toEqual({ chats, forks: [] });
-    expect(await readHistory(second)).toEqual([legacy]);
+    expect(storedChats(second)).toEqual([legacy]);
     expect(await mergeHistory(second, [])).toEqual({ chats, forks: [] });
     const [shared] = chats;
     if (!shared) throw new Error("Expected shared chat");
@@ -437,7 +441,7 @@ test("distinct unmasked offline turns remain separate when their cloud text coll
     const { chats, forks } = await mergeHistory(path, [remote]);
     expect(forks).toHaveLength(1);
     expect(JSON.stringify(chats)).not.toContain("canary");
-    const history = await readHistory(path);
+    const history = storedChats(path);
     expect(history.find((chat) => chat.id === forks[0]?.to)?.messages).toEqual(
       local.messages,
     );
@@ -514,6 +518,7 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("passphrase: multiple words with secret-canary"),
         ...turn("DB_PASSWORD=punctuation,part-canary"),
         ...turn("Password: <angle-canary>"),
+        ...turn("`Password: example} opaque-canary`"),
       ],
     };
     seedLegacyHistory(path, chat);
