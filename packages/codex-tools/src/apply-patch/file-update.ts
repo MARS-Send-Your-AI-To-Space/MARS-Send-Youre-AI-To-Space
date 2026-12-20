@@ -60,6 +60,16 @@ function locateReplacements(
   budget: SeekBudget,
 ): Replacement[] {
   const replacements: Replacement[] = [];
+  // A YAML scalar can contain arbitrary text, including code. Its header
+  // may be outside the hunk or the file may have no YAML extension.
+  const match = {
+    unique: true,
+    exact:
+      /\.ya?ml$/i.test(path) ||
+      originalLines.some((line) =>
+        /(?:^|[:?-][ \t]+)[|>][+\d-]{0,2}[ \t]*(?:#.*)?$/.test(line),
+      ),
+  };
   let lineIndex = 0;
   for (const [index, chunk] of chunks.entries()) {
     const retry = `Chunk ${index + 1}: re-read ${path} and retry with current, unique context.`;
@@ -70,7 +80,7 @@ function locateReplacements(
         lineIndex,
         false,
         budget,
-        true,
+        match,
       );
       if (idx === null) {
         throw new ReplacementError(
@@ -93,7 +103,7 @@ function locateReplacements(
       lineIndex,
       chunk.is_end_of_file,
       budget,
-      true,
+      match,
     );
     if (
       found === null &&
@@ -110,7 +120,7 @@ function locateReplacements(
         lineIndex,
         true,
         budget,
-        true,
+        match,
       );
     }
     if (found === null) {

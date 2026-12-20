@@ -612,6 +612,24 @@ describe("parser leniency", () => {
 });
 
 describe("safe patch retries", () => {
+  test.each([
+    ["config.yml", "message: |", "  hello  world", "  hello world"],
+    ["config.YAML", "message: >-", "  let  n = 1;", "  let n = 1;"],
+    ["config", "message: |2- # literal", "  one  two", "  one two"],
+  ])(
+    "requires exact YAML scalar contents in %s",
+    async (path, header, line, stale) => {
+      const original = { [path]: `${header}\n${line}\n` };
+      const fs = new MemoryFs(original);
+      const patch = (old: string) =>
+        `*** Begin Patch\n*** Update File: ${path}\n@@\n-${old}\n+  changed\n*** End Patch`;
+      expect((await applyPatch(patch(stale), fs)).ok).toBe(false);
+      expect(fs.snapshot()).toEqual(original);
+      expect((await applyPatch(patch(line), fs)).ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ [path]: `${header}\n  changed\n` });
+    },
+  );
+
   test.each(["call", "obj.call"])(
     "preserves blank context after compact %s arguments ahead of a spaced EOF call",
     async (call) => {
