@@ -3932,7 +3932,14 @@ test("coordinators delegate bounded children that run in private workspaces and 
   // checkout, mode included, and the proposal base is the coordinator's live
   // revision at seeding time rather than the one frozen when the runtime began.
   f.revision = "r2";
+  const remove = f.workspace.remove;
+  let replacementAlreadyWritten = false;
+  f.workspace.remove = async (...args) => {
+    replacementAlreadyWritten = f.writes.includes("src/Obsolete.ts");
+    await remove(...args);
+  };
   f.diffFiles = [
+    { path: "src/Obsolete.ts", status: "added", patch: "" },
     { path: "src/obsolete.ts", status: "deleted", patch: "" },
     {
       path: "src/feature.ts",
@@ -3963,6 +3970,8 @@ test("coordinators delegate bounded children that run in private workspaces and 
   expect(child.paid_models).toBe(false);
   expect(child.model_id).toEqual(expect.any(String));
   expect(f.removes).toEqual(["src/obsolete.ts"]);
+  expect(replacementAlreadyWritten).toBe(false);
+  expect(f.writes).toContain("src/Obsolete.ts");
   expect(f.writes).toContain("src/feature.ts");
   expect(f.writeModes.get("src/feature.ts")).toBe(true);
   expect(required(bindings[0]).base_revision).toBe("r2");

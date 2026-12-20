@@ -2144,16 +2144,18 @@ export async function createWorkbenchHost(
     } else {
       const parent = await options.workspace.reopen(context, launch.task_id);
       const changes = await options.workspace.diff(context, parent);
+      // Remove first: a case-only rename can alias its destination.
       for (const file of changes.files) {
-        if (file.status === "deleted") {
-          // A retry may have already removed this file before recording the seed.
-          await options.workspace
-            .remove(context, workspace, file.path)
-            .catch((error) => {
-              if (!(error instanceof WorkspaceNotFoundError)) throw error;
-            });
-          continue;
-        }
+        if (file.status !== "deleted") continue;
+        // A retry may have already removed this file before recording the seed.
+        await options.workspace
+          .remove(context, workspace, file.path)
+          .catch((error) => {
+            if (!(error instanceof WorkspaceNotFoundError)) throw error;
+          });
+      }
+      for (const file of changes.files) {
+        if (file.status === "deleted") continue;
         const executable = seededExecutable(file.patch);
         await options.workspace.write(
           context,
