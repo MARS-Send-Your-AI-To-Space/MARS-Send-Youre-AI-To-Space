@@ -6964,18 +6964,23 @@ test("mars_apply_patch stages against a fresh workspace revision and returns ret
   await api_start(api, "task", { read: true, write: true, execute: false });
   const session = required(f.sessions[0]);
   const patch = required(session.options.patch);
+  const mutations: string[] = [];
   await expect(
     patch.apply(
       "*** Begin Patch\n*** Add File: a\n+x\n*** Update File: b\n@@\n-stale\n+new\n*** End Patch",
+      (path) => mutations.push(path),
     ),
   ).rejects.toThrow(/hunk 2.*b.*retry/i);
   expect(batches).toEqual([]);
+  expect(mutations).toEqual([]);
   expect(
     await patch.apply(
       "*** Begin Patch\n*** Update File: a\n@@\n-checkpoint\n+changed\n*** Delete File: binary\n*** End Patch",
+      (path) => mutations.push(path),
     ),
   ).toContain("D binary");
   expect(batches).toEqual([["a", "binary"]]);
+  expect(mutations).toEqual(["a", "binary"]);
   expect(f.writes).toEqual([]);
   expect(f.removes).toEqual([]);
   session.finish("completed");
@@ -7093,14 +7098,17 @@ test("mars_apply_patch is declared only with read and write approval and writes,
   await api_start(api, "task", { read: true, write: true, execute: false });
   const writable = required(f.sessions[0]);
   const patch = required(writable.options.patch);
+  const mutations: string[] = [];
   await expect(
     patch.apply(
       "*** Begin Patch\n*** Add File: added.txt\n+new\n*** End Patch",
+      (path) => mutations.push(path),
     ),
   ).rejects.toThrow(
     "apply_patch failed at hunk 3: Failed to find expected lines in missing.txt:\nold\nInspect these changes before retrying:\nA added.txt\nD obsolete.txt",
   );
   expect(seen).toHaveLength(1);
+  expect(mutations).toEqual(["added.txt", "obsolete.txt"]);
   expect(f.writes).toEqual(["added.txt"]);
   expect(f.removes).toEqual(["obsolete.txt"]);
   writable.finish("completed");
