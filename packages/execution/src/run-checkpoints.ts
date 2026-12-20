@@ -142,20 +142,27 @@ export function runCheckpoints(
     }
   }
 
+  function restore() {
+    if (!continuing || newSteering.length) return;
+    if (pending.length)
+      return {
+        status: "paused" as const,
+        content: `${uncertain} Send steering instructions, then resume.`,
+      };
+    if (final?.content)
+      return {
+        status: "completed" as const,
+        content: final.content,
+        checkpoint_id: finished ?? final.id,
+      };
+  }
+
+  const restored = restore();
   let first = true;
   return {
+    restored,
     begin() {
-      if (first && continuing && pending.length && !newSteering.length)
-        return {
-          status: "paused" as const,
-          content: `${uncertain} Send steering instructions, then resume.`,
-        };
-      if (first && final?.content && !newSteering.length && continuing)
-        return {
-          status: "completed" as const,
-          content: final.content,
-          checkpoint_id: finished ?? final.id,
-        };
+      if (restored) return restored;
       if (first && continuing) {
         for (const [step] of pending)
           manager.appendCustomEntry("mars.receipt", { step, text: null });

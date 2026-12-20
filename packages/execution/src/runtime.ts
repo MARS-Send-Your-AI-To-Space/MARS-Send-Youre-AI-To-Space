@@ -995,6 +995,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     manager = SessionManager.create(cwd, stateDir);
     manager.appendCustomEntry("mars.binding", binding);
   }
+  const controller = new AbortController();
+  let checkpoints: ReturnType<typeof runCheckpoints>;
   let ledger: BudgetLedger;
   try {
     const previous = manager
@@ -1022,9 +1024,16 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ledger.deadline = Math.min(ledger.deadline, fixed);
     if (
       ledger.reserved_tokens > task.budget.max_tokens ||
-      exceedsUsd(ledger.reserved_usd, task.budget.max_usd) ||
-      Date.now() >= ledger.deadline
+      exceedsUsd(ledger.reserved_usd, task.budget.max_usd)
     )
+      throw new ExecutionLimitError();
+    checkpoints = runCheckpoints(manager, options.resume, {
+      readHooks: options.tools.readHooks === true,
+      abort: (error) => controller.abort(error),
+      check: (signal) => checkTool(null, signal),
+    });
+    // Publishing a durable answer or uncertainty pause dispatches no work.
+    if (!checkpoints.restored && Date.now() >= ledger.deadline)
       throw new ExecutionLimitError();
     // A resumed journal re-asserts its spend so the shared ledger never undercounts it.
     if (options.sessionFile)
@@ -1036,7 +1045,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     await manager.close();
     throw error;
   }
-  const controller = new AbortController();
   const authStorage = await AuthStorage.create(":memory:");
   const models = new ModelRegistry(authStorage);
   let observations = Promise.resolve();
@@ -1175,7 +1183,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ...(approvals.execute ? [executeTool(deps, options.tools)] : []),
   ];
   let created: Awaited<ReturnType<typeof createAgentSession>>;
-  let checkpoints: ReturnType<typeof runCheckpoints>;
   let mcp: Awaited<ReturnType<RuntimeMcp>> | undefined;
   let mcpClose: Promise<void> | undefined;
   const closeMcp = () => {
@@ -1190,7 +1197,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     { once: true },
   );
   try {
-    if (options.mcp && selected.capabilities.tools) {
+    if (!checkpoints.restored && options.mcp && selected.capabilities.tools) {
       mcp = await options.mcp(cwd, task.scope);
       const context: RequestContext = {
         schema_version: 1,
@@ -1201,11 +1208,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ...(await admittedMcpTools(deps, mcp, context, controller.signal)),
       );
     }
-    checkpoints = runCheckpoints(manager, options.resume, {
-      readHooks: options.tools.readHooks === true,
-      abort: (error) => controller.abort(error),
-      check: (signal) => checkTool(null, signal),
-    });
     await persistLedger(ledger);
     const model = models.find(providerId, selected.id);
     if (!model)
@@ -1326,6 +1328,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   }
   const deadlineTimer = setTimeout(
     () => {
+      if (checkpoints.restored) return;
       controller.abort(new ExecutionLimitError());
       void session.abort().catch(() => undefined);
       void options.tools.stop().catch(() => undefined);
