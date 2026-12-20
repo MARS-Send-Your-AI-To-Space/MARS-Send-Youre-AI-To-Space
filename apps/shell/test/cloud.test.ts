@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { TaskSchema } from "@mars/contracts";
 import fixture from "../fixtures/workbench.json";
+import { actionText } from "../src/gen-ui/useGenUIActions";
 import { openAccounts } from "../src/main/accounts";
 import { createAssistant } from "../src/main/assistant";
 import {
@@ -185,6 +187,269 @@ test("two offline devices converge on both branches of one chat after a revision
   } finally {
     gateway.stop(true);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Seed pre-redaction bytes, bypassing any present-day save/read filters.
+function seedLegacyHistory(path: string, chat: AssistantSession) {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(
+      "CREATE TABLE chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL)",
+    );
+    db.prepare("INSERT INTO chats (id, data) VALUES (?, ?)").run(
+      chat.id,
+      JSON.stringify(chat),
+    );
+  } finally {
+    db.close();
+  }
+}
+
+test("sync scrubs legacy SQLite chats on every save without forking or rewriting the local prefix", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mars-legacy-"));
+  const workspace = createHash("sha256").update("project").digest("hex");
+  const folder = join(directory, "assistant-history");
+  const path = join(folder, workspace + ".sqlite");
+  const user = { id: randomUUID(), email: "fixture@example.test" };
+  const configured = "opaque-canary";
+  let privateValues = [configured];
+  const interaction = {
+    messageIndex: 1,
+    action: {
+      componentId: "example",
+      event: "submit" as const,
+      payload: { values: { password: "form-canary", keep: true } },
+    },
+  };
+  const local: AssistantSession = {
+    id: randomUUID(),
+    title: "token=title-canary",
+    messages: [
+      { role: "user", content: "Keep this\ntoken=old-canary" },
+      { role: "assistant", content: "Authorization: Bearer reply-canary" },
+      { role: "user", content: actionText(interaction), interaction },
+      { role: "assistant", content: "Result: " + configured },
+    ],
+  };
+  let revision = 0;
+  let chats: AssistantSession[] = [];
+  const writes: string[] = [];
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const { pathname, searchParams } = new URL(req.url);
+      if (pathname === "/auth/v1/otp") return Response.json({});
+      if (pathname === "/auth/v1/verify")
+        return Response.json({
+          user,
+          access_token: "access",
+          refresh_token: "refresh",
+          expires_in: 3600,
+        });
+      if (pathname === "/rest/v1/mars_sessions")
+        return Response.json(
+          !revision || searchParams.get("revision") === `neq.${revision}`
+            ? []
+            : [{ revision, payload: { version: 1, chats, tasks: [] } }],
+        );
+      if (pathname === "/rest/v1/rpc/mars_save") {
+        const body = await req.text();
+        writes.push(body);
+        if (writes.length === 1) {
+          // Another device won the race with an unredacted v1 snapshot.
+          chats = [local];
+          revision++;
+          return Response.json(false);
+        }
+        chats = JSON.parse(body).snapshot.chats;
+        revision++;
+        return Response.json(true);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    await mkdir(folder);
+    seedLegacyHistory(path, local);
+    const cloud = await openCloud({
+      directory,
+      origin: gateway.url.origin,
+      publishableKey: "fixture",
+      workspace: () => ({ workspace: "project", privateValues }),
+      tasks: async () => [],
+    });
+    await cloud({ action: "email", email: user.email });
+    const state = await cloud({ action: "verify", code: "123456", workspace });
+    expect(state.message).toContain("Synced");
+    expect(writes).toHaveLength(2);
+    for (const body of writes) expect(body).not.toContain("canary");
+    const [remote] = chats;
+    if (!remote) throw new Error("Expected upload");
+    expect(remote.id).toBe(local.id);
+    expect(remote.title).toBe("token=[redacted]");
+    expect(remote.messages.map((m) => m.content)).toEqual([
+      "Keep this\ntoken=[redacted]",
+      "Authorization: [redacted]",
+      actionText({
+        ...interaction,
+        action: {
+          ...interaction.action,
+          payload: { values: { password: "[redacted]", keep: true } },
+        },
+      }),
+      "Result: [redacted]",
+    ]);
+    expect(remote.messages[2]?.interaction?.action.payload).toEqual({
+      values: { password: "[redacted]", keep: true },
+    });
+    expect((await cloud({ action: "sync" })).forks).toEqual([]);
+    expect(writes).toHaveLength(2);
+
+    privateValues = [];
+    const more = turn("From another device");
+    // JSONB may reorder form fields without changing the action text.
+    const action = remote.messages[2]?.interaction?.action;
+    if (action?.event !== "submit") throw new Error("Missing form submission");
+    action.payload.values = { keep: true, password: "[redacted]" };
+    chats = [{ ...remote, messages: [...remote.messages, ...more] }];
+    revision++;
+    expect((await cloud({ action: "sync" })).forks).toEqual([]);
+    expect(writes).toHaveLength(2);
+    const stored = new DatabaseSync(path);
+    try {
+      const rows = stored.prepare("SELECT data FROM chats").all();
+      expect(rows).toHaveLength(1);
+      expect(JSON.parse(String(rows[0]?.data))).toEqual({
+        ...local,
+        messages: [...local.messages, ...more],
+      });
+    } finally {
+      stored.close();
+    }
+    const [reloaded] = await readHistory(path);
+    if (!reloaded) throw new Error("Missing local history");
+    const updated = {
+      ...reloaded,
+      messages: [...reloaded.messages, ...turn("Follow up")],
+    };
+    expect(
+      await saveTurn(path, updated, local.messages.length + more.length),
+    ).not.toBeNull();
+    expect((await cloud({ action: "sync" })).forks).toEqual([]);
+    expect(writes).toHaveLength(3);
+    expect(writes[2]).not.toContain("canary");
+    expect(chats[0]?.messages.at(-2)?.content).toBe("Follow up");
+  } finally {
+    gateway.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("real offline branches sync once without leaking a clipped title or a rotated key", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-redacted-fork-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const prompt = "a".repeat(65) + " ghp_canary" + "x".repeat(25);
+    const key = "sk-" + "x".repeat(22) + ".suffix-canary";
+    const local = {
+      id: randomUUID(),
+      title: prompt.slice(0, 80),
+      messages: [...turn(prompt), ...turn("Use " + key)],
+    };
+    seedLegacyHistory(path, local);
+    const {
+      chats: [shared],
+    } = await mergeHistory(path, [], undefined, [key]);
+    if (!shared) throw new Error("Missing chat");
+    expect(shared.title).toBe("a".repeat(65) + " [redacted]");
+    expect(JSON.stringify(shared)).not.toContain("canary");
+    const left = { ...local, messages: [...local.messages, ...turn("Local")] };
+    const right = {
+      ...shared,
+      messages: [
+        ...shared.messages,
+        ...turn("Remote\npassword: remote-canary"),
+      ],
+    };
+    expect(await saveTurn(path, left, local.messages.length)).not.toBeNull();
+    const { chats, forks } = await mergeHistory(path, [right]);
+    expect(forks).toHaveLength(1);
+    expect(chats).toHaveLength(2);
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    const copy = chats.find((c) => c.id === forks[0]?.to);
+    expect(copy?.title).toBe("Offline copy · " + shared.title);
+    expect(copy?.messages.at(-2)?.content).toBe("Local");
+    expect(chats.find((c) => c.id === local.id)?.messages.at(-2)?.content).toBe(
+      "Remote\npassword: [redacted]",
+    );
+    expect((await mergeHistory(path, chats)).forks).toEqual([]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("legacy header values, multiline keys and escaped JSON are scrubbed as complete fields", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-legacy-fields-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const chat = {
+      id: randomUUID(),
+      title: "Credentials",
+      messages: [
+        ...turn('Cookie: session="cookie-canary"; Path=/'),
+        ...turn("Authorization: ApiKey header-canary"),
+        ...turn(
+          "password: -----BEGIN PRIVATE KEY-----\nkey-canary\n-----END PRIVATE KEY-----\nkeep",
+        ),
+        ...turn(String.raw`{\"token\":\"quoted-canary\"}`),
+      ],
+    };
+    seedLegacyHistory(path, chat);
+    const { chats } = await mergeHistory(path, []);
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    expect(chats[0]?.messages[4]?.content).toContain("keep");
+    expect(await mergeHistory(path, chats)).toEqual({ chats, forks: [] });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a legacy form label protects both its default and its opaque response field", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-legacy-form-"));
+  try {
+    const path = join(dir, "chats.sqlite");
+    const interaction = {
+      messageIndex: 1,
+      action: {
+        componentId: "example",
+        event: "submit" as const,
+        payload: { values: { input1: "reply-canary" } },
+      },
+    };
+    const form =
+      '<gen-ui name="ParameterForm" id="example">{"fields":[{"id":"input1","type":"text","label":"Password","value":"default-canary"}]}</gen-ui>';
+    seedLegacyHistory(path, {
+      id: randomUUID(),
+      title: "Form",
+      messages: [
+        { role: "user", content: "Configure" },
+        { role: "assistant", content: "Setup\n" + form },
+        { role: "user", content: actionText(interaction), interaction },
+        { role: "assistant", content: "Done" },
+      ],
+    });
+    const { chats } = await mergeHistory(path, []);
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    expect(chats[0]?.messages[1]?.content).toBe("Setup\n[redacted]");
+    expect(chats[0]?.messages[2]).toEqual({
+      role: "user",
+      content: "[redacted]",
+    });
+    expect(await mergeHistory(path, chats)).toEqual({ chats, forks: [] });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 

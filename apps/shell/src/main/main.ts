@@ -476,8 +476,9 @@ app.on("ready", async () => {
           directory,
           cipher: canStoreKey(safeStorage) ? safeStorage : undefined,
           workspace: () => {
-            const { workspace, signal } = managedDesktop.chatContext();
-            return { workspace, signal };
+            const { workspace, signal, privateValues } =
+              managedDesktop.chatContext();
+            return { workspace, signal, privateValues };
           },
           tasks: async () => {
             const result = await bridge.call("tasks.list", {

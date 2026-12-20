@@ -135,6 +135,10 @@ one library. Choose a different local profile and email for a separate library.
   unsent drafts aren't transferred. Requests and messages can include pasted
   code, sensitive text and bot instructions. The service can read this
   content; this is not end-to-end encryption.
+- Before uploading chats, MARS masks recognized credentials and configured
+  provider keys in titles, messages and form submissions, including in older
+  conversations. This leaves the original local history intact. Detection
+  is not exhaustive; don't paste secrets into chats or task requests.
 - Sync runs on connection, periodically while using the workspace, and via
   **Sync now**. Check Profile before switching devices. The shared library
   is bounded to 50 chats, 200 task summaries and about 8 MB. An exceeded
