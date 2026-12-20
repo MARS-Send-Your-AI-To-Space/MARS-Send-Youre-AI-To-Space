@@ -452,6 +452,13 @@ async function trialRegistry(state: string, settings: ModelSettings) {
   return loadModelRegistry({ cwd: state, home: state, env });
 }
 
+const reproductionHints = {
+  python: "Python package (python3 -B)",
+  javascript: "JavaScript module (node --jitless, CommonJS)",
+  c: "C library (gcc -std=c99 cJSON.c /tmp/test.c -I. -lm -o /tmp/test)",
+  perl: "Perl module (perl -Ilib -MYAML::Tiny)",
+} satisfies Record<RealBugTask["language"], string>;
+
 export async function runRealBugAgent(
   input: ModelSettings & {
     task: RealBugTask;
@@ -478,7 +485,7 @@ export async function runRealBugAgent(
   let executionFailures = 0;
   const instruction = [
     task.request,
-    "Edit the projected Python package in this workspace. Use mars_grep to find source, and use mars_execute with python3 -B to run your own reproduction if useful. Commands run offline in a read-only view of your latest source; use edit tools for changes. An independent behavioral test grades the resulting source.",
+    `Edit the projected ${reproductionHints[task.language]} in this workspace. Use mars_grep to find source and mars_execute to run your own reproduction if useful. Commands run offline in a read-only view of your latest source with a fresh writable /tmp per command; use edit tools for changes. An independent behavioral test grades the resulting source.`,
   ].join("\n\n");
   const session = await openRuntimeSession({
     task: {
@@ -534,6 +541,7 @@ export async function runRealBugAgent(
           arg.split(workspace).join("/workspace"),
         );
         const result = await runBugSandbox(workspace, remapped, {
+          language: task.language,
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(15_000),
@@ -581,6 +589,7 @@ type Verification = Awaited<ReturnType<typeof verifyRealBug>>;
 type Row = {
   task_id: string;
   repository: RealBugTask["repository"];
+  language: RealBugTask["language"];
   parent: string;
   fix: string;
   oracle: { parent: Verification; upstream_fix: Verification };
@@ -635,14 +644,10 @@ export async function runRealBugSuite(
       const workspace = join(root, task.task_id);
       const gold = join(root, `gold-${task.task_id}`);
       const files = await projectRealBug(task, checkout, workspace);
-      const parent = await verifyRealBug(workspace, suite.oracle, task.task_id);
+      const parent = await verifyRealBug(workspace, suite.oracle, task);
       await projectRealBug(task, checkout, gold);
       await applyRealBugFix(task, checkout, gold, files);
-      const upstream_fix = await verifyRealBug(
-        gold,
-        suite.oracle,
-        task.task_id,
-      );
+      const upstream_fix = await verifyRealBug(gold, suite.oracle, task);
       const changes =
         mode.kind === "replay"
           ? (
@@ -659,6 +664,7 @@ export async function runRealBugSuite(
       const row = {
         task_id: task.task_id,
         repository: task.repository,
+        language: task.language,
         parent: task.parent,
         fix: task.fix,
         oracle: { parent, upstream_fix },
@@ -734,6 +740,7 @@ export async function runRealBugSuite(
             format,
             item.changes,
             explicit_root,
+            item.task.language,
           );
           const trial = await gradeTrial(
             { ...item, workspace },
@@ -850,7 +857,7 @@ async function gradeTrial(
   }).catch(() => null);
   const after = await snapshot();
   const changed = before.some((digest, index) => digest !== after[index]);
-  const verifier = await verifyRealBug(workspace, oracle, task.task_id);
+  const verifier = await verifyRealBug(workspace, oracle, task);
   const { content, ...agent } = result ?? { content: "" };
   const category = classifyRealBugFailure(verifier.status, {
     changed,

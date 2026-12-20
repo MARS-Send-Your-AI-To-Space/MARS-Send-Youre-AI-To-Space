@@ -199,11 +199,33 @@ test("replay regions are unique as raw substrings, even for pure insertions", as
   expect(occurrences).toBe(1);
 });
 
+test("pinned cases each have one oracle and the pilot spans every language", async () => {
+  const { guard, manifest, oracle } = await loadRealBugSuite();
+  const ids = manifest.tasks.map(({ task_id }) => task_id);
+  const cases = [
+    ...(await readFile(oracle, "utf8")).matchAll(
+      /^ {4}def test_(\w+)\(self\):/gm,
+    ),
+  ].map((match) => match[1]?.replaceAll("_", "-"));
+  expect(cases.sort()).toEqual([...ids].sort());
+  expect(ids.length).toBeGreaterThanOrEqual(30);
+  const pilot = selectRealBugTasks(ids, { pilot: true });
+  const split = guard.split();
+  expect(split.tasks.map(({ domain }) => domain)).toEqual(
+    manifest.tasks.map(({ language }) => `code/${language}`),
+  );
+  const domains = split.tasks
+    .filter(({ task_id }) => pilot?.chosen.includes(task_id))
+    .map(({ domain }) => domain);
+  expect(new Set(domains)).toEqual(
+    new Set(["code/python", "code/javascript", "code/c", "code/perl"]),
+  );
+});
+
 test("the suite is held out by task and normalized request", async () => {
   const { guard, manifest } = await loadRealBugSuite();
   const [first, second] = manifest.tasks;
   if (!first || !second) throw new Error("Fixture is incomplete");
-  expect(manifest.tasks.length).toBeGreaterThanOrEqual(10);
   expect(
     guard.findLeakage({
       task_ids: [first.task_id],
