@@ -141,6 +141,37 @@ test("CLI adds a provider and model, then lists them without printing key values
   }
 }, 30_000);
 
+test("CLI can configure a dotted provider key name before it is injected", async () => {
+  const home = await mkdtemp(join(tmpdir(), "mars-cli-late-key-"));
+  try {
+    const name = "MARS.CLI_LATE_KEY";
+    const added = await runCli(
+      [
+        "models",
+        "add-provider",
+        "--id",
+        "late",
+        "--base-url",
+        "https://models.example/v1",
+        "--api-key-env",
+        name,
+      ],
+      home,
+      home,
+    );
+    expect(added.exit).toBe(0);
+    expect(added.errors).toBe("");
+    const registry = await loadModelRegistry({
+      cwd: home,
+      env: { MARS_HOME: home },
+    });
+    expect(registry.getProvider("late")?.apiKeyEnv).toBe(name);
+    expect(registry.unavailableReason("late")).toBe(`${name} is not set.`);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("CLI warns when an untrusted project model file is ignored", async () => {
   const marsHome = await mkdtemp(join(tmpdir(), "mars-cli-home-"));
   const projectDirectory = await mkdtemp(join(tmpdir(), "mars-cli-project-"));
