@@ -60,14 +60,14 @@ function locateReplacements(
   budget: SeekBudget,
 ): Replacement[] {
   const replacements: Replacement[] = [];
-  // For extensionless files require a mapping or sequence indicator.
+  // For extensionless files (including dotfiles), require a mapping or sequence indicator.
   // A bare ">" can also be an empty Markdown blockquote.
   const filename = path.slice(path.lastIndexOf("/") + 1);
   const match = {
     unique: true,
     literal:
       /\.ya?ml$/i.test(filename) ||
-      (!filename.includes(".") &&
+      (filename.lastIndexOf(".") <= 0 &&
         originalLines.some((line) =>
           /(?::|^[ \t]*[-?])[ \t]+[|>][+\d-]{0,2}[ \t]*(?:#.*)?$/.test(line),
         )),

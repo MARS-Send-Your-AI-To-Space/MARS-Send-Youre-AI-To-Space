@@ -686,6 +686,7 @@ describe("safe patch retries", () => {
     ["config.yml", "message: |", "  hello  world", "  hello world"],
     ["config.YAML", "message: >-", "  let  n = 1;", "  let n = 1;"],
     ["config", "message: |2- # literal", "  one  two", "  one two"],
+    [".config/.yamllint", "ignore: |", "    paths", "  paths"],
   ])(
     "requires exact YAML scalar contents in %s",
     async (path, header, line, stale) => {
