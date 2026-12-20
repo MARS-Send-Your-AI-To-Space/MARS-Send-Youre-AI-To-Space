@@ -205,13 +205,20 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       script = "";
       continue;
     }
-    // In bash -c "...", an escaped double quote is a real delimiter
-    // for the nested script. Skip only the outer shell's escape.
-    if (script === '"' && ch === "\\" && text.charAt(i + 1) === '"') {
+    // Decode one layer of outer quoting before reading inner escapes.
+    // An escaped backslash can itself escape the next decoded quote.
+    if (script === '"' && ch === "\\" && /["\\]/.test(text.charAt(i + 1))) {
       ch = text.charAt(++i);
     }
-    if (ch === "\\" && quote !== "'") i++;
-    else if (quote) {
+    if (ch === "\\" && quote !== "'") {
+      if (
+        script === '"' &&
+        text.charAt(i + 1) === "\\" &&
+        /["\\]/.test(text.charAt(i + 2))
+      )
+        i++;
+      i++;
+    } else if (quote) {
       if (ch === quote) {
         // The label's enclosing quote must survive, but the shell word
         // can continue in adjacent segments after that quote.

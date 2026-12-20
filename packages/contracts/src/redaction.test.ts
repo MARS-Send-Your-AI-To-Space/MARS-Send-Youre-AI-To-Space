@@ -226,6 +226,8 @@ test("escaped quotes in a double-quoted script delimit the inner password", () =
     for (const word of [
       String.raw`\"first inert-tail\"`,
       String.raw`first\" second inert-tail\"`,
+      String.raw`first\\\"inert-tail`,
+      String.raw`\"first\\\" inert-tail\"`,
     ]) {
       const command =
         prefix + 'bash -c "export PASSWORD=' + word + ' && echo done"';
