@@ -47,6 +47,7 @@ import { hasPrivateStateAccess } from "@mars/contracts/private-state";
 import {
   type EditFormatEvidence,
   EXECUTION_PACKAGE_VERSION,
+  executionFallbacks,
   initialRequestAllowance,
   MAX_RUNTIME_INSTRUCTION_LENGTH,
   type MarsEditFormat,
@@ -635,9 +636,18 @@ export async function createWorkbenchHost(
       .reconcileTask(internalContext(options.scope), taskId)
       .catch(() => undefined);
   };
-  const selectModel = (modelId: string | undefined, needsTools: boolean) => {
+  const selectModel = (
+    modelId: string | undefined,
+    needsTools: boolean,
+    fallbackModelIds?: readonly string[],
+  ) => {
     try {
-      return selectExecutionModel(options.registry, modelId, needsTools);
+      return selectExecutionModel(
+        options.registry,
+        modelId,
+        needsTools,
+        fallbackModelIds,
+      );
     } catch {
       throw new WorkbenchError("model_unavailable");
     }
@@ -863,34 +873,40 @@ export async function createWorkbenchHost(
       }) ?? false
     );
   };
-  const observe =
-    (taskId: string) =>
-    async (event: {
-      type: string;
-      session_id: string;
-      entry_id: string | null;
-      tool_name?: string;
-    }) => {
-      if (!event.entry_id) return;
-      await options.store.appendEvent(internalContext(options.scope), taskId, {
-        event_type: "execution.observed",
-        run_id: event.session_id,
-        producer: "@mars/execution",
-        versions: [
-          { component: "oh-my-pi", revision: EXECUTION_PACKAGE_VERSION },
-        ],
-        payload: {
-          upstream: {
-            runtime: "oh-my-pi",
-            package_version: EXECUTION_PACKAGE_VERSION,
-            session_id: event.session_id,
-            entry_ids: [event.entry_id],
-          },
-          kind: event.type,
-          ...(event.tool_name ? { summary: event.tool_name } : {}),
+  const recordFallback = (taskId: string) => async (target: string) => {
+    if (!delegation) return;
+    await withTaskModelLock(taskId, async () => {
+      const history = await loadTaskModels(taskId);
+      if (!history.models.includes(target))
+        await saveTaskModels(taskId, {
+          ...history,
+          models: [...history.models, target],
+        });
+    });
+  };
+  const observe = (taskId: string) => async (event: RuntimeObservation) => {
+    if (!event.entry_id) return;
+    await options.store.appendEvent(internalContext(options.scope), taskId, {
+      event_type: "execution.observed",
+      run_id: event.session_id,
+      producer: "@mars/execution",
+      versions: [
+        { component: "oh-my-pi", revision: EXECUTION_PACKAGE_VERSION },
+      ],
+      payload: {
+        upstream: {
+          runtime: "oh-my-pi",
+          package_version: EXECUTION_PACKAGE_VERSION,
+          session_id: event.session_id,
+          entry_ids: [event.entry_id],
         },
-      });
-    };
+        kind: event.type,
+        ...(event.summary || event.tool_name
+          ? { summary: event.summary ?? event.tool_name }
+          : {}),
+      },
+    });
+  };
   const runtimeResults = async (context: RequestContext, taskId: string) => {
     const queued = new Map<string, string>();
     const applied = new Set<string>();
@@ -2862,6 +2878,7 @@ export async function createWorkbenchHost(
     cwd: string;
     stateDir: string;
     modelId: string;
+    fallbackModelIds: string[];
     collaboration: FrozenCollaboration | undefined;
     provisionalDeadline: number;
   }) => {
@@ -2883,6 +2900,9 @@ export async function createWorkbenchHost(
       stateDir: launch.stateDir,
       registry: options.registry,
       modelId: launch.modelId,
+      ...(launch.fallbackModelIds.length
+        ? { fallbackModelIds: launch.fallbackModelIds }
+        : {}),
       approvals,
       botSessions: sessionTools(running, approvals, () => deadline),
       tools: toolsFor(
@@ -2909,6 +2929,7 @@ export async function createWorkbenchHost(
       ...proposalsFor(),
       ...watchOption(taskId, cwd, approvals),
       ...graphOption(context, taskId, cwd, workspace, approvals),
+      onFallbackUsed: recordFallback(taskId),
       onEvent: async (event) => {
         if (!bound) {
           if (initialObservations.length >= 1000)
@@ -3549,6 +3570,10 @@ export async function createWorkbenchHost(
           throw new WorkbenchError("conflict");
       }
       const model = selectModel(modelId, needsTools);
+      const fallbackModelIds =
+        modelId === undefined
+          ? executionFallbacks(options.registry, model)
+          : [];
       if (
         (task.created_by_kind === "bot" ||
           task.requested_model_id !== undefined) &&
@@ -3653,6 +3678,7 @@ export async function createWorkbenchHost(
           cwd,
           stateDir,
           modelId: model.id,
+          fallbackModelIds,
           collaboration,
           provisionalDeadline,
         });
@@ -3664,6 +3690,9 @@ export async function createWorkbenchHost(
           scope: task.scope,
           cwd,
           model_id: runtime.modelId,
+          ...(fallbackModelIds.length
+            ? { fallback_model_ids: fallbackModelIds }
+            : {}),
           edit_format: runtime.editFormat,
           model_classification: classifyModel(model.id) ?? undefined,
           deadline: opened.deadline,
@@ -3766,10 +3795,14 @@ export async function createWorkbenchHost(
       const specialistRevision = launch.model_rebinds
         ? (launch.routing?.specialist_revision ?? null)
         : task.specialist_revision;
-      selectModel(
+      const fallbackModelIds = launch.fallback_model_ids?.filter((id) =>
+        options.registry.routes.default?.includes(id),
+      );
+      const resumeModel = selectModel(
         launch.model_id,
         task.created_by_kind === "bot" ||
           toolsRequired(launch.approvals, Boolean(launch.collaboration)),
+        fallbackModelIds,
       );
       const workspace = await options.workspace.reopen(context, taskId);
       if (
@@ -3808,7 +3841,7 @@ export async function createWorkbenchHost(
         const editFormat = await editFormatFor(
           context,
           running.task_id,
-          launch.model_id,
+          resumeModel.id,
         );
         runtime = await runtimeFactory({
           ...(options.mcp ? { mcp: options.mcp } : {}),
@@ -3821,6 +3854,7 @@ export async function createWorkbenchHost(
           sessionFile: binding.session_file,
           registry: options.registry,
           modelId: launch.model_id,
+          ...(fallbackModelIds ? { fallbackModelIds } : {}),
           ...(launch.model_rebinds
             ? {
                 rebindFromModelIds: launch.model_rebinds.map(
@@ -3875,6 +3909,7 @@ export async function createWorkbenchHost(
             workspace,
             launch.approvals,
           ),
+          onFallbackUsed: recordFallback(taskId),
           onEvent: observe(taskId),
         });
         if (closing) throw new WorkbenchError("unavailable");

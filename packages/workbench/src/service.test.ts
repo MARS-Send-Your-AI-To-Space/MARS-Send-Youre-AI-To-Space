@@ -323,6 +323,82 @@ test("Team Chat handoff against the real service: a replayed launch creates one 
   expect(evidence.verify_records).toEqual([]);
 });
 
+test("automatic workbench execution recovers from HTTP 429 then 503 over loopback", async () => {
+  const f = await fixture();
+  const calls: string[] = [];
+  const gateway = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { model } = (await request.json()) as { model: string };
+      calls.push(model);
+      if (model === "primary")
+        return new Response("private rate-limit details", {
+          status: 429,
+          headers: { "Retry-After": "60" },
+        });
+      if (model === "alternate")
+        return new Response("private outage details", { status: 503 });
+      return sse({ content: "Recovered on the last free model." });
+    },
+  });
+  cleanup.push(async () => gateway.stop(true));
+  const models = ["primary", "sibling", "alternate", "backup"].map(
+    (model, i) => ({
+      id: `test/${model}`,
+      model,
+      providerId: i < 2 ? "first" : "second",
+      capabilities: { tools: true, vision: false, contextWindow: 32_000 },
+      pricing: { free: true },
+    }),
+  );
+  const registry = f.registry.extend({
+    providers: ["first", "second"].map((id) => ({
+      id,
+      kind: "openai-compatible" as const,
+      baseUrl: new URL(id, gateway.url).href,
+    })),
+    models,
+    routes: { default: models.map(({ id }) => id) },
+  });
+  const { client } = await f.start(fetch, undefined, registry);
+  const created = await client.create({
+    ...task(),
+    request: "Report availability.",
+    acceptance_criteria: ["Respond with a status."],
+  });
+  await client.start(created.task_id, {
+    expectedRevision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const finished = await eventually(
+    () => client.inspect(created.task_id),
+    (value) => value.status !== "running",
+  );
+  expect(calls).toEqual(["primary", "alternate", "backup"]);
+  expect(finished.status).toBe("completed");
+  const final = finished.artifacts.find(
+    (ref) => ref.media_type === "text/plain",
+  );
+  if (!final) throw new Error("Missing answer");
+  expect(
+    new TextDecoder().decode(
+      (await client.artifact(created.task_id, final)).bytes,
+    ),
+  ).toBe("Recovered on the last free model.");
+  const switches: string[] = [];
+  for (const event of await client.events(created.task_id, undefined)) {
+    if (event.event_type !== "execution.observed") continue;
+    const artifact = await client.artifact(created.task_id, event.payload);
+    const payload = JSON.parse(new TextDecoder().decode(artifact.bytes));
+    if (payload.kind === "model_fallback") switches.push(payload.summary);
+  }
+  expect(switches).toEqual([
+    "first (test/primary) failed: HTTP 429; trying second (test/alternate).",
+    "second (test/alternate) failed: HTTP 503; trying second (test/backup).",
+  ]);
+});
+
 test("HTTP reports actionable model setup errors and the same pending task starts after configuration is fixed", async () => {
   const f = await fixture();
   const unavailable = await loadModelRegistry({
@@ -1193,6 +1269,84 @@ test("HTTP + actual Oh My Pi + real private workspace writes, progress, artifact
   expect(restored?.workspace_id).toBe(baseline.workspace.workspace_id);
   expect((await client.diff(created.task_id)).files).toEqual([]);
   await expect(stat(join(launch.cwd, "greet.txt"))).rejects.toThrow();
+}, 30_000);
+
+test("automatic resume uses a saved free alternative when the original provider is disabled", async () => {
+  const f = await fixture();
+  const backup = f.registry.getModel("fixture/free");
+  if (!backup) throw new Error("Missing fixture model");
+  const registry = (enabled: boolean, route: string[]) =>
+    f.registry.extend({
+      providers: [
+        {
+          id: "primary",
+          kind: "openai-compatible",
+          baseUrl: "https://primary.invalid/v1",
+          enabled,
+        },
+      ],
+      models: [
+        {
+          ...backup,
+          id: "primary/free",
+          providerId: "primary",
+          model: "first",
+        },
+        { ...backup, id: "fixture/new", model: "new" },
+      ],
+      routes: { default: ["primary/free", ...route] },
+    });
+  const entered = deferred();
+  const never = deferred();
+  const first = await f.start(
+    async (_url, init) => {
+      entered.resolve();
+      await waitGate(never.promise, init?.signal);
+      return sse({ content: "unreachable" });
+    },
+    undefined,
+    registry(true, [backup.id]),
+  );
+  const { task_id } = await first.client.create(task());
+  await first.client.start(task_id, {
+    expectedRevision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  await entered.promise;
+  await first.service.close();
+
+  const calls: string[] = [];
+  const restart = (route: string[]) =>
+    f.start(
+      async (_url, init) => {
+        calls.push(JSON.parse(String(init?.body)).model);
+        return sse({ content: "Resumed." });
+      },
+      undefined,
+      registry(false, route),
+    );
+  const blocked = await restart(["fixture/new"]);
+  const paused = await blocked.client.inspect(task_id);
+  await expect(
+    blocked.client.resume(task_id, paused.revision),
+  ).rejects.toMatchObject({
+    code: "model_unavailable",
+  });
+  expect((await blocked.client.inspect(task_id)).status).toBe("paused");
+  await blocked.service.close();
+
+  const { client } = await restart(["fixture/new", backup.id]);
+  await client.resume(task_id, paused.revision);
+  const finished = await eventually(
+    () => client.inspect(task_id),
+    (value) => value.status !== "running",
+  );
+  expect(finished.status).toBe("completed");
+  expect(calls).toEqual([backup.model]);
+  expect(f.launches[1]?.resumed).toBe(f.launches[0]?.journal);
+  const journal = await readFile(f.launches[0]?.journal ?? "", "utf8");
+  expect(journal).toContain("mars.model_fallback");
+  expect(journal).not.toContain("mars.model_rebind");
 }, 30_000);
 
 test("HTTP shutdown/restart resumes the actual SDK journal and exact workspace; cancel aborts without another model request", async () => {
