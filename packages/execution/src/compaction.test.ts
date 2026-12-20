@@ -4,7 +4,7 @@ import {
   type ChatRequest,
   ChatRequestSchema,
 } from "@mars/contracts";
-import { compactRequest } from "./compaction";
+import { compactRequest, minimumRequestBytes } from "./compaction";
 
 const prompt: ChatMessage[] = [
   { role: "system", content: "Never run unapproved tools." },
@@ -42,6 +42,26 @@ test("requests that fit stay byte-identical, and a tight limit never drops user 
   const bytes = Buffer.byteLength(JSON.stringify(request));
   expect(compactRequest(request, bytes)).toBe(request);
   expect(compactRequest(request, bytes - 1)).toBeUndefined();
+});
+
+test("routing accounts for the latest tool exchange, but not optional history", () => {
+  const request: ChatRequest = {
+    messages: [
+      ...prompt,
+      ...execute("old", 0, noise),
+      ...execute("new", 1, noise),
+    ],
+    tools: [{ name: "mars_execute", description: "Run", parameters: {} }],
+  };
+  const minimum = minimumRequestBytes(request);
+  expect(compactRequest(request, minimum - 1)).toBeUndefined();
+  const compact = ChatRequestSchema.parse(compactRequest(request, minimum));
+  expect(compact.messages.slice(0, 2)).toEqual(prompt);
+  expect(compact.messages).toHaveLength(4);
+  expect(compact.messages.at(-1)).toMatchObject({
+    role: "tool",
+    tool_call_id: "new",
+  });
 });
 
 test("under pressure retain decisions, patch paths, real failure evidence and the latest instruction in order", () => {

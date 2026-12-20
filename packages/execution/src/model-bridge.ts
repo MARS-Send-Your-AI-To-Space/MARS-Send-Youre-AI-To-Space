@@ -22,7 +22,7 @@ import {
   type ToolCall,
   toolWireSchema,
 } from "@oh-my-pi/pi-ai";
-import { compactRequest, jsonBytes } from "./compaction";
+import { compactRequest, jsonBytes, minimumRequestBytes } from "./compaction";
 
 export interface BudgetLedger {
   deadline: number;
@@ -267,6 +267,8 @@ export interface ModelBridgeOptions {
   workspaceRoots?: readonly string[];
 }
 
+const INPUT_OVERHEAD = 512;
+
 function modelLimits(
   { budget, ledger }: ModelBridgeOptions,
   selected: ModelConfig,
@@ -288,7 +290,10 @@ function modelLimits(
     maxOutputTokens(selected),
     streamOptions?.maxTokens ?? Infinity,
   );
-  const reserve = Math.min(outputCap, Math.floor((capacity - 512) / 4));
+  const reserve = Math.min(
+    outputCap,
+    Math.floor((capacity - INPUT_OVERHEAD) / 4),
+  );
   // Limit optional history by dollars as well as tokens, then price
   // the reply against the actual projection at its own rate.
   function affordableTokens(rate: number, otherCostMicroUsd: number) {
@@ -313,7 +318,7 @@ function modelLimits(
       Math.min(
         capacity - reply,
         affordableTokens(inputRate, reply * outputRate),
-      ) - 512,
+      ) - INPUT_OVERHEAD,
     outputLimit: (input: number) =>
       Math.min(
         outputCap,
@@ -428,9 +433,29 @@ export function createModelBridge(options: ModelBridgeOptions) {
             ? { workspaceRoots: options.workspaceRoots }
             : {},
         );
-        // Route one projection; retries must see the same history.
-        const limits = modelLimits(options, selected, streamOptions);
+        const selection = (minContext: number) => ({
+          model: selected.id,
+          fallbackModelIds,
+          require: {
+            tools: !!context.tools?.length,
+            freeOnly: selected.pricing.free,
+            ...(sessionRouter ? { minContext } : {}),
+          },
+        });
+        // Only mandatory content can displace the primary. Size one projection
+        // for the first eligible window and keep it identical across retries.
         const fullBytes = jsonBytes(fullRequest);
+        let sizingModel = selected;
+        const primaryWindow = selected.capabilities.contextWindow;
+        if (sessionRouter && fullBytes + INPUT_OVERHEAD + 1 > primaryWindow) {
+          const minimum = minimumRequestBytes(fullRequest) + INPUT_OVERHEAD + 1;
+          if (minimum > primaryWindow) {
+            const fallback = sessionRouter.firstEligible(selection(minimum));
+            if (!fallback) throw new ExecutionLimitError();
+            sizingModel = fallback;
+          }
+        }
+        const limits = modelLimits(options, sizingModel, streamOptions);
         const request = compactRequest(
           fullRequest,
           limits.inputLimit(1),
@@ -439,7 +464,8 @@ export function createModelBridge(options: ModelBridgeOptions) {
         );
         if (!request) throw new ExecutionLimitError();
         const inputAllowance =
-          (request === fullRequest ? fullBytes : jsonBytes(request)) + 512;
+          (request === fullRequest ? fullBytes : jsonBytes(request)) +
+          INPUT_OVERHEAD;
         const signals = [
           options.signal,
           AbortSignal.timeout(Math.max(1, ledger.deadline - Date.now())),
@@ -461,15 +487,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
         };
         for await (const event of router.stream(
           routed,
-          {
-            model: selected.id,
-            fallbackModelIds,
-            require: {
-              tools: !!context.tools?.length,
-              freeOnly: selected.pricing.free,
-              ...(sessionRouter ? { minContext: inputAllowance + 1 } : {}),
-            },
-          },
+          selection(inputAllowance + 1),
           signal,
           {
             async prepare(candidate) {
@@ -486,9 +504,11 @@ export function createModelBridge(options: ModelBridgeOptions) {
                 pendingFallback = target.id;
                 const from =
                   lastFailure ??
-                  (model.id === selected.id
-                    ? `${routeLabel(selected)} (cooldown or unavailable)`
-                    : "Original model unavailable");
+                  (sizingModel !== selected
+                    ? `${routeLabel(selected)} (context window too small)`
+                    : model.id === selected.id
+                      ? `${routeLabel(selected)} (cooldown or unavailable)`
+                      : "Original model unavailable");
                 await options.onFallback?.(
                   `${from}; trying ${routeLabel(target)}.`,
                   target.id,

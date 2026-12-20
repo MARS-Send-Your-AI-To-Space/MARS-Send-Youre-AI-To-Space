@@ -571,7 +571,10 @@ async function fixture(
 
 function fallbackRegistry(
   f: Awaited<ReturnType<typeof fixture>>,
-  tinyWindow = 1,
+  {
+    tinyWindow = 1,
+    backupWindow,
+  }: { tinyWindow?: number; backupWindow?: number } = {},
 ) {
   const first = selectExecutionModel(f.registry);
   const backup = {
@@ -579,6 +582,10 @@ function fallbackRegistry(
     id: "backup/free",
     providerId: "backup",
     model: "second",
+    capabilities: {
+      ...first.capabilities,
+      contextWindow: backupWindow ?? first.capabilities.contextWindow,
+    },
     maxOutputTokens: 512,
   };
   return f.registry.extend({
@@ -668,10 +675,70 @@ test("automatic execution recovers from HTTP 429, reports the switch and respect
   }
 });
 
+test("a larger fallback can take an instruction that cannot fit the primary", async () => {
+  const f = await fixture(8192);
+  const instruction = `Keep this instruction intact. ${"x".repeat(10_000)}`;
+  const calls: { model: string; messages: unknown[]; max_tokens: number }[] =
+    [];
+  const attempts: string[] = [];
+  try {
+    const runtime = await f.open({
+      registry: fallbackRegistry(f, { backupWindow: 32_768 }),
+      onEvent: async (event) => {
+        if (event.fallback_model_id) attempts.push(event.fallback_model_id);
+      },
+      fetch: async (_, init) => {
+        calls.push(JSON.parse(String(init?.body)));
+        return sse({ content: "Done." });
+      },
+    });
+    expect(await runtime.run(instruction)).toMatchObject({
+      status: "completed",
+    });
+    expect(attempts).toEqual(["backup/free"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ model: "second", max_tokens: 512 });
+    expect(JSON.stringify(calls[0]?.messages)).toContain(instruction);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("larger windows cannot bypass a pinned model or the task budget", async () => {
+  for (const pinned of [true, false]) {
+    const f = await fixture(8192);
+    let calls = 0;
+    try {
+      const runtime = await f.open({
+        registry: fallbackRegistry(f, { backupWindow: 32_768 }),
+        ...(pinned
+          ? { modelId: "fixture/free" }
+          : {
+              task: {
+                ...f.task,
+                budget: { ...f.task.budget, max_tokens: 9000 },
+              },
+            }),
+        fetch: async () => {
+          calls++;
+          return sse({ content: "Unexpected." });
+        },
+      });
+      expect(await runtime.run("x".repeat(10_000))).toMatchObject({
+        failure_code: "budget_exhausted",
+        usage: { reserved_tokens: 0 },
+      });
+      expect(calls).toBe(0);
+    } finally {
+      await f.cleanup();
+    }
+  }
+});
+
 test("a fallback too small for the compacted history is skipped rather than sent less context", async () => {
   const f = await fixture(4096);
   const tinyWindow = 680;
-  const registry = fallbackRegistry(f, tinyWindow);
+  const registry = fallbackRegistry(f, { tinyWindow, backupWindow: 32_768 });
   const selected = selectExecutionModel(registry);
   const model = {
     api: "fixture",

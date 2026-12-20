@@ -261,6 +261,16 @@ function cost(messages: ChatMessage[]) {
   return jsonBytes(messages) - 1;
 }
 
+/** Instructions, tools and the latest exchange at its minimum detail. */
+export function minimumRequestBytes(request: ChatRequest): number {
+  const groups = exchanges(request.messages);
+  const messages = groups.flatMap((group) => {
+    if (group.original[0]?.role !== "assistant") return group.original;
+    return group === groups.at(-1) ? shorterPreview(group, "status") : [];
+  });
+  return jsonBytes({ ...request, messages });
+}
+
 /** A request-only projection. The journal remains the source on every turn. */
 export function compactRequest(
   request: ChatRequest,
