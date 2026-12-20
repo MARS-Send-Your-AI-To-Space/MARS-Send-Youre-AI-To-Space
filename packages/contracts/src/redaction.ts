@@ -29,6 +29,9 @@ export function hasCredentialContext(prefix: string) {
     pendingCredential.test(prefix) ||
     inShellFence(prefix, prefix.length) ||
     /(?:^|\n)[ \t]*\$[ \t]+[^\n]*$/.test(prefix) ||
+    /(?:^|\n|[;&|(])[ \t]*(?:\/(?:usr\/)?bin\/)?(?:sudo|env|bash|sh|zsh|ksh)[ \t]+[^\n]*$/.test(
+      prefix,
+    ) ||
     /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]+$/.test(prefix)
   );
 }
@@ -179,7 +182,7 @@ function inShellFence(text: string, offset: number) {
   return shellFence.test(line);
 }
 
-function startsScript(prefix: string) {
+export function startsShellScript(prefix: string) {
   // Shell names printed as arguments do not introduce a nested script.
   const options =
     /(?:^[ \t]*(?:\$[ \t]+)?|[;&|(][ \t]*)(?:(?:sudo|env)[ \t]+)*(?:\/(?:usr\/)?bin\/)?(?:bash|sh|zsh|ksh)((?:[ \t]+--?[\w-]+)+)[ \t]+$/.exec(
@@ -242,7 +245,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       }
       return { end: text.length, closing };
     } else if (ch === "'" || ch === '"' || ch === "`") {
-      if (i < start && !script && startsScript(text.slice(lineStart, i)))
+      if (i < start && !script && startsShellScript(text.slice(lineStart, i)))
         script = ch;
       else quote = ch;
     } else if (i >= start) {
@@ -321,7 +324,7 @@ function hereDocLines(text: string) {
       }
       if (ch === "'" || ch === '"') {
         if (ch === script) script = "";
-        else if (!script && startsScript(source.slice(0, i))) script = ch;
+        else if (!script && startsShellScript(source.slice(0, i))) script = ch;
         else quote = ch;
         continue;
       }
@@ -439,7 +442,10 @@ function maskBlock(text: string) {
       !literalLines.has(match.index - line.length) &&
       /(?:^|[\s'";&|()])\w*$/.test(line) &&
       !/\?[^\s'"]*&[\w-]*$/.test(line) &&
-      (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
+      (/^\s*\$[ \t]+/.test(line) ||
+        inShellFence(text, match.index) ||
+        (/["']/.test(line) &&
+          startsShellScript(line.slice(0, line.search(/["']/)))))
     ) {
       const { end, closing } = shellWordEnd(
         text,

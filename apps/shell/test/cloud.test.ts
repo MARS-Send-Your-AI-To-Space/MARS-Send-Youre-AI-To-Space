@@ -264,6 +264,9 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     'echo "export PASSWORD="first"inert-placeholder" && echo done',
     "~~~",
     "Keep this instruction.",
+    ...scriptWords.map(
+      (word) => `bash -c "export PASSWORD=${word} && echo done"`,
+    ),
   ].join("\n");
   const mixed =
     "API_TOKEN=\n\npassword: inert-placeholder\nTOKEN:\r\n\r\n  API key = inert-placeholder";
@@ -394,6 +397,9 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         'echo "export PASSWORD=[redacted]" && echo done',
         "~~~",
         "Keep this instruction.",
+        ...scriptWords.map(
+          () => 'bash -c "export PASSWORD=[redacted] && echo done"',
+        ),
       ].join("\n"),
       codes.replaceAll("31415926", "[redacted]"),
       '{"mfa_code":0,"count":27,"otp":null}',
