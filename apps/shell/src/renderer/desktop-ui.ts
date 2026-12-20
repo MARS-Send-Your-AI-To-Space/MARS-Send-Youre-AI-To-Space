@@ -460,6 +460,21 @@ export function createDesktopUI(host: DesktopHost) {
     const id = localSession()?.taskId ?? sessionId;
     return tasks.find((t) => t.task_id === id);
   }
+  function contextTarget() {
+    return task() ?? (page === "team" && sessionId ? undefined : tasks[0]);
+  }
+  function teamPane() {
+    const id = contextTarget()?.task_id;
+    const agents = teamAgentsFromContext(
+      id && contextTask?.task_id === id ? contextTask : undefined,
+    );
+    return renderTeamChatPane(shellDoc, {
+      ...team.view(agents),
+      ...(id && !knowledge.pendingTaskId
+        ? { onRefreshAgents: () => void inspectContext(id) }
+        : {}),
+    }) as unknown as HTMLElement;
+  }
   function chat() {
     return chats.find((c) => c.id === sessionId);
   }
@@ -479,13 +494,15 @@ export function createDesktopUI(host: DesktopHost) {
     if (page === "team" && next !== "team") team.close();
     stash();
     page = next;
+    // Team follows the current session, not a previous Knowledge selection.
+    if (next === "team") clearContext();
     profileOpen = false;
     search = "";
     render();
     if (next === "editor") void ide?.load();
     if (next === "team") void team.open();
     if ((next === "knowledge" || next === "team") && !contextTask) {
-      const selected = task() ?? tasks[0];
+      const selected = contextTarget();
       if (selected) void inspectContext(selected.task_id);
     }
   }
@@ -797,7 +814,7 @@ export function createDesktopUI(host: DesktopHost) {
           !contextTask &&
           !contextError
         ) {
-          const selected = task() ?? tasks[0];
+          const selected = contextTarget();
           if (selected && (!wasAvailable || !hadTasks || contextId))
             void inspectContext(selected.task_id);
         }
@@ -4923,10 +4940,7 @@ export function createDesktopUI(host: DesktopHost) {
                         },
                       }) as unknown as HTMLElement)
                     : page === "team"
-                      ? (renderTeamChatPane(
-                          shellDoc,
-                          team.view(teamAgentsFromContext(contextTask)),
-                        ) as unknown as HTMLElement)
+                      ? teamPane()
                       : page === "sample"
                         ? (renderSample(
                             shellDoc,

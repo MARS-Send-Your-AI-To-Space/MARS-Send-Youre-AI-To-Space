@@ -29,7 +29,7 @@ import type {
   Task,
   WorkspaceRef,
 } from "@mars/contracts";
-import { WorkbenchInspectFields } from "@mars/contracts";
+import { MAX_CONTEXT_AGENTS, WorkbenchInspectFields } from "@mars/contracts";
 import {
   EXECUTION_PACKAGE_VERSION,
   initialRequestAllowance,
@@ -69,6 +69,7 @@ import type {
   ChildWorkspaceBinder,
   WorkbenchCollaboration,
 } from "./collaboration-context";
+import { agentsForDisplay } from "./context-map";
 import type { WorkbenchConventions } from "./conventions-context";
 import { diffDigest } from "./diff-digest";
 import type { WorkbenchKnowledgeGraph } from "./graph-context";
@@ -3800,6 +3801,75 @@ test("interrupted room sessions come back paused with their room still open", as
     ).status,
   ).toBe("closed");
   await second.close();
+});
+
+test("agent projection bounds paged room reads, skips private labels and rejects another task's binding", async () => {
+  const f = await fixture();
+  const count = MAX_CONTEXT_AGENTS + 2;
+  const rooms = await createCollaboration({
+    rootDir: join(f.root, "collaboration"),
+    hostPrivateRoots: [],
+    limits: {
+      page_limit: 3,
+      max_children_per_agent: count,
+      max_total_children: count,
+    },
+  });
+  cleanup.push(() => rooms.close());
+  const parent = task();
+  parent.budget.max_duration_ms = 60_000;
+  parent.budget.max_concurrency = 2;
+  const { room, coordinator } = await rooms.host.openRoom(context(), {
+    task: parent,
+    idempotency_key: parent.task_id,
+    authority: {
+      approvals: { read: true, write: false, execute: false },
+      allow_delegation: true,
+      paid_consent: false,
+    },
+    delegation_pool: { max_tokens: count },
+  });
+  for (let i = 0; i < count; i++) {
+    await rooms.agents.delegate(context(), coordinator, {
+      idempotency_key: String(i),
+      instruction: "Private instructions",
+      role_label:
+        i === 0
+          ? "dummy-not-live"
+          : i === 1
+            ? `sk-${"x".repeat(20)}`
+            : `child-${i}`,
+      budget: {
+        max_tokens: 1,
+        max_steps: 1,
+        max_messages: 0,
+        max_duration_ms: 30_000,
+      },
+    });
+  }
+  const frozen = {
+    room_id: room.room_id,
+    capability: coordinator,
+    budget: room.coordinator_runtime_budget,
+    delegation: true,
+  };
+  const display = (selected: Task) =>
+    agentsForDisplay(
+      context(),
+      selected,
+      rooms,
+      frozen,
+      f.registry.outputRedactor(),
+    );
+  expect(await display(task("other"))).toEqual([]);
+  const visible = await display(parent);
+  expect(visible.map((a) => a.role)).toEqual([
+    "coordinator",
+    ...Array.from(
+      { length: MAX_CONTEXT_AGENTS - 3 },
+      (_, i) => `child-${i + 2}`,
+    ),
+  ]);
 });
 
 test("coordinators delegate bounded children that run in private workspaces and report reviewable proposals", async () => {

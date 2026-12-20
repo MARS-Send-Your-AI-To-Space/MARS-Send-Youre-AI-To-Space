@@ -100,7 +100,7 @@ import {
   type FrozenCollaboration,
   type WorkbenchCollaboration,
 } from "./collaboration-context";
-import { redactMemoryForDisplay } from "./context-map";
+import { agentsForDisplay, redactMemoryForDisplay } from "./context-map";
 import {
   type FrozenInstructions,
   freezeInstructions,
@@ -1273,7 +1273,23 @@ export async function createWorkbenchHost(
   ): ChildRuntimeAdapter => ({
     async start(launch, hooks) {
       childLaunches.set(launch.child_task_id, launch);
-      const run = await adapter.start(launch, hooks);
+      const { signal } = hooks;
+      const run = await adapter.start(launch, {
+        signal,
+        async onProgress(progress) {
+          // A heartbeat can itself cancel the child. Cancellation flushes the
+          // runtime's event queue, which is waiting on this very heartbeat.
+          if (signal.aborted) return;
+          const aborted = Promise.withResolvers<void>();
+          const stop = () => aborted.resolve();
+          signal.addEventListener("abort", stop, { once: true });
+          try {
+            await Promise.race([hooks.onProgress(progress), aborted.promise]);
+          } finally {
+            signal.removeEventListener("abort", stop);
+          }
+        },
+      });
       const sweep = () => {
         // Let the runner finalize the child in the collaboration store first.
         setTimeout(
@@ -3420,6 +3436,15 @@ export async function createWorkbenchHost(
         },
       };
       if (includeContextMap && launch?.approvals.read) {
+        if (launch.collaboration && options.collaboration) {
+          contextMap.agents = await agentsForDisplay(
+            context,
+            task,
+            options.collaboration,
+            launch.collaboration,
+            clean,
+          ).catch(() => []);
+        }
         const patterns = await privatePatterns(context, taskId);
         const publicText = (text: string) =>
           redact(text, [

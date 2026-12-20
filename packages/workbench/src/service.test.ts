@@ -36,11 +36,20 @@ import {
   seedVerificationExample,
   VERIFICATION_IMAGE,
 } from "../../../apps/shell/src/main/verification-example";
+import { teamAgentsFromContext } from "../../../apps/shell/src/renderer/reference-composer";
+import { desktopDelegation } from "../../../apps/shell/src/runtime/workbench";
 import { MarsClient } from "../../../apps/vscode/src/client";
 import { HttpRpcTransport } from "../../../apps/vscode/src/rpc";
 import { loadHostChecks, resolveHostCheck } from "./host-checks";
-import { ChangesResultSchema, type CombineParams } from "./protocol";
-import { createWorkbenchService } from "./service";
+import {
+  ChangesResultSchema,
+  type CombineParams,
+  InspectResultSchema,
+} from "./protocol";
+import {
+  createWorkbenchService,
+  type WorkbenchServiceOptions,
+} from "./service";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -199,6 +208,9 @@ async function fixture(
     image?: string,
     registryOverride?: typeof registry,
     extra: {
+      managedDelegation?: NonNullable<
+        WorkbenchServiceOptions["managedDelegation"]
+      >;
       checksFile?: string;
       allowUnavailableSandbox?: boolean;
       verifiedExportsOnly?: boolean;
@@ -860,6 +872,160 @@ function structuredWrite(content: string, path = "repair.txt") {
     return sse({ content: `Created ${path}.` });
   };
 }
+
+test("managed desktop delegation projects only this task's agents across cancellation and restart", async () => {
+  expect(desktopDelegation(undefined)).toEqual({});
+  expect(desktopDelegation("true")).toEqual({});
+  const f = await fixture(128_000);
+  const hold = deferred();
+  const write = structuredWrite("child proposal", "proposal.txt");
+  let turns = 0;
+  let reviewerSignal: AbortSignal | null | undefined;
+  const model: NonNullable<RuntimeSessionOptions["fetch"]> = async (
+    _url,
+    init,
+  ) => {
+    const body = String(init?.body);
+    if (body.includes("mars_delegate")) {
+      if (turns++ < 2) {
+        const writer = turns === 1;
+        return sse(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: `delegate_${turns}`,
+                type: "function",
+                function: {
+                  name: "mars_delegate",
+                  arguments: JSON.stringify({
+                    role_label: writer ? "writer" : "reviewer",
+                    instruction: writer
+                      ? "Draft a private proposal."
+                      : "Assess the baseline.",
+                    write: writer,
+                    ...(writer ? { write_paths: ["proposal.txt"] } : {}),
+                    max_tokens: 16_000,
+                    max_duration_ms: 40_000,
+                    max_steps: 4,
+                    max_messages: 1,
+                  }),
+                },
+              },
+            ],
+          },
+          "tool_calls",
+        );
+      }
+    } else if (body.includes("Draft a private proposal.")) return write();
+    else if (body.includes("Assess the baseline."))
+      reviewerSignal = init?.signal;
+    await waitGate(hold.promise, init?.signal);
+    return sse({ content: "unreachable" });
+  };
+  const open = async () => {
+    const { service, connection } = await f.start(
+      model,
+      undefined,
+      undefined,
+      desktopDelegation("1"),
+    );
+    const bridge = createBridge({
+      connectionScope: scope,
+      transport: createLoopbackTransport({
+        url: service.url,
+        token: connection.token,
+      }),
+    });
+    async function call(method: string, params: object) {
+      const response = await bridge.call(method, params);
+      if (!response.ok) throw new Error(`${method}: ${response.error.kind}`);
+      return response.result;
+    }
+    async function inspect(task_id: string, include_context_map = true) {
+      return InspectResultSchema.parse(
+        await call("tasks.inspect", { task_id, include_context_map }),
+      );
+    }
+    async function start() {
+      const pending = task();
+      Object.assign(pending.budget, {
+        max_tokens: 120_000,
+        max_depth: 3,
+        max_concurrency: 2,
+      });
+      await call("tasks.create", { task: pending });
+      await call("tasks.start", {
+        task_id: pending.task_id,
+        expected_revision: 0,
+        approvals: { read: true, write: true, execute: false },
+      });
+      return pending.task_id;
+    }
+    return { service, call, inspect, start };
+  };
+  const first = await open();
+  const task_id = await first.start();
+  const running = await eventually(
+    () => first.inspect(task_id),
+    (value) =>
+      !!reviewerSignal &&
+      value.context_map?.agents?.[1]?.status === "completed",
+  );
+  const agents = teamAgentsFromContext(running);
+  const root = agents[0]?.id;
+  if (!root) throw new Error("Missing coordinator");
+  expect(new Set(agents.map((a) => a.id)).size).toBe(3);
+  expect(agents).toEqual([
+    { id: root, role: "coordinator", parent_id: null, status: "running" },
+    {
+      id: expect.any(String),
+      role: "writer",
+      parent_id: root,
+      status: "completed",
+    },
+    {
+      id: expect.any(String),
+      role: "reviewer",
+      parent_id: root,
+      status: "active",
+    },
+  ]);
+  expect(running.context_map?.agents).toEqual(agents);
+  expect((await first.inspect(task_id, false)).context_map).toBeUndefined();
+  const writer = f.launches[1];
+  if (!writer) throw new Error("Missing child launch");
+  expect(await readFile(join(writer.cwd, "proposal.txt"), "utf8")).toBe(
+    "child proposal",
+  );
+  expect(await first.call("tasks.diff", { task_id })).toMatchObject({
+    files: [],
+  });
+  expect(await Bun.file(join(f.source, "proposal.txt")).exists()).toBe(false);
+
+  const other = await first.start();
+  const isolated = teamAgentsFromContext(await first.inspect(other));
+  expect(isolated).toHaveLength(1);
+  if (!isolated[0]) throw new Error("Missing second coordinator");
+  expect(isolated[0]?.id).not.toBe(root);
+  await first.call("tasks.cancel", { task_id });
+  const cancelled = teamAgentsFromContext(await first.inspect(task_id));
+  expect(cancelled.map((a) => a.status)).toEqual([
+    "cancelled",
+    "completed",
+    "cancelled",
+  ]);
+  expect(teamAgentsFromContext(await first.inspect(other))).toEqual(isolated);
+  await first.service.close();
+  expect(reviewerSignal?.aborted).toBe(true);
+  const second = await open();
+  expect(teamAgentsFromContext(await second.inspect(task_id))).toEqual(
+    cancelled,
+  );
+  expect(teamAgentsFromContext(await second.inspect(other))).toEqual([
+    { ...isolated[0], status: "paused" },
+  ]);
+}, 30_000);
 
 test("desktop combines pinned edits into a new workspace and verifies only the resulting bytes", async () => {
   const f = await fixture();

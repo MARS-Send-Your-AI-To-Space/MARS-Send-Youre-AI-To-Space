@@ -45,6 +45,7 @@ export interface TeamChatViewState {
   mentionIndex?: MentionIndex;
   searchPaths?: TeamChatBridgeApi["team.searchCode"];
   agents?: TeamAgent[];
+  onRefreshAgents?: () => void;
   searchQuery: string;
   searchHits?: MessageView[];
   resolvedRefs: Record<string, ReferencePreview>;
@@ -656,7 +657,7 @@ export function renderTeamChatPane(
         },
         h(doc, "h2", { class: "eyebrow" }, "Conversations"),
         h(doc, "ul", { class: "team-conv-list" }, ...convItems),
-        renderTeamAgents(doc, state.agents ?? []),
+        renderTeamAgents(doc, state.agents ?? [], state.onRefreshAgents),
       ),
       h(
         doc,

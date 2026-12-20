@@ -97,6 +97,22 @@ export function reportPackagingError(error: unknown) {
   );
 }
 
+/** Operator opt-in only. Reserve part of the desktop task's 120k tokens, never dollars. */
+export function desktopDelegation(setting: string | undefined) {
+  return setting === "1"
+    ? {
+        managedDelegation: {
+          pool: { max_tokens: 40_000, max_usd: 0 },
+          limits: {
+            max_depth: 1,
+            max_children_per_agent: 2,
+            max_total_children: 2,
+          },
+        },
+      }
+    : {};
+}
+
 async function serve(): Promise<void> {
   const input = createInterface({ input: process.stdin, terminal: false });
   let stop: () => void = () => {};
@@ -177,6 +193,7 @@ async function serve(): Promise<void> {
         : baseRegistry;
     const sandboxDockerPath = dockerPath ?? Bun.which("docker");
     const service = await createWorkbenchService({
+      ...desktopDelegation(process.env.MARS_DESKTOP_DELEGATION),
       sourceRoot: source,
       ...(image ? { image } : {}),
       ...(checksFile ? { checksFile } : {}),

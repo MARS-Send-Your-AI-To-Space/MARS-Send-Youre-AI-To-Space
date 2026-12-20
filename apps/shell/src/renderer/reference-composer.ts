@@ -1,3 +1,8 @@
+import {
+  MAX_CONTEXT_AGENTS,
+  type WorkbenchAgent,
+  WorkbenchAgentSchema,
+} from "@mars/contracts";
 import type { MentionIndex, ReferenceInput } from "@mars/team-chat";
 import {
   MAX_PATH_LENGTH,
@@ -21,11 +26,7 @@ import {
 import { h, type ShellDocument, type ShellElement } from "./dom";
 
 /** Only records supplied by the workbench; never infer agents from messages. */
-export interface TeamAgent {
-  id: string;
-  role: string;
-  parent_id: string | null;
-}
+export type TeamAgent = WorkbenchAgent;
 
 function codeQuery(value: string) {
   const input = value.trim();
@@ -98,26 +99,14 @@ export function teamAgentsFromContext(task: unknown): TeamAgent[] {
   )
     return [];
   const ids = new Set<string>();
-  return context.agents.slice(0, 500).flatMap((agent: unknown) => {
-    if (
-      !agent ||
-      typeof agent !== "object" ||
-      !("id" in agent) ||
-      !("role" in agent) ||
-      !("parent_id" in agent)
-    )
-      return [];
-    if (
-      typeof agent.id !== "string" ||
-      !agent.id ||
-      typeof agent.role !== "string" ||
-      !(agent.parent_id === null || typeof agent.parent_id === "string") ||
-      ids.has(agent.id)
-    )
-      return [];
-    ids.add(agent.id);
-    return [{ id: agent.id, role: agent.role, parent_id: agent.parent_id }];
-  });
+  return context.agents
+    .slice(0, MAX_CONTEXT_AGENTS)
+    .flatMap((agent: unknown) => {
+      const parsed = WorkbenchAgentSchema.safeParse(agent);
+      if (!parsed.success || ids.has(parsed.data.id)) return [];
+      ids.add(parsed.data.id);
+      return [parsed.data];
+    });
 }
 
 type Options = {
@@ -368,7 +357,17 @@ export function renderReferenceComposer(
 export function renderTeamAgents(
   doc: ShellDocument,
   agents: readonly TeamAgent[],
+  onRefresh?: () => void,
 ): ShellElement {
+  const refresh = onRefresh
+    ? h(
+        doc,
+        "button",
+        { type: "button", class: "team-close-btn" },
+        "Refresh agents",
+      )
+    : null;
+  if (onRefresh) refresh?.addEventListener("click", onRefresh);
   const seen = new Set<string>();
   const ids = new Set(agents.map((a) => a.id));
   const branch = (agent: TeamAgent): ShellElement => {
@@ -389,7 +388,13 @@ export function renderTeamAgents(
           doc,
           "small",
           { class: "muted" },
-          `${agent.role} · ${agent.parent_id ? "Subagent" : "Head agent"}`,
+          [
+            agent.role,
+            agent.parent_id ? "Subagent" : "Head agent",
+            agent.status,
+          ]
+            .filter(Boolean)
+            .join(" · "),
         ),
       ),
       children.length
@@ -411,6 +416,7 @@ export function renderTeamAgents(
     "section",
     { class: "team-agent-hierarchy", "aria-label": "Agent hierarchy" },
     h(doc, "h2", { class: "eyebrow" }, "Agent hierarchy"),
+    refresh,
     agents.length
       ? h(doc, "ul", { class: "team-agent-tree" }, ...nodes)
       : h(
