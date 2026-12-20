@@ -17,9 +17,8 @@ local repository with argv-only `git`.
   not here.
 - **Not a Git provider.** No network, no GitHub/GitLab API, no OAuth, no
   tokens, no clone/fetch. Only objects already committed in a repository the
-  host registered are read. The working tree, the index and the current branch
-  are never consulted; a reference pinned to a commit keeps resolving to that
-  commit after the branch moves or the file is renamed.
+  host registered are read. The working tree and index are never consulted.
+  The current branch never determines the pinned text, even after a rename.
 - **Not a path-based identifier.** `repo_id` is an opaque id
   (`^[A-Za-z0-9_.-]{1,64}$`) that the host maps to a directory at startup.
   Clients never register, never pass a directory, and never see one: no
@@ -102,6 +101,22 @@ Steps, in order: `rev-parse --verify <sha>^{commit}` → `ls-tree -z <sha> --
 <path>` → `cat-file -s <blob>` → `cat-file blob <blob>` → binary probe → fatal
 UTF-8 decode → line slice. The blob is read by its object id from the tree
 entry, never by path again.
+
+### Optional HEAD comparison
+
+`resolveReference(registry, locator, limits, { compareHead: true })` adds
+`comparison` to a successful preview without changing its identity or text.
+Desktop Team Chat requests it on **Inspect** and **Refresh** via
+`references.resolve` (`compare_head: true`) when the server advertises
+`reference_tracking`. HEAD means the registered repository's committed HEAD
+at inspection time, not the viewer's checkout or an upstream branch.
+
+An exact range match is `unchanged` or `moved` (with the current path and
+lines). Duplicate matches must be unique with surrounding context, otherwise
+the result is `ambiguous`. A modified range or whole-file blob is `changed`.
+If the original path is gone, Git rename detection is best effort; without
+a detected rename the result is `missing`. An unreadable HEAD, unsupported
+blob or failed comparison yields `unavailable`, not a failed pinned preview.
 
 ### Path search (`searchPaths`)
 

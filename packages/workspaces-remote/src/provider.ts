@@ -14,6 +14,7 @@ import {
   ArtifactRefSchema,
   BudgetSchema,
   type CheckpointRef,
+  type ExecutionProvider,
   type RequestContext,
   type WorkspaceRef,
 } from "@mars/contracts";
@@ -91,7 +92,8 @@ export interface RemoteWorkspaceProviderOptions {
 }
 
 export interface RemoteWorkspaceProvider
-  extends Omit<LocalWorkspaceProvider, "search"> {
+  extends Omit<LocalWorkspaceProvider, "search" | "reviewChanges" | "prepare"> {
+  prepare: ExecutionProvider["prepare"];
   readonly serverInfo: AgentServerInfo;
   isolation(): IsolationReport;
 }

@@ -98,7 +98,11 @@ export function createLoopbackTransport(options: {
       const timer = setTimeout(
         () => controller.abort(),
         options.timeoutMs ??
-          (request.method === "tasks.gitHandoff" ? 120_000 : 15_000),
+          (["tasks.gitHandoff", "tasks.combine", "tasks.changes"].includes(
+            request.method,
+          )
+            ? 120_000
+            : 15_000),
       );
       let response: Response;
       let body: string;

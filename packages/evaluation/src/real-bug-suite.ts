@@ -10,10 +10,33 @@ import {
 } from "@mars/datasets";
 import { z } from "zod";
 
+const repository = z.enum([
+  "boltons",
+  "toolz",
+  "underscore",
+  "cJSON",
+  "YAML-Tiny",
+]);
+type Repository = z.infer<typeof repository>;
 export const REAL_BUG_REPOSITORIES = {
   boltons: "https://github.com/mahmoud/boltons.git",
   toolz: "https://github.com/pytoolz/toolz.git",
-} as const;
+  underscore: "https://github.com/jashkenas/underscore.git",
+  cJSON: "https://github.com/DaveGamble/cJSON.git",
+  "YAML-Tiny": "https://github.com/Perl-Toolchain-Gang/YAML-Tiny.git",
+} as const satisfies Record<Repository, string>;
+
+// Only project package sources. Never expose build scripts, tests, or history.
+const projections = {
+  boltons: { language: "python", paths: ["boltons"] },
+  toolz: { language: "python", paths: ["toolz"] },
+  underscore: { language: "javascript", paths: ["underscore.js"] },
+  cJSON: { language: "c", paths: ["cJSON.c", "cJSON.h"] },
+  "YAML-Tiny": { language: "perl", paths: ["lib/YAML/Tiny.pm"] },
+} as const satisfies Record<
+  Repository,
+  { language: string; paths: readonly string[] }
+>;
 
 const fixture = (name: string) =>
   fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -27,12 +50,16 @@ const manifestSchema = z
         z
           .object({
             task_id: z.string().regex(/^[a-z][a-z0-9-]+$/),
-            repository: z.enum(["boltons", "toolz"]),
+            repository,
             parent: gitSha,
             fix: gitSha,
             request: HeldOutTaskSchema.shape.request,
           })
-          .strict(),
+          .strict()
+          .transform((task) => ({
+            ...task,
+            language: projections[task.repository].language,
+          })),
       )
       .min(1),
   })
@@ -55,10 +82,10 @@ export async function loadRealBugSuite() {
   const guard = createHeldOutGuard({
     schema: HELD_OUT_SPLIT_SCHEMA,
     split_id: manifest.split_id,
-    tasks: manifest.tasks.map(({ task_id, request }) => ({
+    tasks: manifest.tasks.map(({ task_id, request, language }) => ({
       task_id,
       request,
-      domain: "code/python",
+      domain: `code/${language}`,
       complexity: "light",
       role: "worker",
     })),
@@ -68,7 +95,9 @@ export async function loadRealBugSuite() {
     manifest,
     guard,
     oracle,
-    sha256: sha256(canonicalJson([manifest, sha256(await readFile(oracle))])),
+    sha256: sha256(
+      canonicalJson([manifest, projections, sha256(await readFile(oracle))]),
+    ),
   };
 }
 
@@ -83,6 +112,8 @@ async function command(argv: string[], cwd: string, input?: Uint8Array) {
       GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_NO_REPLACE_OBJECTS: "1",
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_ALLOW_PROTOCOL: "",
     },
   });
   const [stdout, stderr, code] = await Promise.all([
@@ -109,24 +140,34 @@ export async function projectRealBug(
   ).trim();
   if (parents !== `${task.fix} ${task.parent}`)
     throw new Error(`Not the exact single parent of ${task.fix}`);
+  const { language, paths } = projections[task.repository];
   const listing = decode(
-    await git("ls-tree", "-rz", task.parent, "--", task.repository),
+    await git("ls-tree", "-rz", task.parent, "--", ...paths),
   );
+  const allowed = new Set<string>(paths);
   const files = listing
     .split("\0")
     .filter(Boolean)
     .flatMap((entry) => {
-      const [mode, path] = entry.split("\t");
-      if (!path?.endsWith(".py") || path.split("/").includes("tests"))
+      const [mode, path, ...extra] = entry.split("\t");
+      if (!path || extra.length)
+        throw new Error(`Unsafe source entry: ${entry}`);
+      if (
+        language === "python" &&
+        (!path.endsWith(".py") || path.split("/").includes("tests"))
+      )
         return [];
       if (
         !/^100(644|755) blob [a-f0-9]{40}$/.test(mode ?? "") ||
-        !/^[a-zA-Z0-9_]+(?:\/[a-zA-Z0-9_]+)*\.py$/.test(path)
+        !(language === "python"
+          ? /^[a-zA-Z0-9_]+(?:\/[a-zA-Z0-9_]+)*\.py$/.test(path)
+          : allowed.has(path))
       )
         throw new Error(`Unsafe source entry: ${entry}`);
       return [path];
     });
-  if (!files.length) throw new Error("Pinned source contains no Python files");
+  if (!files.length || (language !== "python" && files.length !== allowed.size))
+    throw new Error(`Incomplete source projection for ${task.repository}`);
   await mkdir(workspace);
   const archive = await git("archive", task.parent, "--", ...files);
   await command(["tar", "-xf", "-"], workspace, archive);

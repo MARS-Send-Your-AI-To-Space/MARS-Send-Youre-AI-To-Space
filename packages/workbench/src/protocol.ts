@@ -1,7 +1,9 @@
 import {
   ArtifactRefSchema,
   CreateSessionFolderSchema,
+  HostCheckIdSchema,
   JournalEntryIdsSchema,
+  MAX_COMBINED_CHANGES,
   RequiredCheckSchema,
   SCHEMA_VERSION,
   ScopeSchema,
@@ -14,6 +16,7 @@ import {
   WorkbenchDescribeFields,
   WorkbenchInspectFields,
   WorkbenchPaidModelSchema,
+  WorkspaceChangeSchema,
   WorkspaceRefSchema,
 } from "@mars/contracts";
 import { z } from "zod";
@@ -67,6 +70,7 @@ export const DescribeResultSchema = z
         execute: z.boolean(),
         checkpoint: z.boolean(),
         git_handoff: z.literal(true).optional(),
+        combine: z.literal(true).optional(),
       })
       .strict(),
   })
@@ -76,6 +80,7 @@ export const DescribeOptionsSchema = z
   .object({
     include_paid_models: z.literal(true).optional(),
     include_git_handoff: z.literal(true).optional(),
+    include_combine: z.literal(true).optional(),
   })
   .strict();
 export type DescribeOptions = z.infer<typeof DescribeOptionsSchema>;
@@ -105,6 +110,45 @@ export const DiffResultSchema = z
   })
   .strict();
 export type DiffResult = z.infer<typeof DiffResultSchema>;
+
+export const ChangesResultSchema = z
+  .object({
+    task_id: id,
+    revision: id,
+    patch_sha256: sha256Hex,
+    baseline_sha256: sha256Hex,
+    changes: z.array(WorkspaceChangeSchema).max(5000),
+    check_ids: z.array(HostCheckIdSchema).max(32),
+    file_checks: revision.max(32),
+  })
+  .strict();
+export type ChangesResult = z.infer<typeof ChangesResultSchema>;
+
+/** A renderer can select positions in a pinned review, never submit edit bytes. */
+export const CombineParamsSchema = z
+  .object({
+    expected_baseline_sha256: sha256Hex,
+    sources: z
+      .array(
+        z
+          .object({
+            task_id: id,
+            expected_revision: id,
+            expected_patch_sha256: sha256Hex,
+            indexes: z
+              .array(revision.max(4999))
+              .min(1)
+              .max(MAX_COMBINED_CHANGES),
+          })
+          .strict(),
+      )
+      .min(2)
+      .max(8),
+    approvals: ApprovalsSchema,
+    check_ids: z.array(HostCheckIdSchema).max(32),
+  })
+  .strict();
+export type CombineParams = z.infer<typeof CombineParamsSchema>;
 export const EvidenceRecordSchema = z
   .object({
     event_id: id,
@@ -551,6 +595,8 @@ export const RpcRequestSchema = z.discriminatedUnion("method", [
     z.object({ task_id: id, artifact: ArtifactRefSchema }).strict(),
   ),
   method("tasks.diff", taskId),
+  method("tasks.changes", taskId),
+  method("tasks.combine", CombineParamsSchema),
   method(
     "tasks.evidence",
     z

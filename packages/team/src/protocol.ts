@@ -157,7 +157,7 @@ export const CreateReferenceParamsSchema = z
 export type CreateReferenceParams = z.infer<typeof CreateReferenceParamsSchema>;
 
 export const ResolveReferenceParamsSchema = z
-  .object({ reference_id: id })
+  .object({ reference_id: id, compare_head: z.boolean().optional() })
   .strict();
 
 export const SearchPathsParamsSchema = z
@@ -329,6 +329,7 @@ export const TeamDescribeResultSchema = z
         search: z.boolean(),
         /** True when the host wired a `@mars/code-refs` registry into the server. */
         references: z.boolean(),
+        reference_tracking: z.boolean(),
         agent: z.boolean(),
       })
       .strict(),

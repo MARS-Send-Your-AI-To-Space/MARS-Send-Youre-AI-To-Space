@@ -42,6 +42,7 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
 import {
   type Bot,
@@ -184,10 +185,13 @@ export function createDesktopUI(host: DesktopHost) {
   async function cloudAction(request: CloudRequest, background = false) {
     if (!host.marsCloud || !accountName || syncing) return;
     syncing = true;
-    if (request.action === "oauth") {
-      browserSignIn = true;
+    if (request.action === "oauth") browserSignIn = true;
+    if (
+      browserSignIn ||
+      request.action === "deleteHistory" ||
+      request.action === "resume"
+    )
       render();
-    }
     const previous = cloud;
     try {
       cloud = await host.marsCloud.request(request);
@@ -221,6 +225,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (disposed) return;
     if (
       !background ||
+      page === "profile" ||
       (page === "sessions" &&
         JSON.stringify(previous?.tasks) !== JSON.stringify(cloud?.tasks))
     )
@@ -516,7 +521,7 @@ export function createDesktopUI(host: DesktopHost) {
     chatCards.clear();
     render();
   }
-  function openSession(id: string) {
+  function openSession(id: string, tab: typeof detailTab = "overview") {
     if (busy) return;
     if (page === "team") team.close();
     stash();
@@ -531,7 +536,7 @@ export function createDesktopUI(host: DesktopHost) {
     draft = s?.draft ?? "";
     page = "home";
     notice = "";
-    detailTab = "overview";
+    detailTab = tab;
     resetActivity();
     const requestedPaid =
       owned?.status === "pending" &&
@@ -692,8 +697,14 @@ export function createDesktopUI(host: DesktopHost) {
           bridge["workbench.describe"]({
             include_paid_models: true,
             include_git_handoff: true,
+            include_combine: true,
           }).then(async (result) => {
             if (result.ok) return result;
+            const handoff = await bridge["workbench.describe"]({
+              include_paid_models: true,
+              include_git_handoff: true,
+            });
+            if (handoff.ok) return handoff;
             const pricing = await bridge["workbench.describe"]({
               include_paid_models: true,
             });
@@ -2780,6 +2791,43 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function changePickerAction(t: Task) {
+    const bridge = host.marsWorkbench;
+    const current = description;
+    if (
+      !workbenchAvailable ||
+      !current?.capabilities.combine ||
+      t.status !== "completed" ||
+      !bridge?.["tasks.changes"] ||
+      !bridge["tasks.combine"]
+    )
+      return null;
+    const candidates = tasks.filter((task) => task.status === "completed");
+    if (candidates.length < 2) return null;
+    return button(
+      "Combine changes",
+      () => {
+        const generation = workspaceGeneration;
+        showChangePicker(doc, t, candidates, current, bridge, (created) => {
+          if (disposed || generation !== workspaceGeneration) return;
+          tasks = [
+            created,
+            ...tasks.filter((item) => item.task_id !== created.task_id),
+          ];
+          inspectorOpen = true;
+          openSession(created.task_id, "checks");
+          notice =
+            created.status === "running"
+              ? "Patch reconstructed. See Checks for the combined task’s results."
+              : "Patch reconstructed. No required checks were selected.";
+          render();
+        });
+      },
+      "button combine-changes",
+      "split",
+      busy,
+    );
+  }
   function detailPanel() {
     const t = task();
     const evidence = currentReview();
@@ -2857,6 +2905,7 @@ export function createDesktopUI(host: DesktopHost) {
             : el(
                 "div",
                 { class: "stack" },
+                detailTab === "changes" && changePickerAction(t),
                 renderPatchReview(
                   shellDoc,
                   evidence,
@@ -3926,6 +3975,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
   }
   function closeComparison() {
+    doc.querySelector<HTMLDialogElement>("dialog.change-picker[open]")?.close();
     doc
       .querySelector<HTMLDialogElement>("dialog.chat-comparison[open]")
       ?.close();
@@ -4550,7 +4600,10 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
     if (cloud.phase === "unavailable") return panel;
-    const on = cloud.phase === "connected" || cloud.phase === "other";
+    const on =
+      cloud.phase === "connected" ||
+      cloud.phase === "paused" ||
+      cloud.phase === "other";
     panel.append(
       el(
         "p",
@@ -4559,14 +4612,43 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
     if (on) {
-      if (cloud.phase === "connected")
+      const paused = cloud.phase === "paused";
+      if (paused)
         panel.append(
-          button("Sync now", () => void cloudAction({ action: "sync" })),
+          el(
+            "p",
+            { class: "muted" },
+            "Resuming sync can put previously removed history back in the cloud.",
+          ),
+        );
+      const linked = cloud.phase !== "other";
+      const control = (
+        label: string,
+        request: CloudRequest,
+        style = "button",
+      ) =>
+        button(
+          label,
+          () => void cloudAction(request),
+          style,
+          undefined,
+          syncing,
         );
       panel.append(
-        button(
-          "Turn off on this device",
-          () => void cloudAction({ action: "disconnect" }),
+        el(
+          "div",
+          { class: "task-actions" },
+          linked &&
+            (paused
+              ? control("Resume sync", { action: "resume" })
+              : control("Sync now", { action: "sync" })),
+          control("Turn off on this device", { action: "disconnect" }),
+          linked &&
+            control(
+              "Remove my cloud copy",
+              { action: "deleteHistory" },
+              "button danger",
+            ),
         ),
       );
     } else {
@@ -5006,6 +5088,12 @@ export function createDesktopUI(host: DesktopHost) {
     chatWorkspace = undefined;
     render();
     void refresh();
+    if (
+      cloud?.phase === "other" ||
+      cloud?.phase === "connected" ||
+      cloud?.phase === "paused"
+    )
+      void cloudAction({ action: "status" });
     if (page === "editor") void ide?.load();
   });
   const stopExtensions = host.marsExtensions?.onChanged?.(

@@ -190,7 +190,7 @@ export function assertArtifactBytes(
 
 export async function materializeSnapshot(
   destination: string,
-  snapshot: TreeSnapshot,
+  snapshot: Pick<TreeSnapshot, "files" | "directories">,
 ): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o700 });
   for (const directory of snapshot.directories) {

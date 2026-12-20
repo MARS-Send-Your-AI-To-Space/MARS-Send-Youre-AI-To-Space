@@ -56,6 +56,8 @@ test("isReadMethod and isBridgeMethod accept exactly the whitelisted method name
   }
   expect(isReadMethod("tasks.start")).toBe(false);
   expect(isBridgeMethod("tasks.start")).toBe(true);
+  expect(isReadMethod("tasks.combine")).toBe(false);
+  expect(isBridgeMethod("tasks.combine")).toBe(true);
 });
 
 test("the preload exposes only the frozen workbench, assistant, team chat, patch handoff, IDE and pilot diagnostics bridges", async () => {
@@ -221,6 +223,7 @@ test("read method names are server RPC discriminators", () => {
     "tasks.events",
     "tasks.artifact",
     "tasks.diff",
+    "tasks.changes",
     "tasks.verification",
     "tasks.evidence",
     "tasks.journal",

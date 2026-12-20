@@ -5,6 +5,9 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
+    "@lezer/common": "1.5.7",
+    "@lezer/go": "1.0.1",
+    "@lezer/python": "1.1.19",
     "@mars/context": "workspace:*",
     "@mars/contracts": "workspace:*",
     "@mars/execution": "workspace:*",
