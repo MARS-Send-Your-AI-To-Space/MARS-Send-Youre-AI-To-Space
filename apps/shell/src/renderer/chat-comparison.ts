@@ -9,8 +9,8 @@ type Row = {
   same: boolean;
 };
 
-// Saved chats have at most 100 messages. A same-role edit costs less than
-// delete + insert, but prefer a gap over cascading edits after a missing turn.
+// Saved chats have at most 100 messages. Prefer matching prompts over
+// repeated replies, and either same-role edit over a delete + insert (6).
 export function compareMessages(left: Message[], right: Message[]): Row[] {
   const key = (message: Message) =>
     JSON.stringify([message.role, message.content, message.interaction]);
@@ -23,11 +23,12 @@ export function compareMessages(left: Message[], right: Message[]): Row[] {
     for (let j = b.length; j >= 0; j--) {
       const index = i * width + j;
       if (i === a.length && j === b.length) continue;
-      const remove = i < a.length ? 2 + (cost[index + width] ?? 0) : Infinity;
-      const add = j < b.length ? 2 + (cost[index + 1] ?? 0) : Infinity;
+      const remove = i < a.length ? 3 + (cost[index + width] ?? 0) : Infinity;
+      const add = j < b.length ? 3 + (cost[index + 1] ?? 0) : Infinity;
+      const edit = left[i]?.role === "user" ? 5 : 4;
       const pair =
         left[i]?.role === right[j]?.role
-          ? (a[i] === b[j] ? 0 : 3) + (cost[index + width + 1] ?? 0)
+          ? (a[i] === b[j] ? 0 : edit) + (cost[index + width + 1] ?? 0)
           : Infinity;
       cost[index] = Math.min(remove, add, pair);
       steps[index] =

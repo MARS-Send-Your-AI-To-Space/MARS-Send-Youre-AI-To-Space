@@ -56,6 +56,23 @@ test("aligns inserted turns and edits without losing either transcript", () => {
   expect([a, b]).toEqual(before);
 });
 
+test("an inserted turn repeating the old answer doesn't displace the prompt", () => {
+  const original = [user("run"), reply("ok")];
+  const edited = [user("wait"), reply("ok"), user("run"), reply("done")];
+  for (const [a, b] of [
+    [original, edited],
+    [edited, original],
+  ] as const) {
+    const rows = compareMessages(a, b);
+    expect(rows[2]).toEqual({
+      left: user("run"),
+      right: user("run"),
+      same: true,
+    });
+    expect(rows[3]).toEqual({ left: a.at(-1), right: b.at(-1), same: false });
+  }
+});
+
 test("role and card actions are part of message identity", () => {
   const choice = (id: string) => ({
     ...user("choose"),
