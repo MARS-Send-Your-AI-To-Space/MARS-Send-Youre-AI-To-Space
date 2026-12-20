@@ -9,14 +9,37 @@ import {
 
 export const LOCAL_CHAT_LIMIT = 100;
 
-const schema =
-  "CREATE TABLE IF NOT EXISTS chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL)";
+const schema = `
+  CREATE TABLE IF NOT EXISTS chats (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS chat_forks (copy_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);
+`;
+
+function hasTable(db: DatabaseSync, name: string) {
+  return db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+    .get(name);
+}
 
 function list(db: DatabaseSync): AssistantSession[] {
   return db
     .prepare("SELECT data FROM chats ORDER BY seq DESC")
     .all()
     .map((row) => AssistantSessionSchema.parse(JSON.parse(String(row.data))));
+}
+
+// Enrich only assistant results. Older readers and cloud v1 both require
+// the original strict chat JSON, and replacing a chat must not erase its link.
+function withParents(db: DatabaseSync, sessions: AssistantSession[]) {
+  if (!hasTable(db, "chat_forks")) return sessions;
+  const byId = new Map(sessions.map((chat) => [chat.id, chat]));
+  for (const row of db
+    .prepare("SELECT copy_id, parent_id FROM chat_forks")
+    .all()) {
+    const copy = byId.get(String(row.copy_id));
+    const parent = byId.get(String(row.parent_id));
+    if (copy && parent && copy !== parent) copy.forkedFrom = parent.id;
+  }
+  return sessions;
 }
 
 export async function readHistory(path: string): Promise<AssistantSession[]> {
@@ -29,20 +52,24 @@ export async function readHistory(path: string): Promise<AssistantSession[]> {
   // A read can require a write to roll back a hot journal after a crash.
   const db = new DatabaseSync(path);
   try {
-    db.exec("PRAGMA busy_timeout=2000");
+    db.exec("PRAGMA busy_timeout=2000; BEGIN");
     // A second instance may have just created the database for its first send.
-    if (
-      !db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chats'",
-        )
-        .get()
-    )
-      return [];
-    return list(db);
+    if (!hasTable(db, "chats")) return [];
+    return withParents(db, list(db));
   } finally {
     db.close();
   }
+}
+
+function putChat(
+  db: DatabaseSync,
+  { forkedFrom: _, ...chat }: AssistantSession,
+) {
+  db.prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)").run(
+    chat.id,
+    JSON.stringify(chat),
+  );
+  return chat;
 }
 
 /** Commit one complete turn only if its input history is still current. */
@@ -63,11 +90,11 @@ export async function saveTurn(
     ) {
       return null;
     }
-    db.prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)").run(
-      updated.id,
-      JSON.stringify(updated),
-    );
-    return [updated, ...fresh.filter((chat) => chat.id !== updated.id)];
+    const saved = putChat(db, updated);
+    return withParents(db, [
+      saved,
+      ...fresh.filter((chat) => chat.id !== saved.id),
+    ]);
   });
 }
 
@@ -113,11 +140,7 @@ export function mergeHistory(
     const forks: { from: string; to: string }[] = [];
     const merged = new Map(local.map((chat) => [chat.id, chat]));
     const put = (chat: AssistantSession) => {
-      merged.set(chat.id, chat);
-      db.prepare("INSERT OR REPLACE INTO chats (id, data) VALUES (?, ?)").run(
-        chat.id,
-        JSON.stringify(chat),
-      );
+      merged.set(chat.id, putChat(db, chat));
     };
     for (const remote of incoming) {
       const here = merged.get(remote.id);
@@ -125,6 +148,9 @@ export function mergeHistory(
         const common = Math.min(here.messages.length, remote.messages.length);
         if (prefix(here, common) !== prefix(remote, common)) {
           const id = randomUUID();
+          db.prepare(
+            "INSERT INTO chat_forks (copy_id, parent_id) VALUES (?, ?)",
+          ).run(id, here.id);
           forks.push({ from: here.id, to: id });
           put({
             ...here,
