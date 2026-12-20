@@ -348,6 +348,21 @@ test("repeated learning trials pair seeds, isolate journals and count one task v
     await expect(run("over", { ...plan, max_total_usd: 3 })).rejects.toThrow(
       "total USD cap",
     );
+    await expect(
+      run("overflow", {
+        ...plan,
+        budget_per_task: { ...plan.budget_per_task, max_usd: Number.MAX_VALUE },
+      }),
+    ).rejects.toThrow("total USD cap");
+    // Six attempts at 3000.05 round up to 18000.300000000003.
+    const exact = await run("exact", {
+      ...plan,
+      repeats: 3,
+      budget_per_task: { ...plan.budget_per_task, max_usd: 3000.05 },
+      max_total_usd: 18000.3,
+    });
+    expect(exact.arms.baseline.tasks).toMatchObject({ passed: 1, unstable: 1 });
+    expect(exact.paired).toMatchObject({ pairs: 1, ties: 1 });
     const first = await run("first");
     expect(await run("second")).toEqual(first);
     expect(first.policy.repeats).toBe(2);

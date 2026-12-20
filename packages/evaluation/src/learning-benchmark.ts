@@ -8,6 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { exceedsUsd } from "@mars/contracts";
 import { canonicalJson, sha256 } from "@mars/contracts/canonical";
 import {
   EXECUTION_PACKAGE_VERSION,
@@ -337,7 +338,11 @@ export async function runLearningBenchmark(
     throw new Error("Held-out suite digest mismatch.");
   const repeats = plan.repeats ?? 1;
   const count = suite.tasks.length * Arms.length * repeats;
-  if (count * plan.budget_per_task.max_usd > plan.max_total_usd + 1e-12)
+  const requiredUsd = count * plan.budget_per_task.max_usd;
+  if (
+    !Number.isFinite(requiredUsd) ||
+    exceedsUsd(requiredUsd, plan.max_total_usd)
+  )
     throw new Error("Matched trial budgets exceed the total USD cap.");
   if (options.mode === "live") {
     if (
