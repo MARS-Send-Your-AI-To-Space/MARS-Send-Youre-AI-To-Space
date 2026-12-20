@@ -433,7 +433,13 @@ export function createIdeController(
           continue;
         }
         if (file.kind !== "file" || file.file.hash === tab.hash) continue;
-        if (tab.text !== tab.saved) {
+        // A save may have reached disk just before the renderer lost its reply.
+        // Only retire a recovered draft if the exact bytes we would save match.
+        const alreadySaved =
+          tab.recovered &&
+          normalizeLineEndings(file.file.text) === tab.text &&
+          restoreLineEndings(tab.text, tab) === file.file.text;
+        if (tab.text !== tab.saved && !alreadySaved) {
           show(
             `${tab.path} changed on disk. Your unsaved buffer was retained; copy it before reopening the file.`,
             true,
