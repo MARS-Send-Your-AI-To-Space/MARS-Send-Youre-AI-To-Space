@@ -14,6 +14,11 @@ for (const turns of [64, 256, 1024]) {
       paths: 3,
     });
     expect(result.retained).toEqual(result.available);
-    expect(result.recent.failures).toBeLessThan(result.retained.failures);
+    expect(result.recent).toEqual({
+      goal: 2,
+      decisions: 1,
+      failures: 0,
+      paths: 1,
+    });
   });
 }
