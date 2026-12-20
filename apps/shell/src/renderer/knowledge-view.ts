@@ -229,7 +229,8 @@ export function renderKnowledge(
       (node) =>
         node.kind === "symbol" && symbolKey(node) === view.selectedSymbol,
     );
-    selected = matches.length === 1 ? matches[0]?.id : undefined;
+    if (!matches.some((node) => node.id === selected))
+      selected = matches.length === 1 ? matches[0]?.id : undefined;
   }
   const selectRelated = (id: string) => {
     selected = id;

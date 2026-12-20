@@ -231,6 +231,25 @@ test("edit impact follows incoming calls across filters, caps depth, and navigat
   );
 });
 
+test("rerenders preserve the selected function among same-file namesakes", async () => {
+  const { state, graph } = await callFixture();
+  graph.nodes.push({
+    id: "shadow",
+    label: "load",
+    kind: "symbol",
+    source_file: "src/load.ts",
+    line: 42,
+  });
+  const doc = new MiniDocument();
+  const view = renderKnowledge(doc, state) as MiniElement;
+  find(view, "data-knowledge-list-node", "code:shadow").click();
+  const rerendered = renderKnowledge(doc, state) as MiniElement;
+  expect(
+    find(rerendered, "aria-label", "Knowledge details").textContent,
+  ).toContain("src/load.ts:42");
+  expect(state.knowledge?.selectedId).toBe("code:shadow");
+});
+
 test("auto re-index is mounted and revision scoped, keeping a unique function across id shifts", async () => {
   const { state, graph } = await callFixture();
   const task = state.selectedTask;
