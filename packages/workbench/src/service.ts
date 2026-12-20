@@ -77,7 +77,6 @@ import {
   createLocalWorkspaceProvider,
   DockerSandboxPrerequisiteError,
   type LocalWorkspaceProvider,
-  WorkspaceNotFoundError,
 } from "@mars/workspaces";
 import {
   clientFor,
@@ -101,6 +100,7 @@ import {
   WorkbenchError,
 } from "./server";
 import type { WorkbenchSpecialists } from "./specialist-routing";
+import { workspaceHost } from "./workspace-host";
 
 /** How often the skill curator runs while the workbench is up. */
 export const SKILL_CURATOR_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -737,29 +737,7 @@ export async function createWorkbenchService(
         ...(researchRoot ? [researchRoot] : []),
         ...(graphRoot ? [graphRoot] : []),
       ],
-      workspace: {
-        prepare: provider.prepare.bind(provider),
-        read: provider.read.bind(provider),
-        write: provider.write.bind(provider),
-        remove: provider.remove.bind(provider),
-        execute: provider.execute.bind(provider),
-        checkpoint: provider.checkpoint.bind(provider),
-        restore: provider.restore.bind(provider),
-        collect: provider.collect.bind(provider),
-        stop: provider.stop.bind(provider),
-        diff: provider.diff.bind(provider),
-        ...(canExecute ? { runCheck: provider.runCheck.bind(provider) } : {}),
-        exportPatch: provider.exportPatch.bind(provider),
-        ...("search" in provider
-          ? { search: provider.search.bind(provider) }
-          : {}),
-        cwd: provider.workspacePath.bind(provider),
-        async reopen(context, taskId) {
-          const workspace = await provider.discover(context, taskId);
-          if (!workspace) throw new WorkspaceNotFoundError();
-          return workspace;
-        },
-      },
+      workspace: workspaceHost(provider, canExecute),
       ...(options.runtimeFactory
         ? { runtimeFactory: options.runtimeFactory }
         : {}),

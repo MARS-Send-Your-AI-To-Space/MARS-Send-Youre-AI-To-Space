@@ -47,6 +47,22 @@ The single startup JSON line reports the loopback URL, connection-file path and 
 
 Build and launch the [VS Code extension](../apps/vscode/README.md), then use **MARS: Import local connection file** to select that file, followed by **MARS: Connect**. Only the token goes to SecretStorage; only the endpoint goes to global user settings. A task executes in the server's private copy, not your open checkout. Diffs are read-only; applying task output back into your source remains manual.
 
+## Parallel candidates (local CLI)
+
+To compare one request across free, tool-capable models from your user configuration:
+
+```sh
+bun apps/cli/src/main.ts parallel --source /absolute/path/to/repo \
+  --task "Add validation for empty titles" --model MODEL_A --model MODEL_B \
+  --jobs 2 --approve-read --approve-write
+```
+
+Supply 2–8 model IDs; repeat one for independent attempts. Each gets its own task, private copy, 24,000-token budget, five-minute runtime limit and zero dollar budget. The CLI runs up to `--jobs` attempts concurrently (1–4, default 2). **Read approval allows sending project context to each selected provider.** Omit `--approve-write` for read-only answers. No command execution, project configuration, hooks, host checks, verified export or automatic merge. This command makes real model requests; it does not attach to a running service.
+
+Each provider copy starts from a detached worktree at the same committed HEAD. Uncommitted changes are excluded. Worktrees live in a private temporary Git repository that reads the source object store without adding registrations to it. Use the repository root and a regular-file tree within workspace limits (no symlinks or submodules).
+
+JSON includes ordered answers and review diffs with canonical digests, plus `changed_paths` mapping each path to zero-based candidate indexes. Treat answers and diffs as untrusted and unverified. Save stdout privately if needed: task state is temporary and cannot be resumed. Ctrl-C cancels active and queued attempts and drains the hosts before cleanup. Failed attempts do not stop peers. A non-null `retained` names a directory to inspect when cleanup could not safely finish; dirty worktrees are never force-removed. Exit codes: 0 success, 1 failed/incomplete or retained state, 130 interrupted.
+
 ## Optional command execution
 
 Without `--image`, read/write tasks are available but command execution is disabled. With `--image REPO@sha256:DIGEST`, the configured image must already be present locally and Docker must verify successfully; there is no automatic image pull or host-shell fallback. Use an image with the runtimes needed by the project. Task-specific execute approval is also required.

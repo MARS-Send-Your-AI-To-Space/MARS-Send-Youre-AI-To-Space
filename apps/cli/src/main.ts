@@ -227,6 +227,10 @@ async function runModels(args: string[]): Promise<void> {
 /** Commands whose non-usage errors may carry paths or configuration, so they print this instead. */
 const REDACTED_FAILURES = new Map<string | undefined, string>([
   [
+    "parallel",
+    "MARS parallel could not start safely. Check the Git root, committed tree, free model IDs and provider availability. See mars parallel --help.",
+  ],
+  [
     "specialists",
     "MARS specialists evaluation could not complete safely. Check the held-out split, serving URL, model key variable and specialist registry state.",
   ],
@@ -357,6 +361,9 @@ try {
     console.log(JSON.stringify(await probeExecution(), null, 2));
   } else if (command === "models") {
     await runModels(process.argv.slice(3));
+  } else if (command === "parallel") {
+    const { runParallel } = await import("./parallel");
+    process.exitCode = await runParallel(process.argv.slice(3));
   } else if (command === "session") {
     const { runSession } = await import("./session/app");
     await runSession(process.argv.slice(3));
@@ -409,7 +416,7 @@ try {
     }
   } else {
     console.error(
-      "Usage: bun apps/cli/src/main.ts <doctor|smoke|models|serve|session|render|commands|vault|mcp|memory|skills|team|evolution|datasets|specialists|bench>",
+      "Usage: bun apps/cli/src/main.ts <doctor|smoke|models|serve|parallel|session|render|commands|vault|mcp|memory|skills|team|evolution|datasets|specialists|bench>",
     );
     process.exitCode = 2;
   }
