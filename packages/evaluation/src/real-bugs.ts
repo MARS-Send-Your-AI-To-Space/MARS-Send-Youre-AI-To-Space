@@ -26,7 +26,12 @@ import {
   replaySettings,
   type SourceChange,
 } from "./real-bug-replay";
-import { runBugSandbox, verifyRealBug } from "./real-bug-sandbox";
+import {
+  type BugRuntime,
+  prepareBugRuntime,
+  runBugSandbox,
+  verifyRealBug,
+} from "./real-bug-sandbox";
 import {
   applyRealBugFix,
   checkoutFor,
@@ -462,6 +467,7 @@ const reproductionHints = {
 export async function runRealBugAgent(
   input: ModelSettings & {
     task: RealBugTask;
+    node?: string | null;
     workspace: string;
     state: string;
     files: string[];
@@ -542,6 +548,7 @@ export async function runRealBugAgent(
         );
         const result = await runBugSandbox(workspace, remapped, {
           language: task.language,
+          node: input.node ?? null,
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(15_000),
@@ -639,15 +646,16 @@ export async function runRealBugSuite(
     changes: SourceChange[];
   }[] = [];
   try {
+    const runtime = await prepareBugRuntime(root, suite);
     for (const task of suite.manifest.tasks) {
       const checkout = checkoutFor(repositories, task);
       const workspace = join(root, task.task_id);
       const gold = join(root, `gold-${task.task_id}`);
       const files = await projectRealBug(task, checkout, workspace);
-      const parent = await verifyRealBug(workspace, suite.oracle, task);
+      const parent = await verifyRealBug(workspace, runtime, task);
       await projectRealBug(task, checkout, gold);
       await applyRealBugFix(task, checkout, gold, files);
-      const upstream_fix = await verifyRealBug(gold, suite.oracle, task);
+      const upstream_fix = await verifyRealBug(gold, runtime, task);
       const changes =
         mode.kind === "replay"
           ? (
@@ -696,7 +704,7 @@ export async function runRealBugSuite(
         const requestsBefore = metered?.count() ?? 0;
         item.row.trial = await gradeTrial(
           item,
-          suite.oracle,
+          runtime,
           join(root, `state-${item.task.task_id}`),
           { ...mode.model, ...(metered ? { fetch: metered.fetch } : {}) },
         );
@@ -744,7 +752,7 @@ export async function runRealBugSuite(
           );
           const trial = await gradeTrial(
             { ...item, workspace },
-            suite.oracle,
+            runtime,
             join(root, `state-${item.task.task_id}-${format}`),
             { ...replaySettings, editFormat: format, fetch: replay.fetch },
           );
@@ -835,7 +843,7 @@ async function gradeTrial(
     files,
     task,
   }: { workspace: string; files: string[]; task: RealBugTask },
-  oracle: string,
+  runtime: BugRuntime,
   state: string,
   live: ModelSettings,
 ): Promise<NonNullable<Row["trial"]>> {
@@ -847,6 +855,7 @@ async function gradeTrial(
   const before = await snapshot();
   const result = await runRealBugAgent({
     ...live,
+    node: runtime.node,
     workspace,
     files,
     task,
@@ -854,7 +863,7 @@ async function gradeTrial(
   }).catch(() => null);
   const after = await snapshot();
   const changed = before.some((digest, index) => digest !== after[index]);
-  const verifier = await verifyRealBug(workspace, oracle, task);
+  const verifier = await verifyRealBug(workspace, runtime, task);
   const { content, ...agent } = result ?? { content: "" };
   const category = classifyRealBugFailure(verifier.status, {
     changed,

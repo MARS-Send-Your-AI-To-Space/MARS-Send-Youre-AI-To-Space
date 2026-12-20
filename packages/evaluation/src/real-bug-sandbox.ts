@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmdirSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RealBugTask } from "./real-bug-suite";
+import type { RealBugSuite, RealBugTask } from "./real-bug-suite";
 
 const OUTPUT_BYTES = 24 * 1024;
 // Whole-trial aggregate limits, enforced by cgroup v2 across every descendant.
@@ -85,18 +86,46 @@ function trialCgroup() {
   };
 }
 
+export type BugRuntime = { oracle: string; node: string | null };
+
+// Root inside Bubblewrap's user namespace cannot traverse a private user home.
+// Stage only the required files once, outside every candidate workspace.
+export async function prepareBugRuntime(
+  root: string,
+  suite: RealBugSuite,
+): Promise<BugRuntime> {
+  const stage = async (source: string, name: string) => {
+    if (process.getuid?.() !== 0) return source;
+    const target = join(root, name);
+    await copyFile(source, target);
+    return target;
+  };
+  const needsNode = suite.manifest.tasks.some(
+    ({ language }) => language === "javascript",
+  );
+  const node = needsNode ? Bun.which("node") : null;
+  return {
+    oracle: await stage(suite.oracle, "oracle.py"),
+    node: node ? await stage(node, ".node") : null,
+  };
+}
+
 export async function runBugSandbox(
   workspace: string,
   argv: string[],
   options: {
     signal: AbortSignal;
     oracle?: string;
+    node: string | null;
     language: RealBugTask["language"];
   },
 ) {
   options.signal.throwIfAborted();
   // Toolchain managers may install Node outside /usr. Bind only its executable.
-  const node = options.language === "javascript" ? Bun.which("node") : null;
+  const node =
+    options.language === "javascript"
+      ? (options.node ?? Bun.which("node"))
+      : null;
   if (options.language === "javascript" && !node)
     throw new Error("JavaScript evaluations require Node.js on PATH");
   const cgroup = trialCgroup();
@@ -183,14 +212,18 @@ export async function runBugSandbox(
 
 export async function verifyRealBug(
   workspace: string,
-  oracle: string,
+  runtime: BugRuntime,
   task: RealBugTask,
 ) {
   try {
     const result = await runBugSandbox(
       workspace,
       ["python3", "-I", "-B", "/oracle.py", task.task_id],
-      { oracle, language: task.language, signal: AbortSignal.timeout(15_000) },
+      {
+        ...runtime,
+        language: task.language,
+        signal: AbortSignal.timeout(15_000),
+      },
     );
     const { exit_code, stderr } = result;
     const status = !/^Ran 1 test in /m.test(stderr)

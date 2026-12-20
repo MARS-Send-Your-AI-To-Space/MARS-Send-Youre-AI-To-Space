@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmdirSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MARS_EDIT_FORMATS } from "@mars/execution";
+import { prepareBugRuntime, runBugSandbox } from "./real-bug-sandbox";
 import { loadRealBugSuite, REAL_BUG_REPOSITORIES } from "./real-bug-suite";
 import { runRealBugSuite } from "./real-bugs";
 
@@ -23,16 +24,43 @@ const prerequisites = () => {
   } catch {
     return false;
   }
-  return (
-    existsSync("/usr/bin/bwrap") &&
-    Object.keys(REAL_BUG_REPOSITORIES).every((name) =>
-      existsSync(join(repos, name)),
-    )
-  );
+  return existsSync("/usr/bin/bwrap");
 };
-const canRun = prerequisites();
+const canSandbox = prerequisites();
+const canRun =
+  canSandbox &&
+  Object.keys(REAL_BUG_REPOSITORIES).every((name) =>
+    existsSync(join(repos, name)),
+  );
 
 const repoRoot = join(import.meta.dir, "../../..");
+
+test.skipIf(!canSandbox || !Bun.which("node"))(
+  "Node starts in the JavaScript sandbox without mounting the private oracle",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "mars-real-bug-node-"));
+    try {
+      const { node } = await prepareBugRuntime(root, await loadRealBugSuite());
+      const workspace = join(root, "candidate");
+      await mkdir(workspace);
+      const result = await runBugSandbox(
+        workspace,
+        [
+          "node",
+          "--jitless",
+          "-p",
+          "require('node:fs').existsSync('/oracle.py')",
+        ],
+        { language: "javascript", node, signal: AbortSignal.timeout(10_000) },
+      );
+      expect(result.exit_code).toBe(0);
+      expect(result.stdout.trim()).toBe("false");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
 
 test("offline CLI names only the missing checkouts needed by selected tasks", async () => {
   const root = await mkdtemp(join(tmpdir(), "mars-real-bug-missing-"));
@@ -126,11 +154,6 @@ test.skipIf(!canRun)(
   async () => {
     const { createServer } = await import("node:http");
     const root = await mkdtemp(join(tmpdir(), "mars-real-bug-cli-"));
-    // The benchmark must run from a traversable location: as root in a user
-    // namespace, the 750-permission home directory denies DAC override, so
-    // the CLI is copied out of it (never relax home permissions instead).
-    const cwd = process.getuid?.() === 0 ? join(root, "repo") : repoRoot;
-    if (cwd !== repoRoot) await Bun.$`cp -a ${repoRoot} ${cwd}`;
     const requests: string[] = [];
     let hits = 0;
     const server = createServer(async (req, res) => {
@@ -183,7 +206,7 @@ test.skipIf(!canRun)(
             ...extra,
           ],
           {
-            cwd,
+            cwd: repoRoot,
             env: { ...process.env, EVAL_MOCK_KEY: "test-key" },
             stdout: "pipe",
             stderr: "pipe",
