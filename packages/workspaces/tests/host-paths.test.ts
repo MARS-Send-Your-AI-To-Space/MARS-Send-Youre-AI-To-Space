@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -209,6 +210,47 @@ test("combined changes stage new parents without merging directory aliases", asy
         expect(existsSync(join(other, "src/item.ts"))).toBe(false);
       }
     } finally {
+      await provider.close();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("patch proofs use workspace staging, independent of system temp and parent Git repositories", async () => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), "mars-export-"));
+  const sourceRoot = join(base, "source");
+  const rootDir = join(base, "state");
+  const tempKey = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const previous = process.env[tempKey];
+  try {
+    execFileSync("git", ["init", "--quiet", base]);
+    await mkdir(join(sourceRoot, "Docs"), { recursive: true });
+    if (!existsSync(join(sourceRoot, "docs")))
+      await mkdir(join(sourceRoot, "docs"));
+    await writeFile(join(sourceRoot, "file.txt"), "original\n");
+    const provider = await createLocalWorkspaceProvider({
+      sourceRoot,
+      rootDir,
+      artifacts: createInMemoryArtifactStore(),
+    });
+    try {
+      const workspace = await provider.prepare(context, "task-export");
+      await provider.remove(context, workspace, "file.txt");
+      const current = await provider.inspect(context, workspace.workspace_id);
+      process.env[tempKey] = sourceRoot;
+      const exported = await provider.exportPatch(context, current, {
+        compareSourceBaseline: true,
+      });
+      expect(exported.source_baseline).toBe("matches");
+      expect(exported.round_trip).toEqual({ status: "passed", reason: null });
+      expect(await readdir(join(rootDir, "staging"))).toEqual([]);
+      expect(await readFile(join(sourceRoot, "file.txt"), "utf8")).toBe(
+        "original\n",
+      );
+    } finally {
+      if (previous === undefined) delete process.env[tempKey];
+      else process.env[tempKey] = previous;
       await provider.close();
     }
   } finally {

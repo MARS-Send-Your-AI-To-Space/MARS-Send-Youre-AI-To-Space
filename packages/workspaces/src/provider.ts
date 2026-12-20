@@ -267,11 +267,14 @@ async function resolveProviderOptions(
   return { sourceRoot, rootDir, providerId, limits, extraIgnores };
 }
 
-async function privateScratchDirectory(prefix: string): Promise<string> {
-  if (process.platform !== "win32") return mkdtemp(join(tmpdir(), prefix));
+async function privateScratchDirectory(
+  prefix: string,
+  parent?: string,
+): Promise<string> {
+  if (process.platform !== "win32")
+    return mkdtemp(join(parent ?? tmpdir(), prefix));
   // A shared Windows TEMP may grant other users access through inheritance.
-  const parent = await realpath(tmpdir());
-  const path = join(parent, prefix + newToken());
+  const path = join(parent ?? (await realpath(tmpdir())), prefix + newToken());
   if (!isAbsoluteHostPath(path) || !(await ensurePrivateStateDirectory(path))) {
     throw new WorkspacePolicyError(
       "Scratch directory requires a private Windows ACL",
@@ -1254,7 +1257,12 @@ export async function createLocalWorkspaceProvider(
           })),
           ...binary.map((path) => ({ path, reason: "binary content" })),
         ];
-        const scratch = await privateScratchDirectory("mars-export-");
+        // Reconstruct on the same filesystem as prepare/restore: system TEMP
+        // may alias names the original workspace stores separately.
+        const scratch = await privateScratchDirectory(
+          `${current.workspace_id}-export-`,
+          join(rootDir, "staging"),
+        );
         const roundTrip = async (): Promise<{
           status: "passed" | "failed" | "unavailable";
           reason: string | null;
@@ -1282,7 +1290,10 @@ export async function createLocalWorkspaceProvider(
                     cwd: tree,
                     stdout: "pipe",
                     stderr: "pipe",
-                    env: { PATH: process.env.PATH ?? "" },
+                    env: {
+                      PATH: process.env.PATH ?? "",
+                      GIT_CEILING_DIRECTORIES: scratch,
+                    },
                   },
                 );
               } catch {
