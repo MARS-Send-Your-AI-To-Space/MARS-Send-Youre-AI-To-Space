@@ -84,6 +84,23 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("a shell argument's closing quote is not part of the password", () => {
+  for (const quote of ["'", '"']) {
+    for (const prefix of ["$ ", "```bash\n"]) {
+      const example =
+        prefix +
+        "echo " +
+        quote +
+        "export PASSWORD=inert-value" +
+        quote +
+        " && echo done\nMore instructions.";
+      expect(redactSecrets(example)).toBe(
+        example.replace("inert-value", "[redacted]"),
+      );
+    }
+  }
+});
+
 test("shell password words include concatenated and escaped segments", () => {
   for (const word of [
     'first"; inert-tail"',
