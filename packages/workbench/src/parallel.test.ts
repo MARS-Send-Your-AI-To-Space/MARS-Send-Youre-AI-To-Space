@@ -326,6 +326,32 @@ test("CLI requires read approval even with write approval", async () => {
   ).rejects.toThrow("Usage: mars parallel");
 });
 
+test("CLI returns 130 if Git preflight fails during an interrupt", async () => {
+  const { root, options } = await fixture();
+  const listeners = process.listeners("SIGINT");
+  const run = runParallel(
+    [
+      "--source",
+      root,
+      "--task",
+      options.request,
+      "--model",
+      "fixture/a",
+      "--model",
+      "fixture/b",
+      "--approve-read",
+    ],
+    () => {},
+    { registry: options.registry, runtimeFactory: simulate(async () => {}) },
+  );
+  const interrupt = process
+    .listeners("SIGINT")
+    .find((listener) => !listeners.includes(listener));
+  interrupt?.("SIGINT");
+  expect(await run).toBe(130);
+  expect(process.listeners("SIGINT")).toEqual(listeners);
+});
+
 test("an abort during session creation disposes without dispatching the task", async () => {
   const { options } = await fixture();
   const controller = new AbortController();

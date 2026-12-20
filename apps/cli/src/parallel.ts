@@ -74,6 +74,9 @@ export async function runParallel(
       result.candidates.some((c) => c.status !== "completed")
       ? 1
       : 0;
+  } catch (error) {
+    if (controller.signal.aborted) return 130;
+    throw error;
   } finally {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
