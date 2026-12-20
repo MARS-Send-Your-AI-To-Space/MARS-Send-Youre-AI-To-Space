@@ -214,12 +214,13 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   const user = { id: randomUUID(), email: "fixture@example.test" };
   const configured = "opaque-canary";
   let privateValues = [configured];
+  const keep = "API key: not required";
   const interaction = {
     messageIndex: 1,
     action: {
       componentId: "example",
       event: "submit" as const,
-      payload: { values: { password: "form-canary", keep: true } },
+      payload: { values: { keep, password: "form-canary" } },
     },
   };
   const local: AssistantSession = {
@@ -296,13 +297,13 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         ...interaction,
         action: {
           ...interaction.action,
-          payload: { values: { password: "[redacted]", keep: true } },
+          payload: { values: { keep, password: "[redacted]" } },
         },
       }),
       "Result: [redacted]",
     ]);
     expect(remote.messages[2]?.interaction?.action.payload).toEqual({
-      values: { password: "[redacted]", keep: true },
+      values: { password: "[redacted]", keep },
     });
     expect((await cloud({ action: "sync" })).forks).toEqual([]);
     expect(writes).toHaveLength(2);
@@ -312,7 +313,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     // JSONB may reorder form fields without changing the action text.
     const action = remote.messages[2]?.interaction?.action;
     if (action?.event !== "submit") throw new Error("Missing form submission");
-    action.payload.values = { keep: true, password: "[redacted]" };
+    action.payload.values = { password: "[redacted]", keep };
     chats = [{ ...remote, messages: [...remote.messages, ...more] }];
     revision++;
     expect((await cloud({ action: "sync" })).forks).toEqual([]);

@@ -131,6 +131,20 @@ function cloudInteraction(
   return { messageIndex, action: { ...action, payload: { values } } };
 }
 
+// Action text is generated, not a second user input. JSONB may reorder
+// the structured fields independently of the embedded JSON string.
+function cloudActionText(interaction: Interaction) {
+  const { action } = interaction;
+  if (action.event !== "submit") return actionText(interaction);
+  const values = Object.fromEntries(
+    Object.entries(action.payload.values).sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+  return actionText({
+    ...interaction,
+    action: { ...action, payload: { values } },
+  });
+}
+
 // Project a copy only. The raw prefix is still needed for saveTurn's stale-write check.
 export function cloudChat(
   { id, title, messages }: AssistantSession,
@@ -146,12 +160,11 @@ export function cloudChat(
     )
       return { role, content: "[redacted]" };
     const safe = interaction && cloudInteraction(interaction, mask);
-    const text =
-      interaction && content === actionText(interaction)
-        ? safe
-          ? actionText(safe)
-          : "[redacted]"
-        : mask(omitCredentialForms(content, index, hidden));
+    const text = interaction
+      ? safe
+        ? cloudActionText(safe)
+        : "[redacted]"
+      : mask(omitCredentialForms(content, index, hidden));
     return {
       role,
       content: cloudText(text.slice(0, 32000)),
