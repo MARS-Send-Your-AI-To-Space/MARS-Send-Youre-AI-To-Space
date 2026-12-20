@@ -112,6 +112,9 @@ test("an empty credential does not consume the next setting", () => {
     "PASSWORD=\nwrapped: fixture-canary",
   ]) {
     expect(redactSecrets(wrapped)).not.toContain("canary");
+    expect(redactSecrets(wrapped.replace("\n", "\r\n \r\n"))).not.toContain(
+      "canary",
+    );
   }
 });
 

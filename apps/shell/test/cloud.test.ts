@@ -559,6 +559,9 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("Password: <angle-canary>"),
         ...turn("Password:\n  example=wrapped-canary"),
         ...turn("PASSWORD=\nwrapped=fixture-canary"),
+        ...turn("PASSWORD=\n\nwrapped=fixture-canary"),
+        ...turn("Password:\r\n \r\n  p4ss=wrapped-canary"),
+        ...turn("PASSWORD=\n\n  MODE=wrapped-canary"),
         ...turn("`Password: example} opaque-canary`"),
         ...turn(
           'curl -H "Authorization: Bearer header-canary" --request GET https://api.test',

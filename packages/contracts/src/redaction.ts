@@ -75,15 +75,15 @@ function maskHeaders(text: string): string {
 }
 
 function startsSetting(prefix: string, rest: string) {
-  // A blank line separates configuration blocks. Immediately after the
-  // label, require stronger evidence: a password can itself contain = or :.
-  if (/\n[ \t]*\r?\n[ \t]*$/.test(prefix))
-    return /^(?:export[ \t]+)?[a-z_][\w.-]*[ \t]*(?:=|:[ \t])/i.test(rest);
-  if (/=[ \t]*\r?\n$/.test(prefix))
+  // Blank lines alone don't distinguish a setting from a wrapped password.
+  // Require a top-level env assignment or a recognizable YAML scalar.
+  if (/=\s*\n$/.test(prefix))
     return /^(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*[^=\s]/.test(rest);
   return (
-    /:[ \t]*\r?\n[ \t]*$/.test(prefix) &&
-    /^[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)[ \t]*(?:\r?\n|$)/i.test(rest)
+    /:\s*\n[ \t]*$/.test(prefix) &&
+    /^(?:[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)|host:[ \t]+[\w.-]+)[ \t]*(?:\r?\n|$)/i.test(
+      rest,
+    )
   );
 }
 
