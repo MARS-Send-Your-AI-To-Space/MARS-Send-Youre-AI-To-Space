@@ -253,6 +253,10 @@ function maskAssignments(text: string) {
   return result + maskBlock(text.slice(start));
 }
 
+// Process encoded multiline JSON values as a unit. Otherwise a literal
+// backslash-n can look like the value of an empty credential field.
+const encodedLines = /"(?:[^"\\\r\n]|\\[^rn])*\\[rn](?:[^"\\\r\n]|\\.)*"/;
+
 function maskBlock(text: string) {
   let out = "";
   let cursor = 0;
@@ -270,9 +274,24 @@ function maskBlock(text: string) {
     if (boundary >= 0) return closing + between.slice(boundary);
     return closing || (end < text.length ? " " : "");
   }
-  const fields = new RegExp(assignment);
+  const fields = text.includes("\\")
+    ? new RegExp(encodedLines.source + "|" + assignment.source, "gi")
+    : new RegExp(assignment);
   for (let match = fields.exec(text); match; match = fields.exec(text)) {
     const [raw, prefix, value] = match;
+    if (!prefix) {
+      try {
+        const decoded: string = JSON.parse(raw);
+        const safe = maskAssignments(decoded);
+        out +=
+          gap(match.index) + (safe === decoded ? raw : JSON.stringify(safe));
+        cursor = match.index + raw.length;
+        tailBoundary = undefined;
+      } catch {
+        fields.lastIndex = match.index + 1;
+      }
+      continue;
+    }
     if (!prefix || !value) continue;
     out += gap(match.index);
     cursor = match.index + raw.length;
@@ -281,7 +300,8 @@ function maskBlock(text: string) {
     // At the end of a JSON string the quote closes the enclosing diff or
     // message; it does not start a quoted credential on the next field.
     if (
-      (prefix.includes("\n") && startsSetting(prefix, text.slice(next))) ||
+      (prefix.includes("\n") &&
+        startsSetting(prefix, text.slice(next).replace(/^[+-][ \t]+/, ""))) ||
       (/^"\s*[,}\]]/.test(text.slice(next)) &&
         /[:,\[]\s*"(?:[^"\\\r\n]|\\.)*$/.test(text.slice(0, next)))
     ) {
