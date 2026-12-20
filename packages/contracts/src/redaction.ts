@@ -179,6 +179,13 @@ function inShellFence(text: string, offset: number) {
   return shellFence.test(line);
 }
 
+function startsScript(prefix: string) {
+  const options = /\b(?:bash|sh|zsh|ksh)((?:[ \t]+--?[\w-]+)+)[ \t]+$/.exec(
+    prefix,
+  )?.[1];
+  return !!options && /(?:^|\s)-[a-zA-Z]*c[a-zA-Z]*(?:\s|$)/.test(options);
+}
+
 // A shell word can concatenate bare, escaped and quoted segments. Only
 // an unquoted separator ends the assignment, not one inside a segment.
 function shellWordEnd(text: string, lineStart: number, start: number) {
@@ -189,11 +196,19 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
   let depth = 0;
   for (; i < text.length; i++) {
     if (i === start) enclosing = !!quote;
-    const ch = text.charAt(i);
+    let ch = text.charAt(i);
     if (ch === script) {
       if (i >= start) break;
       script = "";
-    } else if (ch === "\\" && quote !== "'") i++;
+      continue;
+    }
+    // In bash -c "...", an escaped double quote is a real delimiter
+    // for the nested script. Skip only the outer shell's escape.
+    if (script === '"' && ch === "\\" && text.charAt(i + 1) === '"') {
+      if (enclosing && quote === '"') break;
+      ch = text.charAt(++i);
+    }
+    if (ch === "\\" && quote !== "'") i++;
     else if (quote) {
       if (ch === quote) {
         // Preserve the enclosing argument's closing quote.
@@ -206,18 +221,15 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
     ) {
       // Quotes in shell comments are prose, not multiline strings.
-      const end = text.indexOf("\n", start);
-      return end < 0
-        ? text.length
-        : text.charAt(end - 1) === "\r"
-          ? end - 1
-          : end;
+      for (let end = start; end < text.length; end++) {
+        const current = text.charAt(end);
+        if (current === script || current === "\r" || current === "\n")
+          return end;
+        if (script && script !== "'" && current === "\\") end++;
+      }
+      return text.length;
     } else if (ch === "'" || ch === '"' || ch === "`") {
-      if (
-        i < start &&
-        !script &&
-        /\b(?:bash|sh|zsh|ksh)\s+-\w*c\s+$/.test(text.slice(lineStart, i))
-      )
+      if (i < start && !script && startsScript(text.slice(lineStart, i)))
         script = ch;
       else quote = ch;
     } else if (i >= start) {
@@ -372,7 +384,7 @@ function maskBlock(text: string) {
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
       const end = shellWordEnd(text, match.index - line.length, next);
-      const wrapper = end === cursor ? quote : "";
+      const wrapper = end === cursor && quote !== '\\"' ? quote : "";
       out += prefix + wrapper + MASK + wrapper;
       fields.lastIndex = cursor = end;
       continue;

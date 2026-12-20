@@ -152,9 +152,28 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("escaped quotes in a double-quoted script delimit the inner password", () => {
+  for (const prefix of ["$ ", "~~~sh\n"]) {
+    for (const word of [
+      String.raw`\"first inert-tail\"`,
+      String.raw`first\" second inert-tail\"`,
+    ]) {
+      const command =
+        prefix + 'bash -c "export PASSWORD=' + word + ' && echo done"';
+      const safe = redactSecrets(command);
+      expect(safe).not.toContain("inert-tail");
+      expect(safe).toEndWith(' && echo done"');
+      expect(redactSecrets(safe)).toBe(safe);
+    }
+  }
+});
+
 test("quoted scripts preserve commands and URLs preserve query parameters", () => {
   for (const line of [
     "bash -c 'export PASSWORD=inert && echo done'",
+    "sh -ce 'export PASSWORD=inert && echo done'",
+    "bash --noprofile --norc -c 'export PASSWORD=inert && echo done'",
+    "bash -c -e 'export PASSWORD=inert && echo done'",
     'sh -c "PASSWORD=inert;echo done"',
     'curl "https://example.test/?x=1&password=inert&mode=debug"',
   ]) {
@@ -164,6 +183,15 @@ test("quoted scripts preserve commands and URLs preserve query parameters", () =
 });
 
 test("shell comment punctuation never consumes the following command", () => {
+  for (const input of [
+    "$ bash -c 'echo yes # PASSWORD=inert' && echo done",
+    '$ sh -ce "echo yes # PASSWORD=inert" && echo done',
+    '$ sh -c "echo yes # PASSWORD=inert\\"tail" && echo done',
+  ]) {
+    expect(redactSecrets(input)).toBe(
+      input.replace(/inert(?:\\"tail)?/, "[redacted]"),
+    );
+  }
   for (const comment of ["# don't share", 'echo done # avoid "printing']) {
     const script =
       "```sh\r\n" + comment + " PASSWORD=inert\r\necho next\r\n```";
