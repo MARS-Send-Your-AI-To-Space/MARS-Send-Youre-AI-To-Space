@@ -95,6 +95,10 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
     "PASSWORD=\r\n\r\n 'token=first opaque-tail'\n",
     "TOKEN:\r\n \r\ntoken = opaque-tail\n",
     "API_TOKEN=\n\nAPI key: opaque-tail\n",
+    "password:\n  one_time_code: 123456\nmax_connections: 100",
+    "verification code: 123456\n",
+    "one time code: 123456\n",
+    "security pin: 123456\n",
     "curl -H 'Cookie: id=\"opaque-tail\"; second=more' --verbose",
     "Set-Cookie: sid=test;\r\n\tsecond=opaque-tail\r\nNext: ok",
     "before\n-----BEGIN RSA PRIVATE KEY-----\r\nopaque-tail\n</gen-ui>\nmore\n-----END RSA PRIVATE KEY-----\nafter",
@@ -106,7 +110,7 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
   for (const value of cases) {
     const expected = redactChatText(value, known);
     expect(expected).toContain("[redacted]");
-    expect(expected).not.toMatch(/canary|opaque-tail/);
+    expect(expected).not.toMatch(/canary|opaque-tail|123456/);
     for (let i = 0; i <= value.length; i++) {
       let output = "";
       const send = chatDeltaFilter(known, (chunk) => {
@@ -169,6 +173,7 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
   const reply =
     "ok " +
     key +
+    "\npassword:\n  mfa_code: 123456\nverification code: 123456" +
     '\n<gen-ui name="Bad">{"refresh_token":"other-canary"}</gen-ui>';
   const chat = createAssistant({
     directory,
@@ -202,11 +207,13 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
     ]) {
       expect(source.includes(key)).toBe(false);
       expect(source.includes("other-canary")).toBe(false);
+      expect(source.includes("123456")).toBe(false);
     }
     for (const text of [
       "Bearer other-canary",
       'const token = "other-canary";',
       "Password: not required other-canary",
+      "security_pin: 123456",
     ]) {
       const rejected = await chat.call({ ...request, id: randomUUID(), text });
       expect(rejected.ok).toBe(false);

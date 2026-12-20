@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { redactData, redactSecrets } from "./redaction";
+import { hasCredentialContext, redactData, redactSecrets } from "./redaction";
 
 test("display redaction covers provider tokens, headers, assignments and opaque literals", () => {
   for (const sample of [
@@ -188,6 +188,32 @@ test("shell operators after a password preserve commands but not later credentia
   );
   for (const text of ["PASSWORD=first;second", "Password: first; second"])
     expect(redactSecrets(text)).not.toContain("second");
+});
+
+test("numeric passcodes are not public YAML settings", () => {
+  for (const label of [
+    "one_time_code",
+    "one-time-passcode",
+    "pass_code",
+    "otp_code",
+    "mfa_code",
+    "verification_code",
+    "backup_code",
+    "security_pin",
+    "verification code",
+    "one time pass code",
+    "2FA code",
+    "otp",
+  ]) {
+    const input = "password:\n  " + label + ": 123456";
+    expect(redactSecrets(input)).toBe(input.replace("123456", "[redacted]"));
+    const data = { [label]: 123456, count: 27, port: 8080 };
+    const safe = { ...data, [label]: 0 };
+    expect(redactData(data)).toEqual(safe);
+    expect(JSON.parse(redactSecrets(JSON.stringify(data)))).toEqual(safe);
+    for (const cut of label.matchAll(/ /g))
+      expect(hasCredentialContext(label.slice(0, cut.index + 1))).toBe(true);
+  }
 });
 
 test("an empty credential does not consume the next setting", () => {
