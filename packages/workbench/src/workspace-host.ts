@@ -13,6 +13,10 @@ export function workspaceHost(
     checkPathPlatform: "serverInfo" in provider ? "linux" : process.platform,
     prepare: provider.prepare.bind(provider),
     read: provider.read.bind(provider),
+    patch: {
+      inspect: provider.inspect.bind(provider),
+      commitPatch: provider.commitPatch.bind(provider),
+    },
     write: provider.write.bind(provider),
     remove: provider.remove.bind(provider),
     execute: provider.execute.bind(provider),

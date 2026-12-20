@@ -112,7 +112,10 @@ describe("upstream scenarios", async () => {
       const patch = await readFile(join(dir, "patch.txt"), "utf8");
       const result = await applyPatch(patch, fs);
       expect(result.ok).toBe(!FAILING_SCENARIO.test(name));
-      expect(fs.snapshot()).toEqual(await readTree(join(dir, "expected")));
+      // MARS deliberately differs from upstream's partial success in 015.
+      expect(fs.snapshot()).toEqual(
+        await readTree(join(dir, result.ok ? "expected" : "input")),
+      );
     });
   }
 });
@@ -176,7 +179,9 @@ describe("exact upstream messages", () => {
     expect(result).toMatchObject({
       ok: false,
       failed_hunk: 0,
-      error: "Failed to find expected lines in modify.txt:\nmissing",
+      error: expect.stringContaining(
+        "Failed to find expected lines in modify.txt. Chunk 1: re-read modify.txt and retry",
+      ),
     });
   });
 
@@ -187,7 +192,9 @@ describe("exact upstream messages", () => {
     );
     expect(result).toMatchObject({
       ok: false,
-      error: "Failed to find context 'nowhere' in a.txt",
+      error: expect.stringContaining(
+        "Failed to find context 'nowhere' in a.txt. Chunk 1: re-read a.txt and retry",
+      ),
     });
   });
 
@@ -259,19 +266,135 @@ describe("exact upstream messages", () => {
     ).toBe("Success. Updated the following files:\n");
   });
 
-  test("first failing hunk stops the patch and keeps earlier hunks", async () => {
+  test("a later invalid hunk prevents all writes", async () => {
     const fs = new MemoryFs();
+    let writes = 0;
+    fs.write = async () => {
+      writes++;
+    };
     const result = await applyPatch(
       "*** Begin Patch\n*** Add File: a.txt\n+a\n*** Delete File: missing\n*** Add File: b.txt\n+b\n*** End Patch",
       fs,
     );
     expect(result).toEqual({
       ok: false,
-      applied: { added: ["a.txt"], modified: [], deleted: [] },
+      applied: { added: [], modified: [], deleted: [] },
       failed_hunk: 1,
       error: "Failed to delete file missing",
     });
-    expect(fs.snapshot()).toEqual({ "a.txt": "a\n" });
+    expect(writes).toBe(0);
+    expect(fs.snapshot()).toEqual({});
+  });
+});
+
+describe("patch transactions", () => {
+  test("delete and recreate keeps the mode reset through subsequent edits", async () => {
+    const fs = Object.assign(new MemoryFs({ a: "old\n" }), {
+      async commitPatch(changes: readonly unknown[]) {
+        expect(changes).toMatchObject([
+          { path: "a", text: "final\n", recreated: true },
+        ]);
+      },
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Delete File: a\n*** Add File: a\n+middle\n*** Update File: a\n@@\n-middle\n+final\n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  test("native commit rejection never falls back to per-file writes", async () => {
+    const fs = Object.assign(new MemoryFs({ a: "old\n" }), {
+      async commitPatch() {
+        throw new Error("revision changed");
+      },
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Delete File: a\n*** Add File: b\n+new\n*** End Patch",
+      fs,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/revision changed.*retry/i),
+      applied: { added: [], modified: [], deleted: [] },
+    });
+    expect(fs.snapshot()).toEqual({ a: "old\n" });
+  });
+
+  test("dependent hunks see earlier edits, moves and deletes", async () => {
+    const fs = new MemoryFs({ a: "before\n" });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Update File: a\n@@\n-before\n+middle\n*** Update File: a\n*** Move to: b\n@@\n-middle\n+after\n*** Add File: c\n+x\n*** Delete File: c\n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.snapshot()).toEqual({ b: "after\n" });
+  });
+
+  test.each(["parent/final", "parent"])(
+    "moves a staged child to %s without probing through a live file",
+    async (destination) => {
+      const fs = Object.assign(new MemoryFs({ parent: "old\n" }), {
+        async exists(path: string) {
+          if (path.startsWith("parent/")) throw new Error("Not a directory");
+          return "file" as const;
+        },
+        async commitPatch(changes: readonly unknown[]) {
+          expect(changes).toMatchObject(
+            destination === "parent"
+              ? [{ path: "parent", text: "two\n", recreated: true }]
+              : [
+                  { path: "parent", text: null },
+                  { path: destination, text: "two\n" },
+                ],
+          );
+        },
+      });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Delete File: parent\n*** Add File: parent/sub/first\n+one\n*** Update File: parent/sub/first\n*** Move to: ${destination}\n@@\n-one\n+two\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+    },
+  );
+
+  test("rolls back overwritten destinations, deletes and a write that throws after persisting", async () => {
+    const original = { a: "old\n", b: "overwritten\n", c: "deleted\n" };
+    const fs = new MemoryFs(original);
+    fs.write = async (path, text) => {
+      fs.files.set(path, text);
+      if (path === "d") throw new Error("disk full");
+    };
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Delete File: c\n*** Update File: a\n*** Move to: b\n@@\n-old\n+new\n*** Add File: d\n+x\n*** End Patch",
+      fs,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      failed_hunk: 2,
+      applied: { added: [], modified: [], deleted: [] },
+    });
+    expect(fs.snapshot()).toEqual(original);
+  });
+
+  test("reports any path whose restoration failed instead of claiming no change", async () => {
+    const fs = new MemoryFs();
+    fs.write = async (path, text) => {
+      if (path === "b") throw new Error("full");
+      fs.files.set(path, text);
+    };
+    fs.remove = async () => {
+      throw new Error("denied");
+    };
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Add File: a\n+x\n*** Add File: b\n+y\n*** End Patch",
+      fs,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/rollback/i),
+      applied: { added: ["a"] },
+    });
   });
 });
 
@@ -512,6 +635,176 @@ describe("parser leniency", () => {
     expect(() => new StreamingPatchParser().finish()).toThrow(
       "The last line of the patch must be '*** End Patch'",
     );
+  });
+});
+
+describe("safe patch retries", () => {
+  test("requires literal whitespace for deleted YAML lines, even with blank context", async () => {
+    const original = {
+      "config.yaml": "message: |\n  first\n     \n  last\n   \n",
+    };
+    const fs = new MemoryFs(original);
+    const patch = (spaces: string) =>
+      `*** Begin Patch\n*** Update File: config.yaml\n@@\n   first\n-${spaces}\n   last\n \n*** End Patch`;
+    expect((await applyPatch(patch(""), fs)).ok).toBe(false);
+    expect(fs.snapshot()).toEqual(original);
+    expect((await applyPatch(patch("     "), fs)).ok).toBe(true);
+    expect(fs.snapshot()).toEqual({
+      "config.yaml": "message: |\n  first\n  last\n   \n",
+    });
+  });
+
+  test.each(["README.md", "README"])(
+    "keeps spacing normalization outside a blockquote in %s",
+    async (path) => {
+      const quote = "> first\n>\n> last\n";
+      const fs = new MemoryFs({ [path]: `${quote}let  n = 1;\n` });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: ${path}\n@@\n-let n = 1;\n+let n = 2;\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ [path]: `${quote}let n = 2;\n` });
+    },
+  );
+
+  test.each(["  ", "\t", " \t "])(
+    "preserves YAML context when the patch spells a blank line as %j",
+    async (blank) => {
+      const fs = new MemoryFs({
+        "config.yml": "first: 1\n    \nenabled: false\n",
+      });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: config.yml\n@@\n ${blank}\n-enabled: false\n+enabled: true\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({
+        "config.yml": "first: 1\n    \nenabled: true\n",
+      });
+    },
+  );
+
+  test("keeps whitespace-only YAML context ahead of a duplicate at EOF", async () => {
+    const fs = new MemoryFs({
+      "config.yml": "first:\n  value: old\n   \nsecond:\n  value: old\n",
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Update File: config.yml\n@@\n-  value: old\n+  value: new\n \n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.snapshot()).toEqual({
+      "config.yml": "first:\n  value: new\n   \nsecond:\n  value: old\n",
+    });
+  });
+
+  test.each([
+    ["config.yml", "message: |", "  hello  world", "  hello world"],
+    ["config.YAML", "message: >-", "  let  n = 1;", "  let n = 1;"],
+    ["config", "message: |2- # literal", "  one  two", "  one two"],
+    [".config/.yamllint", "ignore: |", "    paths", "  paths"],
+  ])(
+    "requires exact YAML scalar contents in %s",
+    async (path, header, line, stale) => {
+      const original = { [path]: `${header}\n${line}\n` };
+      const fs = new MemoryFs(original);
+      const patch = (old: string) =>
+        `*** Begin Patch\n*** Update File: ${path}\n@@\n-${old}\n+  changed\n*** End Patch`;
+      expect((await applyPatch(patch(stale), fs)).ok).toBe(false);
+      expect(fs.snapshot()).toEqual(original);
+      expect((await applyPatch(patch(line), fs)).ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ [path]: `${header}\n  changed\n` });
+    },
+  );
+
+  test.each(["call", "obj.call"])(
+    "preserves blank context after compact %s arguments ahead of a spaced EOF call",
+    async (call) => {
+      const fs = new MemoryFs({ a: `${call}(x,y);\n\n${call}(x, y);\n` });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: a\n@@\n-${call}(x, y);\n+changed\n \n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ a: `changed\n\n${call}(x, y);\n` });
+    },
+  );
+
+  test("only treats a missing blank context line as a terminator at EOF", async () => {
+    const patch =
+      "*** Begin Patch\n*** Update File: a\n@@\n-old\n+new\n \n*** End Patch";
+    const fs = new MemoryFs({ a: "old\nother\n" });
+    expect((await applyPatch(patch, fs)).ok).toBe(false);
+    expect(fs.snapshot()).toEqual({ a: "old\nother\n" });
+    fs.files.set("a", "old\n");
+    expect((await applyPatch(patch, fs)).ok).toBe(true);
+    expect(fs.snapshot()).toEqual({ a: "new\n" });
+  });
+
+  test("accepts compact assignments and argument lists without joining tokens", async () => {
+    const fs = new MemoryFs({ a: "const value=pair(1,2);\n" });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Update File: a\n@@\n-const value = pair(1, 2);\n+const value = 3;\n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.snapshot()).toEqual({ a: "const value = 3;\n" });
+  });
+
+  test("matches internal spacing in anchors, context and targets without rewriting context", async () => {
+    const fs = new MemoryFs({
+      a: "//\tstart\r\n  let  n = 0;\r\n\treturn\t n;\r\n",
+    });
+    const result = await applyPatch(
+      "*** Begin Patch\n*** Update File: a\n@@ // start\n let n = 0;\n-return n;\n+\treturn n + 1;\n*** End Patch",
+      fs,
+    );
+    expect(result.ok).toBe(true);
+    expect(fs.snapshot()).toEqual({
+      a: "//\tstart\r\n  let  n = 0;\r\n\treturn n + 1;\r\n",
+    });
+  });
+
+  test.each([
+    ["one  two\none\ttwo\n", "one two"],
+    ["one two\none two\n", "one two"],
+    ["onetwo\n", "one two"],
+    ["x==y\n", "x = = y"],
+    ["message: hello, world\n", "message: hello,world"],
+    ["message: hello  world\n", "message: hello world"],
+    ["message: x = y\n", "message: x=y"],
+    ["check(/a,b/);\n", "check(/a, b/);"],
+    ["const pattern = /a  b/;\n", "const pattern = /a b/;"],
+    ["const pattern = /x=y/;\n", "const pattern = /x = y/;"],
+    ['print("one,two")\n', 'print("one, two")'],
+    ['say("one  two")\n', 'say("one two")'],
+    ["not blank\n", ""],
+  ])("refuses ambiguous or stale targets in %j", async (text, old) => {
+    const fs = new MemoryFs({ a: text });
+    const result = await applyPatch(
+      `*** Begin Patch\n*** Update File: a\n@@\n-${old}\n+new\n*** End Patch`,
+      fs,
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/retry/i);
+    expect(fs.snapshot()).toEqual({ a: text });
+  });
+
+  test("rejects ambiguous anchors and bounds retry feedback", async () => {
+    const fs = new MemoryFs({ a: "one\none\n" });
+    for (const anchor of ["one", "x".repeat(50_000)]) {
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: a\n@@ ${anchor}\n+new\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toMatch(/a.*retry/i);
+        expect(result.error.length).toBeLessThan(1024);
+      }
+    }
+    expect(fs.snapshot()).toEqual({ a: "one\none\n" });
   });
 });
 

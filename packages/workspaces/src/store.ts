@@ -110,6 +110,15 @@ export const workspaceMetaSchema = z
     write_in_progress: z
       .object({
         started_at: z.string().datetime({ offset: true }),
+        patch: z
+          .object({
+            token: z.string().regex(/^[a-f0-9]{32}$/),
+            prior: z.array(z.string()),
+            added: z.array(z.string()),
+            directories: z.array(z.string()),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -319,8 +328,15 @@ export async function saveMeta(
     await fileHandle.close();
   }
   await rename(temporary, target);
+  await syncDirectory(directory);
+}
+
+export async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === "win32") return;
-  const dirHandle = await open(directory, constants.O_RDONLY);
+  const dirHandle = await open(
+    directory,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
   try {
     await dirHandle.sync();
   } finally {
