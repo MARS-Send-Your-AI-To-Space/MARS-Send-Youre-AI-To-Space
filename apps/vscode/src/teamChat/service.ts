@@ -104,9 +104,6 @@ export function teamErrorCode(error: unknown): TeamErrorCode {
  * `user_id`. Conversation views and messages are cached so delivery events
  * (metadata only) can be turned into targeted `messages.history` reads, and
  * a `not_found`/`forbidden` answer for a known conversation purges its cache.
- *
- * Reference ids on a service message render as restricted chips: there is no
- * reference resolution method yet, so the adapter fails closed.
  */
 export class RpcTeamService implements TeamService {
   readonly label = "SERVICE" as const;
@@ -145,6 +142,7 @@ export class RpcTeamService implements TeamService {
     private readonly client: TeamClient,
     private readonly options: {
       workspaceRoots?: readonly string[] | (() => readonly string[]);
+      compareReferences?: boolean;
       onWorkspaceGitChanged?: () => void;
       readGit?: typeof readGit;
       now?: () => number;
@@ -721,7 +719,11 @@ export class RpcTeamService implements TeamService {
     }
     return this.guard(null, async (): Promise<ReferencePreview> => {
       await this.identity();
-      const preview = await this.client.resolveReference(referenceId);
+      const preview = await this.client.resolveReference(
+        referenceId,
+        undefined,
+        this.options.compareReferences,
+      );
       if (preview.state === "restricted") {
         return { state: "restricted", reference_id: referenceId };
       }
@@ -732,7 +734,7 @@ export class RpcTeamService implements TeamService {
         this.repos.get(preview.repo_id)?.label ?? preview.repo_id;
       this.repoCommits.set(preview.repo_id, preview.commit_sha);
       const startLine = preview.line_start ?? 1;
-      const rawLines = preview.text.length > 0 ? preview.text.split("\n") : [];
+      const rawLines = preview.total_lines > 0 ? preview.text.split("\n") : [];
       const lines = rawLines.map((text, idx) => ({
         number: startLine + idx,
         text,
@@ -755,6 +757,7 @@ export class RpcTeamService implements TeamService {
         symbol: null,
         lines,
         highlight,
+        ...(preview.comparison ? { comparison: preview.comparison } : {}),
       };
     });
   }

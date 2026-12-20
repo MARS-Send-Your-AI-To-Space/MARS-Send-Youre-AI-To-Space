@@ -1,3 +1,4 @@
+import { ReferenceComparisonSchema } from "@mars/contracts";
 import { z } from "zod";
 import { MAX_PATH_LENGTH } from "./path-rules";
 
@@ -118,6 +119,7 @@ export const ResolvedReferenceSchema = z.discriminatedUnion("state", [
       text: z.string(),
       text_sha256: z.string().regex(SHA256_PATTERN),
       truncated: z.boolean(),
+      comparison: ReferenceComparisonSchema.optional(),
     })
     .strict(),
   z
