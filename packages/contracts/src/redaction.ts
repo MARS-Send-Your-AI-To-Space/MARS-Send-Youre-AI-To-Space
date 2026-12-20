@@ -126,7 +126,7 @@ function maskAssignments(text: string) {
     if (
       !quote &&
       value !== MASK &&
-      /(?:password|passwd)[*_]{0,2}\s*(?::|=[ \t]*[\r\n])/i.test(prefix)
+      /(?:password|passwd)[*_]{0,2}\s*[:=]/i.test(prefix)
     ) {
       // Punctuation alone cannot end a plain-text passphrase. A closing
       // delimiter is meaningful only within a mapping or quoted example.
@@ -136,10 +136,14 @@ function maskAssignments(text: string) {
       );
       const mapping = line.lastIndexOf("{") > line.lastIndexOf("}");
       const quoted = (line.match(/["\x60]/g)?.length ?? 0) % 2 === 1;
-      if (mapping)
+      if (/[?&]/.test(text.charAt(match.index - 1)))
+        tailBoundary = /[\s&#"'\\\x60]/;
+      else if (mapping)
         tailBoundary =
           /[\r\n"\\\x60]|\}(?=[ \t]*,[ \t]*\{)|[,;]?[ \t,;][\w.-]+[ \t]*[:=]/;
       else if (quoted) tailBoundary = /[\r\n"\\\x60]|[ \t][\w.-]+[ \t]*[:=]/;
+      else if (/(?:^|[\s(])'[^']*$/.test(line))
+        tailBoundary = /[\r\n']|[ \t][\w.-]+[ \t]*[:=]/;
       else tailBoundary = /[\r\n]|[ \t][\w.-]+[ \t]*[:=]/;
     }
   }

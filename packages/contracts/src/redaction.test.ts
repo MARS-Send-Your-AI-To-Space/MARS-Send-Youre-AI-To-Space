@@ -43,6 +43,15 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   expect(redactSecrets("Password: example host: db.test port: 443")).toBe(
     "Password: [redacted] host: db.test port: 443",
   );
+  expect(redactSecrets("DB_PASSWORD=a}b c MODE=debug")).toBe(
+    "DB_PASSWORD=[redacted] MODE=debug",
+  );
+  expect(redactSecrets("run 'PASSWORD=a}b c' --verbose")).toBe(
+    "run 'PASSWORD=[redacted]' --verbose",
+  );
+  expect(redactSecrets("?password=example}more&n=2")).toBe(
+    "?password=[redacted]&n=2",
+  );
   expect(redactSecrets("+config: {password: example}")).toBe(
     "+config: {password: [redacted]}",
   );
