@@ -1370,6 +1370,9 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             .map((part) => part.text)
             .join("") ?? "";
         const stopReason = last?.stopReason;
+        // A one-shot Team Chat request posts the clarification as its answer.
+        const awaitingReply =
+          !teamContext && last?.stopDetails?.type === WITHHELD_RESULT_STOP;
         const status = userCancelled
           ? "cancelled"
           : controller.signal.aborted ||
@@ -1377,8 +1380,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
               stopReason === "error" ||
               stopReason === "aborted"
             ? "failed"
-            : stopReason === "length" ||
-                last?.stopDetails?.type === WITHHELD_RESULT_STOP
+            : stopReason === "length" || awaitingReply
               ? "paused"
               : "completed";
         // The bridge's own classification wins; the runtime deadline abort only surfaces
