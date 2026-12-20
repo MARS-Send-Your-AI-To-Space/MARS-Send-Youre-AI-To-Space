@@ -420,6 +420,39 @@ test("a second legacy device without a provider key honors the first device's ma
   }
 });
 
+test("different configured keys on two devices combine masks without restoring either value", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-peer-keys-"));
+  try {
+    const a = join(dir, "a.sqlite");
+    const b = join(dir, "b.sqlite");
+    const first = "first-canary";
+    const second = "second-canary";
+    const overlap = "sk-" + "x".repeat(22) + ".suffix-canary";
+    const chat = {
+      id: randomUUID(),
+      title: "Compare providers",
+      messages: [
+        ...turn("Compare " + first + " with " + second),
+        ...turn("Use " + overlap),
+      ],
+    };
+    seedLegacyHistory(a, chat);
+    seedLegacyHistory(b, chat);
+    const initial = await mergeHistory(a, [], undefined, [first, overlap]);
+    const combined = await mergeHistory(b, initial.chats, undefined, [second]);
+    expect(JSON.stringify(combined)).not.toContain("canary");
+    expect(combined.forks).toEqual([]);
+    expect(combined.chats[0]?.messages[0]?.content).toBe(
+      "Compare [redacted] with [redacted]",
+    );
+    expect(await mergeHistory(a, combined.chats)).toEqual(combined);
+    expect(await mergeHistory(b, [])).toEqual(combined);
+    expect(storedChats(b)).toEqual([chat]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("distinct unmasked offline turns remain separate when their cloud text collides", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mars-legacy-collision-"));
   try {

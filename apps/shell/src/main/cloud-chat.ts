@@ -101,8 +101,9 @@ function redactField(text: string, known: readonly string[] = []) {
 // Accept only replacements of key-shaped spans, never edits to the rest
 // of the field. Compare literal segments, not a regex built from peer text.
 function maskedCopy(text: string, peer: string) {
+  if (!peer.includes("[redacted]")) return false;
   const [start = "", ...parts] = peer.split("[redacted]");
-  if (!parts.length || !text.startsWith(start)) return false;
+  if (!text.startsWith(start)) return false;
   let cursor = start.length;
   for (const [i, part] of parts.entries()) {
     const end =
@@ -130,20 +131,10 @@ export function cloudMask(db: DatabaseSync, known: readonly string[]) {
   const save = db.prepare(
     "INSERT OR REPLACE INTO chat_masks (digest, masked) VALUES (?, ?)",
   );
-  const mask: Mask = (text, peer) => {
-    const digest = sha256(text);
+  function project(text: string, digest = sha256(text)) {
     const stored = read.get(digest);
     const source = stored ? String(stored.masked) : text;
     const masked = redactField(source, known);
-    if (
-      peer &&
-      masked !== peer &&
-      peer.includes("[redacted]") &&
-      maskedCopy(masked, peer)
-    ) {
-      save.run(digest, cloudText(peer));
-      return peer;
-    }
     if (!known.length || masked === source) return masked;
     const generic = redactField(source);
     // A custom key can overlap a token pattern, label or even the marker.
@@ -157,6 +148,23 @@ export function cloudMask(db: DatabaseSync, known: readonly string[]) {
         : masked;
     if (safe !== source && safe !== generic) save.run(digest, cloudText(safe));
     return safe;
+  }
+  const mask: Mask = (text, peer) => {
+    const digest = sha256(text);
+    const masked = project(text, digest);
+    if (peer === masked || !peer?.includes("[redacted]")) return masked;
+    // Apply our masks to the peer too: each install may know a different
+    // key in the same message, or only recognize part of an opaque key.
+    const combined = project(peer);
+    if (
+      combined !== masked &&
+      (maskedCopy(masked, combined) ||
+        (combined === "[redacted]" && masked.includes("[redacted]")))
+    ) {
+      save.run(digest, cloudText(combined));
+      return combined;
+    }
+    return masked;
   };
   // When a peer had to drop a credential-bearing ID, remember the whole
   // action instead of guessing which of its identifiers contained the key.
@@ -269,7 +277,9 @@ export function cloudChat(
 type Projection = { chat: AssistantSession; wire: AssistantSession };
 
 function original(message: AssistantSession["messages"][number] | undefined) {
-  return message?.interaction ?? (message && cloudText(message.content));
+  return message?.interaction
+    ? cloudActionText(message.interaction)
+    : cloudText(message?.content ?? "");
 }
 
 export function mergeCloudMessages(local: Projection, remote: Projection) {
@@ -286,9 +296,11 @@ export function mergeCloudMessages(local: Projection, remote: Projection) {
     const b = original(remote.chat.messages[i]);
     const shared = original(left[i]);
     if (
-      !isDeepStrictEqual(a, b) &&
-      !isDeepStrictEqual(a, shared) &&
-      !isDeepStrictEqual(b, shared)
+      a !== b &&
+      a !== shared &&
+      b !== shared &&
+      !maskedCopy(a, b) &&
+      !maskedCopy(b, a)
     )
       return;
   }
