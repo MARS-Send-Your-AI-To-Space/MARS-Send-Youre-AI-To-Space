@@ -26,7 +26,7 @@ function locateRange(
   if (!after.length) return "changed";
   const original = `\n${before.join("\n")}\n`;
   const current = `\n${after.join("\n")}\n`;
-  for (const context of [0, 1, 3]) {
+  for (let context = 0; context <= 3; context++) {
     const from = Math.max(0, start - 1 - context);
     const needle = `\n${before.slice(from, end + context).join("\n")}\n`;
     const index = current.indexOf(needle);

@@ -494,6 +494,15 @@ describe.skipIf(!GIT)("@mars/code-refs", () => {
         line_end: 4,
       });
       expect(await compare(range, 18)).toEqual({ state: "unavailable" });
+      const block = commit("prior\nstart\nbefore\nquote\nafter\nend\nnext\n");
+      commit(
+        "intro\nrevised\nstart\nbefore\nquote\nafter\nend\nnext\nbefore\nquote\nafter\n",
+      );
+      expect(await compare(locate(path, block, [4, 4]))).toMatchObject({
+        state: "moved",
+        line_start: 5,
+        line_end: 5,
+      });
       commit("binary\0data");
       expect(await compare()).toEqual({ state: "unavailable" });
       git("rm", "-q", path);
