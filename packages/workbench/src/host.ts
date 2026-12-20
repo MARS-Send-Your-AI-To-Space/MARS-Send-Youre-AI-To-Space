@@ -801,60 +801,66 @@ export async function createWorkbenchHost(
       return true;
     if (await options.browser?.ownsEvidence?.(context, taskId, ref))
       return true;
-    for await (const event of options.store.events(context, taskId)) {
-      if (event.payload.artifact_id === ref.artifact_id) return true;
-      if (
-        event.event_type === "tool.completed" &&
-        event.producer === WORKBENCH_PRODUCER
-      ) {
-        const bytes = await options.store.artifacts.get(context, event.payload);
-        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        const checkpoint = z
-          .object({
-            operation: z.literal("workspace.checkpoint"),
-            checkpoint: CheckpointRefSchema,
-          })
-          .strict()
-          .safeParse(parsed);
+    return (
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
+        if (event.payload.artifact_id === ref.artifact_id) return true;
         if (
-          checkpoint.success &&
-          checkpoint.data.checkpoint.artifact.artifact_id === ref.artifact_id
-        )
-          return true;
-        const exported = z
-          .object({
-            operation: z.enum(["patch.exported", "patch.prepared_for_handoff"]),
-            artifact: ArtifactRefSchema,
-            round_trip: z.enum(["passed", "failed", "unavailable"]).optional(),
-          })
-          .strict()
-          .safeParse(parsed);
-        if (
-          exported.success &&
-          exported.data.artifact.artifact_id === ref.artifact_id
-        )
-          return true;
-      }
-      if (event.event_type === "execution.observed") {
-        const bytes = await options.store.artifacts.get(context, event.payload);
-        const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (
-          payload &&
-          typeof payload === "object" &&
-          "artifacts" in payload &&
-          Array.isArray(payload.artifacts) &&
-          payload.artifacts.some(
-            (candidate: unknown) =>
-              typeof candidate === "object" &&
-              candidate !== null &&
-              "artifact_id" in candidate &&
-              candidate.artifact_id === ref.artifact_id,
+          event.event_type === "tool.completed" &&
+          event.producer === WORKBENCH_PRODUCER
+        ) {
+          const bytes = readPayload();
+          const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+          const checkpoint = z
+            .object({
+              operation: z.literal("workspace.checkpoint"),
+              checkpoint: CheckpointRefSchema,
+            })
+            .strict()
+            .safeParse(parsed);
+          if (
+            checkpoint.success &&
+            checkpoint.data.checkpoint.artifact.artifact_id === ref.artifact_id
           )
-        )
-          return true;
-      }
-    }
-    return false;
+            return true;
+          const exported = z
+            .object({
+              operation: z.enum([
+                "patch.exported",
+                "patch.prepared_for_handoff",
+              ]),
+              artifact: ArtifactRefSchema,
+              round_trip: z
+                .enum(["passed", "failed", "unavailable"])
+                .optional(),
+            })
+            .strict()
+            .safeParse(parsed);
+          if (
+            exported.success &&
+            exported.data.artifact.artifact_id === ref.artifact_id
+          )
+            return true;
+        }
+        if (event.event_type === "execution.observed") {
+          const bytes = readPayload();
+          const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
+          if (
+            payload &&
+            typeof payload === "object" &&
+            "artifacts" in payload &&
+            Array.isArray(payload.artifacts) &&
+            payload.artifacts.some(
+              (candidate: unknown) =>
+                typeof candidate === "object" &&
+                candidate !== null &&
+                "artifact_id" in candidate &&
+                candidate.artifact_id === ref.artifact_id,
+            )
+          )
+            return true;
+        }
+      }) ?? false
+    );
   };
   const observe =
     (taskId: string) =>
@@ -890,13 +896,13 @@ export async function createWorkbenchHost(
     let dispatchedThrough: string | undefined;
     let input = 0;
     let output = 0;
-    for await (const event of options.store.events(context, taskId)) {
+    options.store.scanEvents(context, taskId, (event, readPayload) => {
       if (
         event.event_type !== "task.updated" &&
         event.producer !== WORKBENCH_PRODUCER
       )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
+        return;
+      const bytes = readPayload();
       const payload = JSON.parse(new TextDecoder().decode(bytes));
       if (
         event.producer === "mars.tasks" &&
@@ -934,7 +940,7 @@ export async function createWorkbenchHost(
         input += event.usage?.input_tokens ?? 0;
         output += event.usage?.output_tokens ?? 0;
       }
-    }
+    });
     return {
       queued: [...queued].filter(([id]) => !applied.has(id)),
       input,
@@ -998,13 +1004,13 @@ export async function createWorkbenchHost(
       string,
       { input: number; output: number; usd: number; state: string }
     >();
-    for await (const event of options.store.events(context, taskId)) {
+    options.store.scanEvents(context, taskId, (event, readPayload) => {
       if (
         event.event_type !== "tool.completed" ||
         event.producer !== WORKBENCH_PRODUCER
       )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
+        return;
+      const bytes = readPayload();
       const payload = z
         .object({
           operation: z.literal(EVENT_OPERATIONS.childResult),
@@ -1012,7 +1018,7 @@ export async function createWorkbenchHost(
           status: z.string(),
         })
         .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-      if (!payload.success) continue;
+      if (!payload.success) return;
       const previous = recorded.get(payload.data.child_agent_id) ?? {
         input: 0,
         output: 0,
@@ -1025,7 +1031,7 @@ export async function createWorkbenchHost(
         usd: previous.usd + (event.usage?.cost_usd ?? 0),
         state: payload.data.status,
       });
-    }
+    });
     return recorded;
   };
   const {
@@ -1316,7 +1322,7 @@ export async function createWorkbenchHost(
   /** Model iterations = assistant messages in the Oh My Pi journal. */
   const modelIterations = (runtime: RuntimeSession): number => {
     try {
-      return runtime.journalSnapshot().entries.filter((entry) => {
+      return runtime.journalSnapshot("history").entries.filter((entry) => {
         const record = entry as {
           type?: unknown;
           message?: { role?: unknown };
@@ -1339,20 +1345,9 @@ export async function createWorkbenchHost(
       // content hashes; crediting them as "no skills" would skew the baseline.
       const selection = launch?.skills?.selection;
       if (!selection) return;
-      let cost = 0;
-      let unpriced = false;
-      try {
-        for await (const event of options.store.events(
-          internalContext(options.scope),
-          task.task_id,
-        )) {
-          if (!event.usage) continue;
-          if (event.usage.cost_usd === null) unpriced = true;
-          else cost += event.usage.cost_usd;
-        }
-      } catch {
-        unpriced = true;
-      }
+      const usage = await options.store
+        .eventUsage(internalContext(options.scope), task.task_id)
+        .catch(() => null);
       await options.skillOutcomes.record({
         scope_key: JSON.stringify([
           options.scope.owner_id,
@@ -1365,7 +1360,7 @@ export async function createWorkbenchHost(
           sha256,
         })),
         verified,
-        cost_usd: unpriced ? null : cost,
+        cost_usd: usage?.cost_usd ?? null,
         recorded_at: Date.now(),
       });
     } catch {
@@ -1441,12 +1436,13 @@ export async function createWorkbenchHost(
         } catch {
           // Review is advisory; it never affects the task.
         }
-        const iterationsBefore = reviewable ? modelIterations(runtime) : 0;
+        const iterationsBefore =
+          reviewable && options.review ? modelIterations(runtime) : 0;
         const outcome = await runtime.run(instruction);
         if (options.memory) {
           const context = internalContext(options.scope);
           try {
-            const journal = runtime.journalSnapshot();
+            const journal = runtime.journalSnapshot("history");
             if (journal.session_id !== runtime.sessionId)
               throw new Error("Invalid runtime journal binding.");
             await options.memory.indexJournal(context, journal);
@@ -2342,12 +2338,12 @@ export async function createWorkbenchHost(
     try {
       const usage = { tokens: 0, usd: 0 };
       let unpriced = false;
-      for await (const event of options.store.events(context, task.task_id)) {
-        if (!event.usage) continue;
+      options.store.scanEvents(context, task.task_id, (event) => {
+        if (!event.usage) return;
         usage.tokens += event.usage.input_tokens + event.usage.output_tokens;
         if (event.usage.cost_usd === null) unpriced = true;
         else usage.usd += event.usage.cost_usd;
-      }
+      });
       const { reserveBudget, recordBudget } = options.store;
       const committed = await options.store.budgetCommitted?.(
         context,
@@ -2438,22 +2434,23 @@ export async function createWorkbenchHost(
     taskId: string,
     ref: string,
   ): Promise<string | null> => {
-    for await (const event of options.store.events(context, taskId)) {
-      if (
-        event.event_type !== "tool.completed" ||
-        event.producer !== WORKBENCH_PRODUCER
-      )
-        continue;
-      const bytes = await options.store.artifacts.get(context, event.payload);
-      const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-        continue;
-      const record = parsed as Record<string, unknown>;
-      if (record.operation !== "routing" || record.phase !== "resume") continue;
-      const reason = pinInvalidation(record, ref);
-      if (reason) return reason;
-    }
-    return null;
+    return (
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
+        if (
+          event.event_type !== "tool.completed" ||
+          event.producer !== WORKBENCH_PRODUCER
+        )
+          return;
+        const bytes = readPayload();
+        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          return;
+        const record = parsed as Record<string, unknown>;
+        if (record.operation !== "routing" || record.phase !== "resume") return;
+        const reason = pinInvalidation(record, ref);
+        if (reason) return reason;
+      }) ?? null
+    );
   };
   /** Decides whether a re-routed resume keeps its pin, falls back or stays paused. */
   const resumeTarget = (
@@ -3278,20 +3275,7 @@ export async function createWorkbenchHost(
       const classification = launch
         ? (launch.model_classification ?? classifyModel(launch.model_id))
         : null;
-      const usage = {
-        input_tokens: 0,
-        output_tokens: 0,
-        cost_usd: 0 as number | null,
-      };
-      for await (const event of options.store.events(context, taskId)) {
-        if (!event.usage) continue;
-        usage.input_tokens += event.usage.input_tokens;
-        usage.output_tokens += event.usage.output_tokens;
-        usage.cost_usd =
-          usage.cost_usd === null || event.usage.cost_usd === null
-            ? null
-            : usage.cost_usd + event.usage.cost_usd;
-      }
+      const usage = await options.store.eventUsage(context, taskId);
       // A display-only projection: never expose launch capabilities, tokens, cwd,
       // or mutable memory authority to a renderer. Each source can fail alone.
       const contextMap: NonNullable<
@@ -3463,13 +3447,13 @@ export async function createWorkbenchHost(
             ?.free === true
         : false;
       try {
-        const entries = await readJournalFile(
+        const rows = await readJournalFile(
           taskState(task),
           binding.session_file,
           binding.session_id,
           entryIds,
+          free,
         );
-        const rows = projectJournal(entries, entryIds, free);
         const patterns = await privatePatterns(context, taskId);
         for (const row of rows)
           assertPublicBytes(new TextEncoder().encode(row.text), patterns);
@@ -3933,7 +3917,12 @@ export async function createWorkbenchHost(
       checkContext(context);
       const events: EventEnvelope[] = [];
       const patterns = await privatePatterns(context, taskId);
-      for await (const event of options.store.events(context, taskId, cursor)) {
+      for await (const event of options.store.events(
+        context,
+        taskId,
+        cursor,
+        100,
+      )) {
         events.push(event);
         if (events.length >= 100) break;
       }
@@ -3987,16 +3976,16 @@ export async function createWorkbenchHost(
       );
       const digest = diffDigest(diff);
       const records: EvidenceRecord[] = [];
-      for await (const event of options.store.events(context, taskId)) {
+      options.store.scanEvents(context, taskId, (event, readPayload) => {
         if (
           event.event_type !== "tool.completed" ||
           event.producer !== WATCH_EVIDENCE_PRODUCER
         )
-          continue;
-        const bytes = await options.store.artifacts.get(context, event.payload);
+          return;
+        const bytes = readPayload();
         assertPublicBytes(bytes, patterns);
         const record = parseEvidenceRecord(bytes);
-        if (!record || record.kind !== "verify") continue;
+        if (!record || record.kind !== "verify") return;
         records.push({
           event_id: event.event_id,
           verdict: record.verdict,
@@ -4021,7 +4010,7 @@ export async function createWorkbenchHost(
             : { binding_error: record.binding_error }),
         });
         if (records.length > MAX_EVIDENCE_RECORDS) records.shift();
-      }
+      });
       return {
         task_revision: task.revision,
         workspace,
@@ -4138,38 +4127,39 @@ export async function createWorkbenchHost(
         if (task.status === "running" || active.has(taskId))
           throw new WorkbenchError("conflict");
         const workspace = await options.workspace.reopen(context, taskId);
-        for await (const event of options.store.events(context, taskId)) {
-          if (
-            event.event_type !== "tool.completed" ||
-            event.producer !== WORKBENCH_PRODUCER
-          )
-            continue;
-          const bytes = await options.store.artifacts.get(
-            context,
-            event.payload,
-          );
-          const payload = z
-            .object({
-              operation: z.literal("workspace.checkpoint"),
-              checkpoint: CheckpointRefSchema,
-            })
-            .strict()
-            .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
-          if (
-            payload.success &&
-            payload.data.checkpoint.checkpoint_id === checkpointId
-          ) {
-            const checkpoint = payload.data.checkpoint;
+        const checkpoint = options.store.scanEvents(
+          context,
+          taskId,
+          (event, readPayload) => {
             if (
-              checkpoint.workspace.workspace_id !== workspace.workspace_id ||
-              checkpoint.workspace.provider !== workspace.provider
+              event.event_type !== "tool.completed" ||
+              event.producer !== WORKBENCH_PRODUCER
             )
-              throw new WorkbenchError("conflict");
-            await options.store.artifacts.get(context, checkpoint.artifact);
-            return options.workspace.restore(context, checkpoint, revision);
-          }
-        }
-        throw new WorkbenchError("not_found");
+              return;
+            const bytes = readPayload();
+            const payload = z
+              .object({
+                operation: z.literal("workspace.checkpoint"),
+                checkpoint: CheckpointRefSchema,
+              })
+              .strict()
+              .safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+            if (
+              payload.success &&
+              payload.data.checkpoint.checkpoint_id === checkpointId
+            ) {
+              return payload.data.checkpoint;
+            }
+          },
+        );
+        if (!checkpoint) throw new WorkbenchError("not_found");
+        if (
+          checkpoint.workspace.workspace_id !== workspace.workspace_id ||
+          checkpoint.workspace.provider !== workspace.provider
+        )
+          throw new WorkbenchError("conflict");
+        await options.store.artifacts.get(context, checkpoint.artifact);
+        return options.workspace.restore(context, checkpoint, revision);
       });
     },
   };
