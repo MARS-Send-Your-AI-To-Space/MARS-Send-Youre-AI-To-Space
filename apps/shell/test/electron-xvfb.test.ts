@@ -1156,6 +1156,65 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       cdp = await CdpClient.connect(await waitForPageTarget(port));
       await waitForCondition(cdp, "!!window.marsUITest", "test renderer");
       await cdp.evaluate("window.marsUITest.ready");
+      const compare = `[...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('My Sessions')).click();
+        document.querySelector('.comparison-search button').focus();
+        document.querySelector('.comparison-search button').click()`;
+      await cdp.evaluate(compare);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.comparison-nav [role=status]').textContent",
+        ),
+      ).toBe("Difference 1 of 2");
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('dialog .current').textContent",
+        ),
+      ).toContain("offline");
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('dialog select').options[1].disabled",
+        ),
+      ).toBe(true);
+      await cdp.evaluate(
+        "document.querySelector('.comparison-nav button:last-child').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('dialog .current').textContent",
+        ),
+      ).toContain("Keep both versions");
+      await cdp.evaluate(
+        `(()=>{const s=document.querySelectorAll('dialog select')[1];s.selectedIndex=2;s.dispatchEvent(new Event('change'))})()`,
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.comparison-nav [role=status]').textContent",
+        ),
+      ).toBe("Identical messages");
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Escape",
+        code: "Escape",
+        windowsVirtualKeyCode: 27,
+      });
+      await waitForCondition(
+        cdp,
+        "!document.querySelector('dialog') && document.activeElement === document.querySelector('.comparison-search button')",
+        "Escape restores focus to Compare chats",
+      );
+      for (const [side, text] of [
+        ["first", "Previous assistant reply"],
+        ["second", "Keep both versions"],
+      ] as const) {
+        await cdp.evaluate(compare);
+        await cdp.evaluate(
+          `document.querySelector('dialog[open] [aria-label="Open ${side} chat"]').click()`,
+        );
+        expect(
+          await cdp.evaluate("document.querySelector('.messages').textContent"),
+        ).toContain(text);
+      }
+      expect(await cdp.evaluate("window.marsUITest.sent")).toEqual([]);
       await cdp.evaluate(
         "document.querySelector('[aria-label=Settings]').click()",
       );

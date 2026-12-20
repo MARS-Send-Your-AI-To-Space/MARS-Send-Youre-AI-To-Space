@@ -41,6 +41,7 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { showChatComparison } from "./chat-comparison";
 import {
   type Bot,
   botDashboard,
@@ -192,6 +193,7 @@ export function createDesktopUI(host: DesktopHost) {
       }
       if (cloud?.phase === "connected") lastSync = Date.now();
       if (cloud?.forks?.length) {
+        closeComparison();
         chatRevision++;
         for (const { from, to } of cloud.forks) {
           const local = data.sessions.find((s) => s.id === from);
@@ -708,6 +710,12 @@ export function createDesktopUI(host: DesktopHost) {
           configuredProviders = r.configuredProviders ?? [];
           if (activeProvider?.id !== r.activeProvider?.id) chatConsent = false;
           activeProvider = r.activeProvider;
+          if (
+            doc.querySelector("dialog.chat-comparison[open]") &&
+            (chatWorkspace !== r.workspace ||
+              JSON.stringify(chats) !== JSON.stringify(r.sessions))
+          )
+            closeComparison();
           chats = r.sessions;
           chatWorkspace = r.workspace;
         } else if (initialLoad) notice = r.error;
@@ -3893,6 +3901,11 @@ export function createDesktopUI(host: DesktopHost) {
       if (status.isConnected) status.textContent = reportError(error);
     }
   }
+  function closeComparison() {
+    doc
+      .querySelector<HTMLDialogElement>("dialog.chat-comparison[open]")
+      ?.close();
+  }
   function sessionsPage() {
     const list = currentSessions();
     const input = el("input", {
@@ -3932,7 +3945,33 @@ export function createDesktopUI(host: DesktopHost) {
             tasks,
             available: workbenchAvailable,
           }) as unknown as HTMLElement),
-      input,
+      !selectedBotId && chats.length > 1
+        ? el(
+            "div",
+            { class: "comparison-search" },
+            input,
+            button(
+              "Compare chats",
+              () => {
+                if (busy || chats.length < 2) return;
+                showChatComparison(
+                  doc,
+                  chats.map((c) => ({
+                    ...c,
+                    title:
+                      data.sessions.find((s) => s.id === c.id)?.title ??
+                      c.title,
+                  })),
+                  openSession,
+                  sessionId,
+                );
+              },
+              "button",
+              "split",
+              busy,
+            ),
+          )
+        : input,
       !selectedBotId && cloud?.tasks?.length
         ? el(
             "section",
@@ -4914,6 +4953,7 @@ export function createDesktopUI(host: DesktopHost) {
     });
   host.marsAssistant?.onWorkbenchChanged?.(() => {
     stash();
+    closeComparison();
     workspaceGeneration++;
     doc
       .querySelector(".modal-overlay:has(.bot-composer, .folder-dialog)")
@@ -4951,7 +4991,10 @@ export function createDesktopUI(host: DesktopHost) {
     } catch {}
   }
   const timer = setInterval(() => {
-    if (!busy && !doc.querySelector(".modal-overlay")) {
+    if (
+      !busy &&
+      !doc.querySelector(".modal-overlay, dialog.chat-comparison[open]")
+    ) {
       void refresh();
       if (
         cloud?.phase === "connected" &&
@@ -4963,6 +5006,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
   }, 5000);
   const dispose = () => {
+    closeComparison();
     disposed = true;
     clearInterval(timer);
     stopExtensions?.();

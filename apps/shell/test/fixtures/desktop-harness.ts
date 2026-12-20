@@ -73,6 +73,23 @@ const chats: AssistantSession[] = [
       { role: "assistant", content: "Previous assistant reply" },
     ],
   },
+  {
+    id: "32104567-89ab-4cde-8fab-0123456789ab",
+    title: "Offline copy · Existing chat",
+    messages: [
+      { role: "user", content: "Previous user request" },
+      { role: "assistant", content: "Previous offline reply" },
+      { role: "user", content: "Keep both versions" },
+    ],
+  },
+  {
+    id: "43210567-89ab-4cde-8fab-0123456789ab",
+    title: "Existing chat",
+    messages: [
+      { role: "user", content: "Previous user request" },
+      { role: "assistant", content: "Previous assistant reply" },
+    ],
+  },
 ];
 const result = () => ({
   ok: true as const,
