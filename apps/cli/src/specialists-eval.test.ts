@@ -87,6 +87,12 @@ test("refuses cleanly without a model key or serving, before touching anything",
     },
   };
   expect((await refusal(runSpecialistsEvaluate([], deps))).code).toBe("usage");
+  for (const flag of ["--prompt-optimized=", "--held-out="]) {
+    const emptyPath = await refusal(runSpecialistsEvaluate(args([flag]), deps));
+    expect(emptyPath.code).toBe("usage");
+    expect(emptyPath.exitCode).toBe(2);
+    expect(emptyPath.message).toContain(flag.slice(0, -1));
+  }
   expect(
     (
       await refusal(

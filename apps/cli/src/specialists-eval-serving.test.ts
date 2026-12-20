@@ -337,6 +337,11 @@ test("default serving evaluation refuses invalid trust, expectations and budgets
       runSpecialistsEvaluate([...f.args, "--max-tokens", "0"], { env: f.env }),
     ).rejects.toMatchObject({ code: "usage", exitCode: 2 });
     await expect(
+      runSpecialistsEvaluate([...f.args, "--prompt-optimized="], {
+        env: f.env,
+      }),
+    ).rejects.toMatchObject({ code: "usage", exitCode: 2 });
+    await expect(
       runSpecialistsEvaluate(
         [...f.args, "--prompt-optimized", join(f.root, "missing.txt")],
         { env: f.env },

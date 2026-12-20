@@ -175,13 +175,16 @@ export async function runSpecialistsEvaluate(
   if (
     at <= 0 ||
     at === ref.length - 1 ||
-    typeof values["held-out"] !== "string"
+    typeof values["held-out"] !== "string" ||
+    !values["held-out"]
   ) {
     throw new SpecialistsEvalRefusal(
       "usage",
       "pass --specialist ID@REVISION and --held-out FILE.",
     );
   }
+  if (values["prompt-optimized"] === "")
+    throw new SpecialistsEvalRefusal("usage", "pass --prompt-optimized FILE.");
   const id = ref.slice(0, at);
   const revision = ref.slice(at + 1);
   const heldOutFile = values["held-out"];
