@@ -14,7 +14,7 @@ async function runCli(args: string[], marsHome: string, cwd?: string) {
       ...process.env,
       MARS_HOME: marsHome,
       MARS_TRUST_PROJECT_CONFIG: "0",
-      CLI_TEST_SECRET: "never-output-this",
+      "CLI.TEST_SECRET": "never-output-this",
     },
     ...(cwd ? { cwd } : {}),
   });
@@ -39,7 +39,7 @@ test("CLI adds a provider and model, then lists them without printing key values
         "--base-url",
         "https://models.example/v1",
         "--api-key-env",
-        "CLI_TEST_SECRET",
+        "CLI.TEST_SECRET",
       ],
       marsHome,
       projectDirectory,
@@ -129,17 +129,48 @@ test("CLI adds a provider and model, then lists them without printing key values
       projectDirectory,
     );
     expect(providers.exit).toBe(0);
-    expect(providers.output).toContain('"apiKeyEnv": "CLI_TEST_SECRET"');
+    expect(providers.output).toContain('"apiKeyEnv": "CLI.TEST_SECRET"');
     expect(providers.output).not.toContain("never-output-this");
 
     const stored = await readFile(join(marsHome, "models.json"), "utf8");
-    expect(stored).toContain('"apiKeyEnv": "CLI_TEST_SECRET"');
+    expect(stored).toContain('"apiKeyEnv": "CLI.TEST_SECRET"');
     expect(stored).not.toContain("never-output-this");
   } finally {
     await rm(marsHome, { recursive: true, force: true });
     await rm(projectDirectory, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("CLI can configure a dotted provider key name before it is injected", async () => {
+  const home = await mkdtemp(join(tmpdir(), "mars-cli-late-key-"));
+  try {
+    const name = "MARS.CLI_LATE_KEY";
+    const added = await runCli(
+      [
+        "models",
+        "add-provider",
+        "--id",
+        "late",
+        "--base-url",
+        "https://models.example/v1",
+        "--api-key-env",
+        name,
+      ],
+      home,
+      home,
+    );
+    expect(added.exit).toBe(0);
+    expect(added.errors).toBe("");
+    const registry = await loadModelRegistry({
+      cwd: home,
+      env: { MARS_HOME: home },
+    });
+    expect(registry.getProvider("late")?.apiKeyEnv).toBe(name);
+    expect(registry.unavailableReason("late")).toBe(`${name} is not set.`);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 test("CLI warns when an untrusted project model file is ignored", async () => {
   const marsHome = await mkdtemp(join(tmpdir(), "mars-cli-home-"));

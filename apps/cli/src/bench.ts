@@ -1,40 +1,16 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
 import type { TrainingLineageView } from "@mars/datasets";
-import {
-  createScriptedEditModel,
-  EDIT_BENCHMARK_SUITE_V2_DIR,
-  type EditBenchmarkArm,
-  editBenchmarkArms,
-  editFormatEvidenceFromReport,
-  loadEditBenchmarkSuite,
-  parseEditBenchmarkArm,
-  runEditBenchmark,
-  SCRIPTED_PROFILES,
-  scriptedModelRegistry,
-  verifyEditBenchmarkReport,
-} from "@mars/evaluation";
+import type { EditBenchmarkArm } from "@mars/evaluation";
 import type { EditFormatEvidence } from "@mars/execution";
 import { loadModelRegistry } from "@mars/providers";
 import { z } from "zod";
+import { parseArgs } from "./cli-args";
 import { CliUsageError } from "./cli-errors";
-import { LEARNING_BENCH_USAGE, runLearningBench } from "./learning-bench";
+import { runLearningBench } from "./learning-bench";
 
-export const BENCH_USAGE = [
-  "Usage: mars bench edit-formats (--offline [--profile small-model|oracle|patch-fluent|patch-hostile] | --live --model ID --max-usd N)",
-  "         --out DIR [--arms mars:hashline,mars:replace,mars:apply_patch,omp-stock] [--repeats 3] [--suite DIR] [--repository NAME]",
-  "         [--max-tokens N] [--max-tokens-per-task 1000000] [--max-usd-per-task N] [--max-duration-ms-per-task 300000]",
-  "         [--training-lineage FILE]... [--signing-key-env NAME --signing-key-id ID] [--seed-salt TEXT]",
-  "  Runs every task of the held-out edit suite in each MARS edit-format arm and in stock Oh My Pi (omp-stock)",
-  "  with the same model, seed and per-task budget, then writes report.json (sha256, HMAC with a signing key),",
-  "  report.md, trials.jsonl and raw transcripts under --out.",
-  "  --offline uses deterministic scripted models (zero real model calls). --live calls the configured model",
-  "  (~/.mars/models.json or $MARS_HOME/models.json: Ollama, OpenRouter, any OpenAI-compatible endpoint) and is",
-  "  refused without --max-usd; the run is refused up front unless trials x per-task USD fits under it.",
-  "",
-  LEARNING_BENCH_USAGE,
-].join("\n");
+import { BENCH_USAGE } from "./usage";
+export { BENCH_USAGE };
 
 export class BenchUsageError extends CliUsageError {
   constructor(
@@ -48,7 +24,14 @@ export class BenchUsageError extends CliUsageError {
       | "lineage_invalid",
     message: string,
   ) {
-    super(`${code}: ${message}`);
+    super(
+      `${code}: ${message}`,
+      code === "model_unavailable" ||
+        code === "signing_key_missing" ||
+        code === "lineage_invalid"
+        ? 1
+        : 2,
+    );
   }
 }
 
@@ -69,7 +52,7 @@ const positiveInt = (
 };
 const nonNegative = (flag: string, value: string) => {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0)
+  if (!value.trim() || !Number.isFinite(parsed) || parsed < 0)
     throw new BenchUsageError(
       "usage",
       `${flag} must be a non-negative number.`,
@@ -123,12 +106,20 @@ export async function runBench(
       help: { type: "boolean" },
     },
   });
-  if (values.help || positionals[0] !== "edit-formats") {
+  if (values.help || args.length === 0) {
     out(BENCH_USAGE);
-    if (!values.help && positionals.length > 0)
-      throw new BenchUsageError("usage", `Unknown bench "${positionals[0]}".`);
     return;
   }
+  if (positionals[0] !== "edit-formats")
+    throw new BenchUsageError(
+      "usage",
+      "Expected 'mars bench edit-formats' or 'mars bench learning'.",
+    );
+  if (positionals.length !== 1)
+    throw new BenchUsageError(
+      "usage",
+      "mars bench edit-formats takes no positional arguments.",
+    );
   if (values.live === values.offline)
     throw new BenchUsageError(
       "mode_required",
@@ -143,10 +134,35 @@ export async function runBench(
     );
   if (live && !values.model)
     throw new BenchUsageError("model_required", "--live needs --model ID.");
+  const repeats = positiveInt("--repeats", values.repeats, 3);
+  const maxTotalTokens =
+    values["max-tokens"] === undefined
+      ? undefined
+      : positiveInt("--max-tokens", values["max-tokens"]);
+  const maxTokens = positiveInt(
+    "--max-tokens-per-task",
+    values["max-tokens-per-task"],
+    1_000_000,
+  );
+  const maxDurationMs = positiveInt(
+    "--max-duration-ms-per-task",
+    values["max-duration-ms-per-task"],
+    300_000,
+  );
+  const maxUsd =
+    values["max-usd"] === undefined
+      ? undefined
+      : nonNegative("--max-usd", values["max-usd"]);
+  const perTaskUsd =
+    values["max-usd-per-task"] === undefined
+      ? undefined
+      : nonNegative("--max-usd-per-task", values["max-usd-per-task"]);
   const signingKeyEnv = values["signing-key-env"];
   if (
     (signingKeyEnv === undefined) !==
-    (values["signing-key-id"] === undefined)
+      (values["signing-key-id"] === undefined) ||
+    signingKeyEnv?.trim() === "" ||
+    values["signing-key-id"]?.trim() === ""
   )
     throw new BenchUsageError(
       "usage",
@@ -158,26 +174,56 @@ export async function runBench(
     if (!secret)
       throw new BenchUsageError(
         "signing_key_missing",
-        `environment variable ${signingKeyEnv} is unset.`,
+        "the variable named by --signing-key-env is unset.",
       );
     signer = {
       key_id: values["signing-key-id"],
       secret: new TextEncoder().encode(secret),
     };
   }
+  const {
+    createScriptedEditModel,
+    EDIT_BENCHMARK_SUITE_V2_DIR,
+    editBenchmarkArms,
+    editBenchmarkPlanError,
+    loadEditBenchmarkSuite,
+    parseEditBenchmarkArm,
+    runEditBenchmark,
+    SCRIPTED_PROFILES,
+    scriptedModelRegistry,
+  } = await import("@mars/evaluation");
+  const arms: EditBenchmarkArm[] =
+    values.arms !== undefined
+      ? values.arms.split(",").map((arm) => {
+          try {
+            return parseEditBenchmarkArm(arm.trim());
+          } catch {
+            throw new BenchUsageError(
+              "usage",
+              `Unknown --arms entry; choose from ${editBenchmarkArms().join(", ")}.`,
+            );
+          }
+        })
+      : editBenchmarkArms();
   const suite = await loadEditBenchmarkSuite(
     resolve(values.suite ?? EDIT_BENCHMARK_SUITE_V2_DIR),
   );
-  const arms: EditBenchmarkArm[] = values.arms
-    ? values.arms.split(",").map((arm) => {
-        try {
-          return parseEditBenchmarkArm(arm.trim());
-        } catch (error) {
-          throw new BenchUsageError("usage", (error as Error).message);
-        }
-      })
-    : editBenchmarkArms();
-  const repeats = positiveInt("--repeats", values.repeats, 3);
+  const trials = suite.tasks.length * repeats * arms.length;
+  const maxTotalUsd = maxUsd ?? trials;
+  const plan = {
+    suite,
+    arms,
+    repeats,
+    budgetPerTask: {
+      max_tokens: maxTokens,
+      max_usd: perTaskUsd ?? maxTotalUsd / trials,
+      max_duration_ms: maxDurationMs,
+    },
+    maxTotalUsd,
+    ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+  };
+  const planError = editBenchmarkPlanError(plan);
+  if (planError) throw new BenchUsageError("usage", planError);
   const lineages: TrainingLineageView[] = [];
   for (const file of values["training-lineage"] ?? []) {
     try {
@@ -202,7 +248,6 @@ export async function runBench(
     }
   }
   const outDir = resolve(values.out);
-  const trials = suite.tasks.length * repeats * arms.length;
   let model: {
     registry: Awaited<ReturnType<typeof loadModelRegistry>>;
     env: Record<string, string | undefined>;
@@ -210,9 +255,7 @@ export async function runBench(
     fetch: (input: string, init?: RequestInit) => Promise<Response>;
     requests?: () => number;
   };
-  let maxUsd: number;
   if (live) {
-    maxUsd = nonNegative("--max-usd", values["max-usd"] as string);
     const registry = await loadModelRegistry({ cwd: process.cwd(), env });
     const modelId = values.model as string;
     const config = registry.getModel(modelId);
@@ -230,8 +273,9 @@ export async function runBench(
     const transport = io.fetch ?? globalThis.fetch.bind(globalThis);
     model = { registry, env, modelId, fetch: transport };
   } else {
-    const profile = SCRIPTED_PROFILES[values.profile ?? "small-model"];
-    if (!profile)
+    const name = values.profile ?? "small-model";
+    const profile = SCRIPTED_PROFILES[name];
+    if (!Object.hasOwn(SCRIPTED_PROFILES, name) || !profile)
       throw new BenchUsageError(
         "usage",
         `--profile must be one of ${Object.keys(SCRIPTED_PROFILES).join(", ")}.`,
@@ -242,40 +286,13 @@ export async function runBench(
     );
     const fake = createScriptedEditModel({ tasks: suite.tasks, profile });
     model = { ...scripted, fetch: fake.fetch, requests: fake.requests };
-    maxUsd =
-      values["max-usd"] === undefined
-        ? trials * 1
-        : nonNegative("--max-usd", values["max-usd"]);
   }
-  const perTaskUsd =
-    values["max-usd-per-task"] === undefined
-      ? maxUsd / trials
-      : nonNegative("--max-usd-per-task", values["max-usd-per-task"]);
   const run = await runEditBenchmark({
-    suite,
-    arms,
+    ...plan,
     registry: model.registry,
     modelId: model.modelId,
     env: model.env,
     fetch: model.fetch,
-    repeats,
-    budgetPerTask: {
-      max_tokens: positiveInt(
-        "--max-tokens-per-task",
-        values["max-tokens-per-task"],
-        1_000_000,
-      ),
-      max_usd: perTaskUsd,
-      max_duration_ms: positiveInt(
-        "--max-duration-ms-per-task",
-        values["max-duration-ms-per-task"],
-        300_000,
-      ),
-    },
-    maxTotalUsd: maxUsd,
-    ...(values["max-tokens"] !== undefined
-      ? { maxTotalTokens: positiveInt("--max-tokens", values["max-tokens"]) }
-      : {}),
     repository: values.repository ?? basename(process.cwd()),
     outDir,
     simulated: !live,
@@ -320,6 +337,8 @@ export async function loadEditFormatEvidence(
   dir: string,
   trust?: { key_id: string; secret: Uint8Array },
 ): Promise<EditFormatEvidence[]> {
+  const { verifyEditBenchmarkReport, editFormatEvidenceFromReport } =
+    await import("@mars/evaluation");
   const evidence: EditFormatEvidence[] = [];
   const names = (await readdir(dir))
     .filter((name) => name.endsWith(".json"))
