@@ -43,6 +43,15 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   expect(redactSecrets("Password: example host: db.test port: 443")).toBe(
     "Password: [redacted] host: db.test port: 443",
   );
+  expect(redactSecrets("DB_PASSWORD=a}b c MODE=debug")).toBe(
+    "DB_PASSWORD=[redacted] MODE=debug",
+  );
+  expect(redactSecrets("run 'PASSWORD=a}b c' --verbose")).toBe(
+    "run 'PASSWORD=[redacted]' --verbose",
+  );
+  expect(redactSecrets("?password=example}more&n=2")).toBe(
+    "?password=[redacted]&n=2",
+  );
   expect(redactSecrets("+config: {password: example}")).toBe(
     "+config: {password: [redacted]}",
   );
@@ -76,16 +85,27 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
 });
 
 test("an empty credential does not consume the next setting", () => {
-  for (const text of ["PASSWORD=\nMODE=debug", "password: \r\n  port: 443"]) {
+  for (const text of [
+    "PASSWORD=\nMODE=debug",
+    "password: \r\n  port: 443",
+    "PASSWORD=\n\nMODE=debug",
+    "token=\n  \nexport MODE=debug",
+    "password:\r\n  \r\n  host: example.test",
+    "api_key:\n\n\n  port: 443",
+  ]) {
     expect(redactSecrets(text)).toBe(text);
   }
   expect(redactSecrets("PASSWORD=\nTOKEN=fixture-canary\nMODE=debug")).toBe(
     "PASSWORD=\nTOKEN=[redacted]\nMODE=debug",
   );
+  expect(redactSecrets("TOKEN=\n\nPASSWORD=fixture-canary\nMODE=debug")).toBe(
+    "TOKEN=\n\nPASSWORD=[redacted]\nMODE=debug",
+  );
   expect(redactSecrets("Password:\n  fixture-canary")).not.toContain("canary");
   for (const wrapped of [
     "Password:\n  p4ss=wrapped-canary",
     "Password:\n  example: wrapped-canary",
+    "Password:\n\n  wrapped-canary",
     "Password:\nMODE=wrapped-canary",
     "PASSWORD=\nwrapped=fixture-canary",
     "PASSWORD=\n  MODE=wrapped-canary",
@@ -113,6 +133,26 @@ test("quoted authorization headers preserve shell arguments and surrounding JSON
       file: "headers.txt",
     });
   }
+});
+
+test("diff context is not a folded header continuation", () => {
+  for (const line of [
+    "+Authorization: MyScheme header-canary",
+    "-  Proxy-Authorization: Basic header-canary",
+    "+Cookie: key=header-canary",
+  ]) {
+    const patch =
+      "@@ -1 +1,2 @@\n" + line + "\r\n unchanged\r\n   indented\n+next";
+    const expected = patch.replace(/: .*canary/, ": [redacted]");
+    expect(redactSecrets(patch)).toBe(expected);
+    const card = JSON.stringify({ diff: patch, file: "headers.txt" });
+    expect(JSON.parse(redactSecrets(card)).diff).toBe(expected);
+  }
+  expect(
+    redactSecrets(
+      "Authorization: MyScheme header-canary\n folded-canary\nNext: ok",
+    ),
+  ).toBe("Authorization: [redacted]\nNext: ok");
 });
 
 test("complete cookie headers and PEM blocks are scrubbed before field matching", () => {
