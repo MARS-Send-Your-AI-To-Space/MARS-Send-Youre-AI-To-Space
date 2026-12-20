@@ -28,15 +28,16 @@ async function runModels(args: string[]): Promise<void> {
   async function openRegistry() {
     const { loadModelRegistry } = await import("@mars/providers");
     const registry = await loadModelRegistry({ trustProjectConfig });
+    const clean = registry.outputRedactor();
     if (registry.ignoredProjectConfig) {
       console.error(
-        `Ignoring untrusted project model config at ${registry.ignoredProjectConfig}; pass --trust-project or set MARS_TRUST_PROJECT_CONFIG=1 to load it.`,
+        `Ignoring untrusted project model config at ${clean(registry.ignoredProjectConfig)}; pass --trust-project or set MARS_TRUST_PROJECT_CONFIG=1 to load it.`,
       );
     }
     for (const notice of registry.notices) {
-      console.error(`Notice: ${notice}`);
+      console.error(`Notice: ${clean(notice)}`);
     }
-    return registry;
+    return { registry, clean };
   }
   if (subcommand === "list") {
     const { values } = parseArgs({
@@ -48,7 +49,7 @@ async function runModels(args: string[]): Promise<void> {
       strict: true,
       allowPositionals: false,
     });
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     const availableProviders = new Set(
       registry.available().map(({ id }) => id),
     );
@@ -57,12 +58,12 @@ async function runModels(args: string[]): Promise<void> {
         (!values.free || model.pricing.free) &&
         (!values.available || availableProviders.has(model.providerId)),
     );
-    console.log(JSON.stringify(models, null, 2));
+    console.log(JSON.stringify(clean(models), null, 2));
     return;
   }
   if (subcommand === "providers") {
     parseArgs({ args: commandArgs.slice(1), options: {} });
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     const providers = registry.providers.map((provider) => ({
       id: provider.id,
       kind: provider.kind,
@@ -73,7 +74,7 @@ async function runModels(args: string[]): Promise<void> {
       ...(provider.freeTier ? { freeTier: provider.freeTier } : {}),
       ...(provider.docsUrl ? { docsUrl: provider.docsUrl } : {}),
     }));
-    console.log(JSON.stringify(providers, null, 2));
+    console.log(JSON.stringify(clean(providers), null, 2));
     return;
   }
   if (subcommand === "add-provider") {
@@ -122,11 +123,11 @@ async function runModels(args: string[]): Promise<void> {
       throw new CliUsageError(
         "--api-key-env must name an environment variable, not the key itself.",
       );
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     await registry.addProvider(provider, { force: values.force === true });
     console.log(
       JSON.stringify(
-        { added: provider.id, file: registry.userFilePath },
+        clean({ added: provider.id, file: registry.userFilePath }),
         null,
         2,
       ),
@@ -170,10 +171,14 @@ async function runModels(args: string[]): Promise<void> {
       },
       pricing: { free: values.free === true },
     };
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     await registry.addModel(model, { force: values.force === true });
     console.log(
-      JSON.stringify({ added: model.id, file: registry.userFilePath }, null, 2),
+      JSON.stringify(
+        clean({ added: model.id, file: registry.userFilePath }),
+        null,
+        2,
+      ),
     );
     return;
   }
@@ -189,7 +194,7 @@ async function runModels(args: string[]): Promise<void> {
       throw new CliUsageError(
         "mars models discover takes exactly one PROVIDER_ID.",
       );
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     const { discoverModels } = await import("@mars/providers");
     const provider = registry.getProvider(providerId);
     if (!provider)
@@ -208,7 +213,7 @@ async function runModels(args: string[]): Promise<void> {
         knownModels.add(model.id);
       }
     }
-    console.log(JSON.stringify(models, null, 2));
+    console.log(JSON.stringify(clean(models), null, 2));
     return;
   }
   if (subcommand === "test") {
@@ -221,7 +226,7 @@ async function runModels(args: string[]): Promise<void> {
     const modelId = positionals[0];
     if (!modelId || positionals.length !== 1)
       throw new CliUsageError("mars models test takes exactly one MODEL_ID.");
-    const registry = await openRegistry();
+    const { registry, clean } = await openRegistry();
     const { ModelRouter } = await import("@mars/providers");
     const { DEFAULT_MODEL_REQUEST_TIMEOUT_MS } = await import(
       "@mars/execution"
@@ -246,7 +251,7 @@ async function runModels(args: string[]): Promise<void> {
       },
       { model: modelId },
     );
-    console.log(JSON.stringify(response, null, 2));
+    console.log(JSON.stringify(clean(response), null, 2));
     return;
   }
   throw new CliUsageError(unknownCommand(subcommand, "models"));

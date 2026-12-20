@@ -1,0 +1,178 @@
+import { expect, test } from "bun:test";
+import { redactData, redactSecrets } from "./redaction";
+
+test("display redaction covers provider tokens, headers, assignments and opaque literals", () => {
+  for (const sample of [
+    "sk-proj-",
+    "xai-",
+    "gsk_",
+    "AIza",
+    "nvapi-",
+    "ghp_",
+    "github_pat_",
+    "hf_",
+    "glpat-",
+    "npm_",
+    "xoxb-",
+    "OPENAI_API_KEY=",
+    "API key: ",
+    "X-Auth-Token: ",
+    "access token = ",
+    "https://example.test/#access_token=",
+    'api_key="',
+    "GITHUB_TOKEN=",
+    "X-Api-Key: ",
+    "Authorization: Token ",
+    "Bearer ",
+    "Basic ",
+    "https://example.test/?access_token=",
+    "https://example.test/?key=",
+    "https://user:",
+    "--api-key ",
+    "refreshToken: ",
+    "client_secret=",
+    "Cookie: session=",
+  ]) {
+    const fake = "fixtureCanary1234567890";
+    const value =
+      sample + fake + (sample.endsWith("user:") ? "@example.test" : "");
+    expect(redactSecrets(value)).not.toContain(fake);
+  }
+  const known = ["opaque.canary", "opaque.canary.long"];
+  expect(redactSecrets("see opaque.canary.long", known)).toBe("see [redacted]");
+  expect(redactSecrets("Password: example host: db.test port: 443")).toBe(
+    "Password: [redacted] host: db.test port: 443",
+  );
+  expect(redactSecrets("+config: {password: example}")).toBe(
+    "+config: {password: [redacted]}",
+  );
+  expect(redactSecrets("+services: [{password: example}, {port: 443}]")).toBe(
+    "+services: [{password: [redacted]}, {port: 443}]",
+  );
+  expect(redactSecrets("config: {\n password: example}")).toBe(
+    "config: {\n password: [redacted]}",
+  );
+  expect(redactSecrets("[{password: example},\n {port: 443}]")).toBe(
+    "[{password: [redacted]},\n {port: 443}]",
+  );
+  expect(redactSecrets("<p>Password: example</p>")).toBe(
+    "<p>Password: [redacted]</p>",
+  );
+  for (const text of [
+    "task-abcdefghijklmnop",
+    "the token budget is fine",
+    "API keys",
+    "max_tokens: 100",
+    "basic checks",
+    "Implement Bearer authentication",
+    "Document Basic authentication",
+    "Setup:\nAPI key: not required\nAccess token: not configured.",
+    "Password: [redacted] (disabled by policy)",
+    "**Password:** [redacted]",
+    "OPENAI_API_KEY is unset",
+  ]) {
+    expect(redactSecrets(text)).toBe(text);
+  }
+});
+
+test("an empty credential does not consume the next setting", () => {
+  for (const text of ["PASSWORD=\nMODE=debug", "password: \r\n  port: 443"]) {
+    expect(redactSecrets(text)).toBe(text);
+  }
+  expect(redactSecrets("PASSWORD=\nTOKEN=fixture-canary\nMODE=debug")).toBe(
+    "PASSWORD=\nTOKEN=[redacted]\nMODE=debug",
+  );
+  expect(redactSecrets("Password:\n  fixture-canary")).not.toContain("canary");
+  for (const wrapped of [
+    "Password:\n  p4ss=wrapped-canary",
+    "Password:\n  example: wrapped-canary",
+    "Password:\nMODE=wrapped-canary",
+    "PASSWORD=\nwrapped=fixture-canary",
+    "PASSWORD=\n  MODE=wrapped-canary",
+    "PASSWORD=\nwrapped: fixture-canary",
+  ]) {
+    expect(redactSecrets(wrapped)).not.toContain("canary");
+  }
+});
+
+test("quoted authorization headers preserve shell arguments and surrounding JSON", () => {
+  const empty = 'curl -H "Authorization:" --verbose';
+  expect(redactSecrets(empty)).toBe(empty);
+  for (const quote of ['"', "'"]) {
+    const command =
+      "curl -H " +
+      quote +
+      "Authorization: MyScheme header-canary" +
+      quote +
+      " --verbose";
+    const expected = command.replace("MyScheme header-canary", "[redacted]");
+    expect(redactSecrets(command)).toBe(expected);
+    const card = JSON.stringify({ diff: command, file: "headers.txt" });
+    expect(JSON.parse(redactSecrets(card))).toEqual({
+      diff: expected,
+      file: "headers.txt",
+    });
+  }
+});
+
+test("complete cookie headers and PEM blocks are scrubbed before field matching", () => {
+  const cookie = 'Cookie: id="opaque-canary"; second=more-canary';
+  const curl = "curl -H'Cookie:' https://example.test";
+  expect(redactSecrets(curl)).toBe(curl);
+  expect(
+    redactSecrets("don't log Cookie: 'opaque-canary'; id=more-canary"),
+  ).not.toContain("canary");
+  const card = JSON.stringify({ diff: "+Cookie:", file: "headers.txt" });
+  expect(redactSecrets(card)).toBe(card);
+  for (const empty of ["Cookie:", "Set-Cookie: ", "Cookie:\nNext: ok"]) {
+    expect(redactSecrets(empty)).toBe(empty);
+  }
+  expect(redactSecrets("set('Cookie: id=opaque-canary'); keep()")).toBe(
+    "set('Cookie: [redacted]'); keep()",
+  );
+  const pem =
+    "-----BEGIN PRIVATE KEY-----\nopaque-canary\n-----END PRIVATE KEY-----";
+  for (const text of [
+    cookie,
+    "Set-" + cookie,
+    "Password: " + pem,
+    "Password: example " + pem,
+  ]) {
+    const safe = redactSecrets(text + "\nNext: ok");
+    expect(safe).not.toContain("canary");
+    expect(safe).toContain("\nNext: ok");
+    expect(redactSecrets(safe)).toBe(safe);
+  }
+  const json = redactSecrets(JSON.stringify({ message: cookie, safe: true }));
+  expect(JSON.parse(json)).toEqual({
+    message: "Cookie: [redacted]",
+    safe: true,
+  });
+});
+
+test("redaction preserves JSON and surrounding diagnostics, including repeated scrubbing", () => {
+  const value = {
+    Authorization: "Bearer fake",
+    nested: [{ apiKey: "fake value", tokens: 2 }],
+    message: "?token=fake&n=2",
+  };
+  const cleaned = redactData(value);
+  expect(cleaned.nested[0]?.tokens).toBe(2);
+  expect(JSON.stringify(cleaned)).not.toContain("fake");
+  expect(value.nested[0]?.apiKey).toBe("fake value");
+  const json = redactSecrets(JSON.stringify(value));
+  expect(json).not.toContain("fake");
+  expect(JSON.parse(json).message).toContain("&n=2");
+  expect(redactSecrets(json)).toBe(json);
+});
+
+test("redaction handles keys, nested credentials and encoded values", () => {
+  const known = ["opaque/value-canary"];
+  const data = {
+    ["opaque/value-canary"]: 1,
+    token: ["other-canary"],
+    url: "https://host/opaque%2Fvalue-canary",
+    header: "Cookie: a=one; session=other-canary",
+  };
+  expect(JSON.stringify(redactData(data, known))).not.toContain("canary");
+});

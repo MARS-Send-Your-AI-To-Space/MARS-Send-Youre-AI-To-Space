@@ -840,6 +840,7 @@ export interface RuntimeSessionOptions {
   /** The task's fixed absolute deadline (epoch ms); the run never outlives it. */
   deadline?: number;
   env?: Record<string, string | undefined>;
+  redactOutput?: <T>(value: T) => T;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   /**
    * Replaces the fixed MARS system prompt for this session only. Used by the
@@ -1021,6 +1022,15 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     manager = SessionManager.create(cwd, stateDir);
     manager.appendCustomEntry("mars.binding", binding);
   }
+  const clean =
+    options.redactOutput ?? options.registry.outputRedactor([], options.env);
+  // The SDK persists messages before notifying subscribers. Scrub copies at
+  // its journal boundary, not the live arguments used to execute tools.
+  const append = manager.appendMessage.bind(manager);
+  const appendBranch = manager.appendMessageToBranch.bind(manager);
+  manager.appendMessage = (message) => append(clean(message));
+  manager.appendMessageToBranch = (message, ...args) =>
+    appendBranch(clean(message), ...args);
   let ledger: BudgetLedger;
   try {
     const previous = manager
@@ -1413,11 +1423,21 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
           session_id,
           entries: [
             { type: header.type, version: header.version, id: header.id },
-            ...entries.map(historyEntry),
+            ...entries.map((entry) => clean(historyEntry(entry))),
           ],
         };
       }
-      return structuredClone({ session_id, entries: [header, ...entries] });
+      return structuredClone({
+        session_id,
+        entries: [
+          header,
+          ...entries.map((entry) =>
+            entry.type === "message"
+              ? { ...entry, message: clean(entry.message) }
+              : entry,
+          ),
+        ],
+      });
     },
     async run(instruction: string): Promise<RuntimeOutcome> {
       if (disposed || running || controller.signal.aborted)
@@ -1475,7 +1495,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
               : "no_response");
         return {
           status,
-          content,
+          content: clean(content),
           usage: { ...ledger },
           ...(status === "failed"
             ? {
