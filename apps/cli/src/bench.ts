@@ -52,7 +52,7 @@ const positiveInt = (
 };
 const nonNegative = (flag: string, value: string) => {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0)
+  if (!value.trim() || !Number.isFinite(parsed) || parsed < 0)
     throw new BenchUsageError(
       "usage",
       `${flag} must be a non-negative number.`,
@@ -134,10 +134,35 @@ export async function runBench(
     );
   if (live && !values.model)
     throw new BenchUsageError("model_required", "--live needs --model ID.");
+  const repeats = positiveInt("--repeats", values.repeats, 3);
+  const maxTotalTokens =
+    values["max-tokens"] === undefined
+      ? undefined
+      : positiveInt("--max-tokens", values["max-tokens"]);
+  const maxTokens = positiveInt(
+    "--max-tokens-per-task",
+    values["max-tokens-per-task"],
+    1_000_000,
+  );
+  const maxDurationMs = positiveInt(
+    "--max-duration-ms-per-task",
+    values["max-duration-ms-per-task"],
+    300_000,
+  );
+  const maxUsd =
+    values["max-usd"] === undefined
+      ? undefined
+      : nonNegative("--max-usd", values["max-usd"]);
+  const perTaskUsd =
+    values["max-usd-per-task"] === undefined
+      ? undefined
+      : nonNegative("--max-usd-per-task", values["max-usd-per-task"]);
   const signingKeyEnv = values["signing-key-env"];
   if (
     (signingKeyEnv === undefined) !==
-    (values["signing-key-id"] === undefined)
+      (values["signing-key-id"] === undefined) ||
+    signingKeyEnv?.trim() === "" ||
+    values["signing-key-id"]?.trim() === ""
   )
     throw new BenchUsageError(
       "usage",
@@ -149,7 +174,7 @@ export async function runBench(
     if (!secret)
       throw new BenchUsageError(
         "signing_key_missing",
-        `environment variable ${signingKeyEnv} is unset.`,
+        "the variable named by --signing-key-env is unset.",
       );
     signer = {
       key_id: values["signing-key-id"],
@@ -160,25 +185,45 @@ export async function runBench(
     createScriptedEditModel,
     EDIT_BENCHMARK_SUITE_V2_DIR,
     editBenchmarkArms,
+    editBenchmarkPlanError,
     loadEditBenchmarkSuite,
     parseEditBenchmarkArm,
     runEditBenchmark,
     SCRIPTED_PROFILES,
     scriptedModelRegistry,
   } = await import("@mars/evaluation");
+  const arms: EditBenchmarkArm[] =
+    values.arms !== undefined
+      ? values.arms.split(",").map((arm) => {
+          try {
+            return parseEditBenchmarkArm(arm.trim());
+          } catch {
+            throw new BenchUsageError(
+              "usage",
+              `Unknown --arms entry; choose from ${editBenchmarkArms().join(", ")}.`,
+            );
+          }
+        })
+      : editBenchmarkArms();
   const suite = await loadEditBenchmarkSuite(
     resolve(values.suite ?? EDIT_BENCHMARK_SUITE_V2_DIR),
   );
-  const arms: EditBenchmarkArm[] = values.arms
-    ? values.arms.split(",").map((arm) => {
-        try {
-          return parseEditBenchmarkArm(arm.trim());
-        } catch (error) {
-          throw new BenchUsageError("usage", (error as Error).message);
-        }
-      })
-    : editBenchmarkArms();
-  const repeats = positiveInt("--repeats", values.repeats, 3);
+  const trials = suite.tasks.length * repeats * arms.length;
+  const maxTotalUsd = maxUsd ?? trials;
+  const plan = {
+    suite,
+    arms,
+    repeats,
+    budgetPerTask: {
+      max_tokens: maxTokens,
+      max_usd: perTaskUsd ?? maxTotalUsd / trials,
+      max_duration_ms: maxDurationMs,
+    },
+    maxTotalUsd,
+    ...(maxTotalTokens !== undefined ? { maxTotalTokens } : {}),
+  };
+  const planError = editBenchmarkPlanError(plan);
+  if (planError) throw new BenchUsageError("usage", planError);
   const lineages: TrainingLineageView[] = [];
   for (const file of values["training-lineage"] ?? []) {
     try {
@@ -203,7 +248,6 @@ export async function runBench(
     }
   }
   const outDir = resolve(values.out);
-  const trials = suite.tasks.length * repeats * arms.length;
   let model: {
     registry: Awaited<ReturnType<typeof loadModelRegistry>>;
     env: Record<string, string | undefined>;
@@ -211,9 +255,7 @@ export async function runBench(
     fetch: (input: string, init?: RequestInit) => Promise<Response>;
     requests?: () => number;
   };
-  let maxUsd: number;
   if (live) {
-    maxUsd = nonNegative("--max-usd", values["max-usd"] as string);
     const registry = await loadModelRegistry({ cwd: process.cwd(), env });
     const modelId = values.model as string;
     const config = registry.getModel(modelId);
@@ -231,8 +273,9 @@ export async function runBench(
     const transport = io.fetch ?? globalThis.fetch.bind(globalThis);
     model = { registry, env, modelId, fetch: transport };
   } else {
-    const profile = SCRIPTED_PROFILES[values.profile ?? "small-model"];
-    if (!profile)
+    const name = values.profile ?? "small-model";
+    const profile = SCRIPTED_PROFILES[name];
+    if (!Object.hasOwn(SCRIPTED_PROFILES, name) || !profile)
       throw new BenchUsageError(
         "usage",
         `--profile must be one of ${Object.keys(SCRIPTED_PROFILES).join(", ")}.`,
@@ -243,40 +286,13 @@ export async function runBench(
     );
     const fake = createScriptedEditModel({ tasks: suite.tasks, profile });
     model = { ...scripted, fetch: fake.fetch, requests: fake.requests };
-    maxUsd =
-      values["max-usd"] === undefined
-        ? trials * 1
-        : nonNegative("--max-usd", values["max-usd"]);
   }
-  const perTaskUsd =
-    values["max-usd-per-task"] === undefined
-      ? maxUsd / trials
-      : nonNegative("--max-usd-per-task", values["max-usd-per-task"]);
   const run = await runEditBenchmark({
-    suite,
-    arms,
+    ...plan,
     registry: model.registry,
     modelId: model.modelId,
     env: model.env,
     fetch: model.fetch,
-    repeats,
-    budgetPerTask: {
-      max_tokens: positiveInt(
-        "--max-tokens-per-task",
-        values["max-tokens-per-task"],
-        1_000_000,
-      ),
-      max_usd: perTaskUsd,
-      max_duration_ms: positiveInt(
-        "--max-duration-ms-per-task",
-        values["max-duration-ms-per-task"],
-        300_000,
-      ),
-    },
-    maxTotalUsd: maxUsd,
-    ...(values["max-tokens"] !== undefined
-      ? { maxTotalTokens: positiveInt("--max-tokens", values["max-tokens"]) }
-      : {}),
     repository: values.repository ?? basename(process.cwd()),
     outDir,
     simulated: !live,

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EDIT_BENCHMARK_SUITE_V1_DIR } from "@mars/evaluation";
@@ -47,6 +47,26 @@ test("bench refuses without an explicit mode, a live budget cap or a live model"
     ]),
   ).rejects.toThrow("signing_key_missing");
 });
+
+test("invalid benchmark plans fail before writing a scripted registry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mars-bench-cli-"));
+  roots.push(root);
+  const args = ["edit-formats", "--offline", "--out", join(root, "out")];
+  for (const flags of [
+    ["--max-usd="],
+    ["--max-tokens", "NaN"],
+    ["--max-tokens", "1"],
+    ["--arms", "omp-stock"],
+    ["--arms", "mars:replace,omp-stock,omp-stock"],
+    ["--profile", "constructor"],
+    ["--repeats", "0", "--suite", join(root, "missing")],
+  ]) {
+    await expect(runBench([...args, ...flags])).rejects.toMatchObject({
+      exitCode: 2,
+    });
+  }
+  expect(await readdir(root)).toEqual([]);
+}, 30_000);
 
 test("bench --offline runs the scripted benchmark and its report loads as serve evidence", async () => {
   const root = await mkdtemp(join(tmpdir(), "mars-bench-cli-"));
