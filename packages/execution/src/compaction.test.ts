@@ -166,6 +166,38 @@ test("a tight request keeps the latest exit status without the whole diagnostic 
   }
 });
 
+test("a tight file read can shrink to a short excerpt or an explicit omission", () => {
+  for (const body of ["a".repeat(500), noise]) {
+    const messages: ChatMessage[] = [
+      ...prompt,
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          { id: "read", name: "mars_read", arguments: { path: "a.ts" } },
+        ],
+      },
+      { role: "tool", tool_call_id: "read", content: `start\n${body}\nend` },
+    ];
+    for (const limit of [400, 640]) {
+      const compact = ChatRequestSchema.parse(
+        compactRequest({ messages }, limit),
+      );
+      expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThanOrEqual(
+        limit,
+      );
+      expect(compact.messages.slice(0, 3)).toEqual(messages.slice(0, 3));
+      const last = compact.messages.at(-1);
+      expect(last).toMatchObject({ role: "tool", tool_call_id: "read" });
+      expect(last?.content).toContain("re-read before editing");
+      if (limit === 640) {
+        expect(last?.content).toContain("start");
+        expect(last?.content).toContain("end");
+      }
+    }
+  }
+});
+
 test("a preview that repeats diagnostics cannot evict another failure", () => {
   const lint = execute("lint", 1, "FAIL lint", ["bun", "lint"]);
   const tests = execute("test", 1, `${"error ".padEnd(115, "x")}\n`.repeat(6));

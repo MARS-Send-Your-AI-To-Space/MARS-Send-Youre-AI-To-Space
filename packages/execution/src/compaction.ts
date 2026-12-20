@@ -86,9 +86,10 @@ function toolPreview(
       }),
     );
   }
-  if (content.length <= 640) return result;
+  const notice = "[compacted tool output; re-read before editing]";
+  if (detail === "status") return shrink(notice);
   return shrink(
-    `[compacted tool output; re-read before editing]\n${excerpt(content, 400)}`,
+    `${notice}\n${excerpt(content, detail === "brief" ? 100 : 400)}`,
   );
 }
 
