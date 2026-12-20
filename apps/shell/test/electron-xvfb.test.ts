@@ -1202,17 +1202,89 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "!document.querySelector('dialog') && document.activeElement === document.querySelector('.comparison-search button')",
         "Escape restores focus to Compare chats",
       );
-      for (const [side, text] of [
-        ["first", "Previous assistant reply"],
-        ["second", "Keep both versions"],
+      await cdp.evaluate(compare);
+      await cdp.evaluate(`window.marsUITest.replaceReply("Replacement reply");
+        document.querySelector('dialog[open] [aria-label="Open second chat"]').click()`);
+      await waitForCondition(
+        cdp,
+        "!document.querySelector('dialog[open]')",
+        "changed history closes comparison",
+      );
+      expect(
+        await cdp.evaluate("!!document.querySelector('.comparison-search')"),
+      ).toBe(true);
+      await cdp.evaluate(compare);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('dialog[open] .comparison-transcript').textContent",
+        ),
+      ).toContain("Replacement reply");
+      await cdp.evaluate(
+        "window.marsUITest.replaceReply('Previous offline reply')",
+      );
+      await waitForCondition(
+        cdp,
+        "!document.querySelector('dialog[open]')",
+        "background history change closes comparison",
+      );
+      await cdp.evaluate(compare);
+      await cdp.evaluate(`document.querySelector('dialog[open] [aria-label="Open first chat"]').click();
+        window.marsUITest.changeProject("comparison-project")`);
+      await waitForCondition(
+        cdp,
+        `!document.querySelector('dialog[open]') &&
+        document.querySelector('.sidebar-footer').textContent.includes('comparison-project')`,
+        "project switch cancels comparison",
+      );
+      expect(
+        await cdp.evaluate("!!document.querySelector('.comparison-search')"),
+      ).toBe(true);
+      await cdp.evaluate("window.marsUITest.changeProject('first-project')");
+      await waitForCondition(
+        cdp,
+        "!!document.querySelector('.comparison-search button')",
+        "original history reloads",
+      );
+      for (const [side, index, text] of [
+        ["first", 0, "Previous assistant reply"],
+        ["second", 1, "Keep both versions"],
+        // Same title and transcript as the original, different session ID.
+        ["second", 2, "Previous assistant reply"],
       ] as const) {
         await cdp.evaluate(compare);
+        const id = await cdp.evaluate<string>(
+          `(() => {
+            const select = document.querySelector('dialog[open] [aria-label="${side} chat"]');
+            select.selectedIndex = ${index};
+            select.dispatchEvent(new Event('change'));
+            return select.value;
+          })()`,
+        );
         await cdp.evaluate(
           `document.querySelector('dialog[open] [aria-label="Open ${side} chat"]').click()`,
         );
+        await waitForCondition(
+          cdp,
+          "!!document.querySelector('.messages')",
+          "validated chat opens",
+        );
+        expect(
+          await cdp.evaluate(
+            "document.querySelector('.session-row.active').dataset.sessionId",
+          ),
+        ).toBe(id);
+        expect(
+          await cdp.evaluate(
+            "document.querySelector('.composer-wrap .check-label input').checked",
+          ),
+        ).toBe(false);
         expect(
           await cdp.evaluate("document.querySelector('.messages').textContent"),
         ).toContain(text);
+        if (side === "first")
+          await cdp.evaluate(
+            `document.querySelector('.composer-wrap .check-label input').click()`,
+          );
       }
       expect(await cdp.evaluate("window.marsUITest.sent")).toEqual([]);
       await cdp.evaluate(

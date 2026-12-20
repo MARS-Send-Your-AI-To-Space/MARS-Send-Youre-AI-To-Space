@@ -94,7 +94,7 @@ const chats: AssistantSession[] = [
 const result = () => ({
   ok: true as const,
   workspace: "a".repeat(64),
-  sessions: chats,
+  sessions: structuredClone(chats),
   configured: true,
   canConfigure: true,
 });
@@ -323,6 +323,7 @@ declare global {
       legacyFallbacks: number;
       legacyListFallbacks: number;
       changeProject(name: string): void;
+      replaceReply(text: string): void;
     };
   }
 }
@@ -361,5 +362,9 @@ window.marsUITest = {
   changeProject(name) {
     project = name;
     changed?.();
+  },
+  replaceReply(text) {
+    const reply = chats[1]?.messages[1];
+    if (reply) reply.content = text;
   },
 };

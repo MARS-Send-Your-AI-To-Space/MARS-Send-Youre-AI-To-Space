@@ -106,7 +106,7 @@ export function initialPair(
 export function showChatComparison(
   doc: Document,
   chats: AssistantSession[],
-  open: (id: string) => void,
+  open: (id: string, dialog: HTMLDialogElement) => void,
   selected?: string,
 ) {
   const dialog = doc.createElement("dialog");
@@ -146,8 +146,9 @@ export function showChatComparison(
     select.selectedIndex = index;
     select.addEventListener("change", update);
     const resume = button("Open", () => {
-      dialog.close();
-      open(select.value);
+      if (!dialog.open || controls.inert) return;
+      controls.inert = true;
+      open(select.value, dialog);
     });
     resume.setAttribute("aria-label", `Open ${side} chat`);
     group.append(select, resume);

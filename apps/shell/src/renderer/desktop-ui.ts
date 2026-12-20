@@ -18,6 +18,7 @@ import type { AccountApi } from "../shared/accounts";
 import type {
   AssistantApi,
   AssistantProviderInfo,
+  AssistantResult,
   AssistantSession,
 } from "../shared/assistant";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
@@ -630,6 +631,46 @@ export function createDesktopUI(host: DesktopHost) {
       .sort((a, b) => b.time - a.time)
       .filter((s) => s.title.toLowerCase().includes(search.toLowerCase()));
   }
+  function applyChatHistory(r: Extract<AssistantResult, { ok: true }>) {
+    configured = r.configured;
+    configuredProviders = r.configuredProviders ?? [];
+    if (activeProvider?.id !== r.activeProvider?.id) chatConsent = false;
+    activeProvider = r.activeProvider;
+    if (
+      doc.querySelector("dialog.chat-comparison[open]") &&
+      (chatWorkspace !== r.workspace ||
+        JSON.stringify(chats) !== JSON.stringify(r.sessions))
+    ) {
+      closeComparison();
+      chatConsent = false;
+      chatCards.clear();
+      notice =
+        "Chat history changed. Compare the updated chats before opening.";
+    }
+    chats = r.sessions;
+    chatWorkspace = r.workspace;
+  }
+  async function openComparedChat(id: string, dialog: HTMLDialogElement) {
+    // An ID can survive a history replacement between polling ticks.
+    const revision = ++chatRevision;
+    const result = await host.marsAssistant
+      ?.request({ action: "load" })
+      .catch(() => undefined);
+    if (!dialog.open || disposed || revision !== chatRevision) return;
+    if (!result?.ok) {
+      dialog.close();
+      notice = "Could not verify chat history. Try comparing again.";
+      render();
+      return;
+    }
+    applyChatHistory(result);
+    if (!dialog.open) {
+      render();
+      return;
+    }
+    dialog.close();
+    openSession(id);
+  }
   async function refresh() {
     if (refreshing || disposed) return;
     refreshing = true;
@@ -676,6 +717,9 @@ export function createDesktopUI(host: DesktopHost) {
           // Key/model updates reconnect the same project: keep its in-progress prompt.
           // Only an actual scope change may clear a selected session or unsaved draft.
           if (connectedScope && connectedScope !== scope) {
+            closeComparison();
+            chats = [];
+            chatWorkspace = undefined;
             sessionId = undefined;
             draft = "";
             mode = "task";
@@ -705,20 +749,8 @@ export function createDesktopUI(host: DesktopHost) {
           revision !== chatRevision
         )
           return;
-        if (r.ok) {
-          configured = r.configured;
-          configuredProviders = r.configuredProviders ?? [];
-          if (activeProvider?.id !== r.activeProvider?.id) chatConsent = false;
-          activeProvider = r.activeProvider;
-          if (
-            doc.querySelector("dialog.chat-comparison[open]") &&
-            (chatWorkspace !== r.workspace ||
-              JSON.stringify(chats) !== JSON.stringify(r.sessions))
-          )
-            closeComparison();
-          chats = r.sessions;
-          chatWorkspace = r.workspace;
-        } else if (initialLoad) notice = r.error;
+        if (r.ok) applyChatHistory(r);
+        else if (initialLoad) notice = r.error;
       }
     } catch {
       if (generation === workspaceGeneration) workbenchAvailable = false;
@@ -3962,7 +3994,7 @@ export function createDesktopUI(host: DesktopHost) {
                       data.sessions.find((s) => s.id === c.id)?.title ??
                       c.title,
                   })),
-                  openSession,
+                  openComparedChat,
                   sessionId,
                 );
               },
@@ -4991,11 +5023,9 @@ export function createDesktopUI(host: DesktopHost) {
     } catch {}
   }
   const timer = setInterval(() => {
-    if (
-      !busy &&
-      !doc.querySelector(".modal-overlay, dialog.chat-comparison[open]")
-    ) {
+    if (!busy && !doc.querySelector(".modal-overlay")) {
       void refresh();
+      if (doc.querySelector("dialog.chat-comparison[open]")) return;
       if (
         cloud?.phase === "connected" &&
         Date.now() - lastSync >= 30000 &&
