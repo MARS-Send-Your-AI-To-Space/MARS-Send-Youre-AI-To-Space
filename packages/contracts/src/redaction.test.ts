@@ -237,6 +237,18 @@ test("multiline JSON preserves blank settings, diff markers and neighboring line
   }
 });
 
+test("JSON null and Boolean fields are not credential strings", () => {
+  for (const value of [null, true, false]) {
+    const input = { otp: value, pin_enabled: false, verification_code: 123456 };
+    const safe = redactSecrets(JSON.stringify(input));
+    expect(JSON.parse(safe)).toEqual({ ...input, verification_code: 0 });
+    expect(redactSecrets(safe)).toBe(safe);
+    expect(redactSecrets(JSON.stringify({ otp: String(value) }))).toBe(
+      '{"otp":"[redacted]"}',
+    );
+  }
+});
+
 test("numeric passcodes are not public YAML settings", () => {
   for (const label of [
     "one_time_code",

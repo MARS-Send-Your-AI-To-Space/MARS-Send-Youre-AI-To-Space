@@ -345,14 +345,17 @@ function maskBlock(text: string) {
       out += raw;
       continue;
     }
-    // Keep the numeric type in serialized JSON, just as in redactData.
-    if (
-      /"\s*:\s*$/.test(prefix) &&
-      /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) &&
-      /^\s*[,}]/.test(text.slice(cursor))
-    ) {
-      out += prefix + "0";
-      continue;
+    // Keep JSON scalar types consistent with redactData. Quoted strings
+    // like "null" are still credentials, unlike an actual null.
+    if (/"\s*:\s*$/.test(prefix) && /^\s*[,}]/.test(text.slice(cursor))) {
+      if (/^(?:null|true|false)$/.test(value)) {
+        out += raw;
+        continue;
+      }
+      if (/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value)) {
+        out += prefix + "0";
+        continue;
+      }
     }
     const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
     const line = text.slice(
