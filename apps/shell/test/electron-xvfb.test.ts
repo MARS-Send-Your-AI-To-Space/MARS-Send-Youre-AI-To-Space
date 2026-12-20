@@ -1191,18 +1191,41 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           "document.querySelector('.comparison-nav [role=status]').textContent",
         ),
       ).toBe("Identical messages");
+      await cdp.evaluate("window.marsUITest.finishTask()");
+      await waitForCondition(
+        cdp,
+        `!!document.querySelector('dialog[open]') && !!document.querySelector('[data-session-id="fixture-running"] .status-dot.completed')`,
+        "a task completes and the workbench refreshes during comparison",
+      );
       await cdp.send("Input.dispatchKeyEvent", {
         type: "keyDown",
         key: "Escape",
         code: "Escape",
         windowsVirtualKeyCode: 27,
       });
+      const compareFocused =
+        "!document.querySelector('dialog') && document.activeElement?.matches('.comparison-search button')";
       await waitForCondition(
         cdp,
-        "!document.querySelector('dialog') && document.activeElement === document.querySelector('.comparison-search button')",
-        "Escape restores focus to Compare chats",
+        compareFocused,
+        "Escape restores focus to the current Compare chats button",
       );
       await cdp.evaluate(compare);
+      await cdp.evaluate(
+        "document.querySelector('dialog[open] header button').click()",
+      );
+      await waitForCondition(
+        cdp,
+        compareFocused,
+        "Close restores focus without a refresh",
+      );
+      await cdp.evaluate(compare);
+      await cdp.evaluate("window.marsUITest.holdNextLoad()");
+      await waitForCondition(
+        cdp,
+        "window.marsUITest.loadHeld",
+        "capture a poll before opening a branch",
+      );
       await cdp.evaluate(`window.marsUITest.replaceReply("Replacement reply");
         document.querySelector('dialog[open] [aria-label="Open second chat"]').click()`);
       await waitForCondition(
@@ -1213,6 +1236,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("!!document.querySelector('.comparison-search')"),
       ).toBe(true);
+      await cdp.evaluate("window.marsUITest.releaseLoad()");
       await cdp.evaluate(compare);
       expect(
         await cdp.evaluate(
@@ -1229,16 +1253,17 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       );
       await cdp.evaluate(compare);
       await cdp.evaluate(`document.querySelector('dialog[open] [aria-label="Open first chat"]').click();
-        window.marsUITest.changeProject("comparison-project")`);
+        window.marsUITest.changeProject("single-chat")`);
       await waitForCondition(
         cdp,
         `!document.querySelector('dialog[open]') &&
-        document.querySelector('.sidebar-footer').textContent.includes('comparison-project')`,
-        "project switch cancels comparison",
+        document.querySelector('.sidebar-footer').textContent.includes('single-chat') &&
+        document.activeElement?.matches('.page-search')`,
+        "project switch cancels Open and focuses search when comparison is unavailable",
       );
       expect(
         await cdp.evaluate("!!document.querySelector('.comparison-search')"),
-      ).toBe(true);
+      ).toBe(false);
       await cdp.evaluate("window.marsUITest.changeProject('first-project')");
       await waitForCondition(
         cdp,

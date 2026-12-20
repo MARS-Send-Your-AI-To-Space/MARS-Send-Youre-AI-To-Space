@@ -113,7 +113,20 @@ export function showChatComparison(
   dialog.className = "chat-comparison";
   dialog.setAttribute("aria-label", "Compare chats");
   dialog.setAttribute("closedby", "any");
-  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.addEventListener(
+    "close",
+    () => {
+      dialog.remove();
+      // A workbench refresh can replace the opener while the dialog is up.
+      if (doc.activeElement === doc.body) {
+        const target =
+          doc.querySelector<HTMLElement>(".comparison-search button:enabled") ??
+          doc.querySelector<HTMLElement>(".page-search:enabled");
+        target?.focus({ preventScroll: true });
+      }
+    },
+    { once: true },
+  );
   dialog.addEventListener("keydown", (event) => event.stopPropagation());
   function button(label: string, click: () => void) {
     const node = doc.createElement("button");

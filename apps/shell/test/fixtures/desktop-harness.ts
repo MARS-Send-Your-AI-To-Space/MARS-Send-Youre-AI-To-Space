@@ -56,6 +56,8 @@ const handoffs: ParamsFor<"tasks.gitHandoff">[] = [];
 const sent: AssistantRequest[] = [];
 let delta: ((value: AssistantDelta) => void) | undefined;
 let finishTurn: (() => void) | undefined;
+let holdNextLoad = false;
+let releaseLoad: (() => void) | undefined;
 const streamedCard =
   '<gen-ui name="DiffViewer" id="diff">\n{"file":"preview.ts","diff":"-before\\n+after"}\n</gen-ui>';
 let project = "first-project";
@@ -94,7 +96,9 @@ const chats: AssistantSession[] = [
 const result = () => ({
   ok: true as const,
   workspace: "a".repeat(64),
-  sessions: structuredClone(chats),
+  sessions: structuredClone(
+    project === "single-chat" ? chats.slice(0, 1) : chats,
+  ),
   configured: true,
   canConfigure: true,
 });
@@ -109,6 +113,14 @@ const assistant: AssistantApi = {
     changed = callback;
   },
   async request(request) {
+    if (request.action === "load" && holdNextLoad) {
+      holdNextLoad = false;
+      const snapshot = result();
+      await new Promise<void>((resolve) => {
+        releaseLoad = resolve;
+      });
+      return snapshot;
+    }
     if (request.action === "send") {
       sent.push(structuredClone(request));
       const chat = chats.find((c) => c.id === request.id);
@@ -324,6 +336,10 @@ declare global {
       legacyListFallbacks: number;
       changeProject(name: string): void;
       replaceReply(text: string): void;
+      finishTask(): void;
+      holdNextLoad(): void;
+      loadHeld: boolean;
+      releaseLoad(): void;
     };
   }
 }
@@ -366,5 +382,21 @@ window.marsUITest = {
   replaceReply(text) {
     const reply = chats[1]?.messages[1];
     if (reply) reply.content = text;
+  },
+  finishTask() {
+    const task = fixture.tasks.find((t) => t.task_id === "fixture-running");
+    if (!task || task.status !== "running")
+      throw new Error("No running fixture");
+    task.status = "completed";
+  },
+  holdNextLoad() {
+    holdNextLoad = true;
+  },
+  get loadHeld() {
+    return Boolean(releaseLoad);
+  },
+  releaseLoad() {
+    releaseLoad?.();
+    releaseLoad = undefined;
   },
 };
