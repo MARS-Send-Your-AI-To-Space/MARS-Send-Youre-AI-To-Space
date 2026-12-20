@@ -4120,7 +4120,7 @@ const threeModelDelegation = async (f: Awaited<ReturnType<typeof fixture>>) => {
   };
 };
 
-test("a reviewer after restart skips the coordinator's fallback but not unused alternatives", async () => {
+test("a reviewer after restart skips the coordinator's fallback but not a rejected attempt", async () => {
   const f = await fixture();
   const {
     registry,
@@ -4149,14 +4149,18 @@ test("a reviewer after restart skips the coordinator's fallback but not unused a
     "fixture/alt",
     "fixture/third",
   ]);
-  await first.options.onEvent?.({
-    type: "model_fallback",
-    fallback_model_id: "fixture/alt",
-    session_id: "upstream",
-    entry_id: "fallback-entry",
-    journal_path: "private",
-    summary: "Switched after a rate limit.",
-  });
+  for (const target of ["fixture/alt", "fixture/third"]) {
+    await first.options.onEvent?.({
+      type: "model_fallback",
+      fallback_model_id: target,
+      session_id: "upstream",
+      entry_id: `fallback-${target}`,
+      journal_path: "private",
+      summary: "Switched after a rate limit.",
+    });
+    if (target === "fixture/alt")
+      await required(first.options.onFallbackUsed)(target);
+  }
   first.finish("paused");
   await first.disposed;
   await api.close();

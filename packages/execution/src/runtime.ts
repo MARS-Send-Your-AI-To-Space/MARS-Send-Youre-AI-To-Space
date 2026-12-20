@@ -810,6 +810,8 @@ export interface RuntimeSessionOptions {
   modelId?: string;
   /** Frozen alternatives for a host-selected automatic route. Explicit pins omit these. */
   fallbackModelIds?: readonly string[];
+  /** Called before the first output of a fallback reaches the SDK. */
+  onFallbackUsed?(modelId: string): Promise<void>;
   /**
    * Earlier model ids a resumed journal may still be bound to. A journal bound
    * to one of them (same task, budget and workspace) is rebound to the
@@ -1068,6 +1070,9 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     fallbackModelIds:
       options.fallbackModelIds ??
       (options.modelId ? [] : executionFallbacks(options.registry, selected)),
+    ...(options.onFallbackUsed
+      ? { onFallbackUsed: options.onFallbackUsed }
+      : {}),
     async onFallback(summary, targetModelId) {
       await observations;
       const file = manager.getSessionFile();

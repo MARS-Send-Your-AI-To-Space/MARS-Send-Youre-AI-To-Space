@@ -664,6 +664,32 @@ test("automatic execution recovers from HTTP 429, reports the switch and respect
   }
 });
 
+test("only a fallback that produces output joins coordinator model history", async () => {
+  const f = await fixture();
+  const attempts: string[] = [];
+  const used: string[] = [];
+  try {
+    const runtime = await f.open({
+      registry: fallbackRegistry(f),
+      onEvent: async (event) => {
+        if (event.fallback_model_id) attempts.push(event.fallback_model_id);
+      },
+      onFallbackUsed: async (id) => {
+        used.push(id);
+      },
+      fetch: async (_, init) =>
+        JSON.parse(String(init?.body)).model === "second"
+          ? sse({ content: "Recovered." })
+          : new Response(null, { status: 429 }),
+    });
+    expect((await runtime.run("Recover")).status).toBe("completed");
+    expect(attempts).toEqual(["fixture/sibling", "backup/free"]);
+    expect(used).toEqual(["backup/free"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("automatic execution keeps an ambiguous failed reservation and tries the next model", async () => {
   const f = await fixture();
   const calls: string[] = [];

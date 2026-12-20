@@ -240,6 +240,7 @@ export interface ModelBridgeOptions {
   selected: ModelConfig;
   fallbackModelIds?: readonly string[];
   onFallback?(summary: string, targetModelId?: string): Promise<void>;
+  onFallbackUsed?(modelId: string): Promise<void>;
   budget: Budget;
   ledger: BudgetLedger;
   persistLedger(ledger: BudgetLedger): Promise<void>;
@@ -382,6 +383,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
         signal.throwIfAborted();
         const router = sessionRouter ?? createRouter();
         let reservation: Awaited<ReturnType<typeof reserveAttempt>> | undefined;
+        let pendingFallback: string | undefined;
         let textIndex = -1;
         let emittedText = "";
         const toolCalls: ToolCall[] = [];
@@ -415,6 +417,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
               );
               signal.throwIfAborted();
               if (sessionRouter && target.id !== model.id) {
+                pendingFallback = target.id;
                 const from =
                   lastFailure ??
                   (model.id === selected.id
@@ -449,6 +452,16 @@ export function createModelBridge(options: ModelBridgeOptions) {
         )) {
           signal.throwIfAborted();
           if (!reservation) throw new ExecutionLimitError();
+          // An attempted switch isn't authorship. Record the first output before
+          // the SDK can act on it, including a tool call that delegates review.
+          if (
+            pendingFallback &&
+            (event.type === "tool-call" || event.type === "text-delta")
+          ) {
+            await options.onFallbackUsed?.(pendingFallback);
+            signal.throwIfAborted();
+            pendingFallback = undefined;
+          }
           const { before, inputRate, outputRate, maxTokens } = reservation;
           if (event.type === "text-delta") {
             if (textIndex < 0) {
