@@ -42,6 +42,23 @@ describe("MarsClient", () => {
     expect(server.calls[2]?.context?.request_id).toBe("req-2");
   });
 
+  test("requests recovery metadata but can still read a legacy server", async () => {
+    const { client, server } = await connected();
+    const task = makeTask();
+    for (const method of ["tasks.list", "tasks.inspect"]) {
+      server.on(method, (params) => {
+        if ("include_session_metadata" in params)
+          throw new RpcError("protocol", "Unknown field", "invalid_request");
+        return method === "tasks.list" ? [task] : task;
+      });
+    }
+    expect(await client.list()).toEqual([task]);
+    expect(await client.inspect(task.task_id)).toEqual(task);
+    expect(
+      server.calls.slice(1).map((call) => call.params.include_session_metadata),
+    ).toEqual([true, undefined, true, undefined]);
+  });
+
   test("refuses task calls before describe", async () => {
     const client = new MarsClient(new FakeServer());
     expect(await kind(client.list())).toBe("disconnected");

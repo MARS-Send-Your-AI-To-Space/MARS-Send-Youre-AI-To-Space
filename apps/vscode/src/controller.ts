@@ -903,17 +903,35 @@ export class WorkbenchController {
       this.emit();
       return;
     }
+    if (task.recovery === "no_session") {
+      this.setNotice(
+        "error",
+        "No session was saved before the interruption. Review the changes and cancel this task.",
+      );
+      this.emit();
+      return;
+    }
+    const review = task.recovery === "review_required";
     const detail = `Task: ${task.task_id} (revision ${task.revision})\nResumes with the approvals the server recorded for this task.`;
     if (
       !(await this.options.ui.confirm(
-        "Resume this MARS task?",
-        detail,
-        "Resume task",
+        review
+          ? "Is it safe to resume this interrupted task?"
+          : "Resume this MARS task?",
+        review
+          ? `${detail}\nCheck activity, files and external actions first. If any outcome is uncertain, leave this task paused.`
+          : detail,
+        review ? "I reviewed it — resume" : "Resume task",
       ))
     )
       return;
+    if (
+      this.current(taskId) !== selected ||
+      selected.task.revision !== task.revision
+    )
+      return;
     const resumed = await this.request("Resuming task", (client, signal) =>
-      client.resume(taskId, task.revision, signal),
+      client.resume(taskId, task.revision, signal, review ? true : undefined),
     );
     if (resumed) this.afterMutation(resumed);
   }

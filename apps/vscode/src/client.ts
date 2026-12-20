@@ -168,10 +168,29 @@ export class MarsClient {
     return created;
   }
 
+  private async readTasks(
+    method: typeof RPC_METHODS.list | typeof RPC_METHODS.inspect,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    try {
+      return await this.call(
+        method,
+        { ...params, include_session_metadata: true },
+        signal,
+      );
+    } catch (error) {
+      // Older workbenches reject unknown parameters. Retry only these reads.
+      if (!(error instanceof RpcError) || error.code !== "invalid_request")
+        throw error;
+      return this.call(method, params, signal);
+    }
+  }
+
   async list(signal?: AbortSignal): Promise<Task[]> {
     const tasks = validate(
       TaskListSchema,
-      await this.call(RPC_METHODS.list, {}, signal),
+      await this.readTasks(RPC_METHODS.list, {}, signal),
       "task list",
     );
     const ids = new Set<string>();
@@ -276,7 +295,7 @@ export class MarsClient {
       ...task
     } = validate(
       InspectResultSchema,
-      await this.call(RPC_METHODS.inspect, { task_id: taskId }, signal),
+      await this.readTasks(RPC_METHODS.inspect, { task_id: taskId }, signal),
       "task",
     );
     return this.checkTask(task, taskId);
@@ -349,11 +368,16 @@ export class MarsClient {
     taskId: string,
     expectedRevision: number,
     signal?: AbortSignal,
+    reviewedInterruption?: true,
   ): Promise<Task> {
     return this.checkTask(
       await this.call(
         RPC_METHODS.resume,
-        { task_id: taskId, expected_revision: expectedRevision },
+        {
+          task_id: taskId,
+          expected_revision: expectedRevision,
+          ...(reviewedInterruption ? { reviewed_interruption: true } : {}),
+        },
         signal,
       ),
       taskId,
