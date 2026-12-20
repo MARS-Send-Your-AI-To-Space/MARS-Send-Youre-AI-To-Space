@@ -77,6 +77,26 @@ test("separate local edits in large files don't inherit the whole-file patch's o
   );
 });
 
+test("a large CSV rewrite stays bounded and preserves independently selectable blocks", () => {
+  const rows = (label: string) =>
+    Array.from({ length: 45_000 }, (_, i) => `${i},${label}\n`).join("");
+  const before = rows("old");
+  const after = rows("new");
+  const rewritten = changes(before, after);
+  expect(rewritten).toHaveLength(1);
+  expect(applyChanges(before, rewritten)).toBe(after);
+
+  const separator = "same\r\nsame\r\n";
+  const base = `${before}${separator}last`;
+  const target = `header\n${after}${separator}changed`;
+  const separated = changes(base, target);
+  expect(separated).toHaveLength(2);
+  expect(applyChanges(base, separated.slice(1))).toBe(
+    `${before}${separator}changed`,
+  );
+  expect(applyChanges(base, separated)).toBe(target);
+});
+
 test("an insertion before a replaced line doesn't consume that line", () => {
   const base = "first\nlast\n";
   const insert = changes(base, "first\ninserted\nlast\n");

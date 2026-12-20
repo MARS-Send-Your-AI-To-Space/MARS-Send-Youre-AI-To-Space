@@ -1,5 +1,5 @@
 import type { WorkspaceChange } from "@mars/contracts";
-import { diffLines } from "@oh-my-pi/pi-natives";
+import { diffArrays } from "diff";
 import { compareStrings, type TreeFile } from "./tree";
 import type { WorkspaceDiff, WorkspaceDiffFile } from "./types";
 
@@ -131,38 +131,69 @@ function makePatch(
           after: "",
           executable: newFile?.mode === 493,
         });
-      // Keep the canonical patch (including whole-file fallbacks) stable.
-      // Native line runs preserve terminators and split distant edits without
-      // allocating an LCS table for the entire file.
-      let offset = 0;
-      let run: WorkspaceChange | undefined;
-      for (const edit of diffLines(oldText, newText)) {
-        if (!edit.removed && !edit.added) {
-          run = undefined;
-          offset += edit.count;
-          continue;
-        }
-        if (!run) {
-          run = {
-            path,
-            kind: "modified",
-            start: offset,
-            end: offset,
-            before: "",
-            after: "",
-          };
-          changes.push(run);
-        }
-        if (edit.removed) {
-          offset += edit.count;
-          run.end = offset;
-          run.before += edit.value;
-        } else run.after += edit.value;
-      }
+      collectChanges(
+        path,
+        oldLines.map(renderLine),
+        newLines.map(renderLine),
+        changes,
+      );
     }
   }
   out.push(renderHunks(edits));
   return out.join("");
+}
+
+// Bound the edit search independently of the canonical patch. A time-based
+// cutoff could give the same source different selection indexes on reread.
+function collectChanges(
+  path: string,
+  before: string[],
+  after: string[],
+  changes: WorkspaceChange[],
+) {
+  let start = 0;
+  let newStart = 0;
+  const match = (end: number, newEnd: number, count: number) => {
+    if (start !== end || newStart !== newEnd) {
+      changes.push({
+        path,
+        kind: "modified",
+        start,
+        end,
+        before: before.slice(start, end).join(""),
+        after: after.slice(newStart, newEnd).join(""),
+      });
+    }
+    start = end + count;
+    newStart = newEnd + count;
+  };
+  const runs = diffArrays(before, after, { maxEditLength: 256 });
+  if (runs) {
+    let i = 0;
+    let j = 0;
+    for (const run of runs) {
+      if (!run.removed && !run.added) match(i, j, run.count);
+      if (!run.added) i += run.count;
+      if (!run.removed) j += run.count;
+    }
+  } else {
+    // Dense rewrites: align unchanged lines in order in linear time, so
+    // distant blocks remain separately selectable even after an insertion.
+    const positions = new Map<string, number[]>();
+    for (const [index, line] of after.entries()) {
+      const indices = positions.get(line);
+      if (indices) indices.push(index);
+      else positions.set(line, [index]);
+    }
+    for (const indices of positions.values()) indices.reverse();
+    for (const [index, line] of before.entries()) {
+      const indices = positions.get(line);
+      let next = indices?.pop();
+      while (next !== undefined && next < newStart) next = indices?.pop();
+      if (next !== undefined) match(index, next, 1);
+    }
+  }
+  match(before.length, after.length, 0);
 }
 
 // `ignoreBOM` keeps a leading U+FEFF in the decoded text, so adding or
