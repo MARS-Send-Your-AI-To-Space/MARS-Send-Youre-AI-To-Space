@@ -303,15 +303,24 @@ function hereDocLines(text: string) {
   let quote = "";
   let script = "";
   for (const line of text.matchAll(/^[^\r\n]*/gm)) {
+    let source = line[0];
     const pending = delimiters[0];
     if (pending) {
-      const body = pending.stripTabs ? line[0].replace(/^\t+/, "") : line[0];
-      if (body === pending.marker) delimiters.shift();
-      else literal.add(line.index);
-      continue;
+      const body = pending.stripTabs ? source.replace(/^\t+/, "") : source;
+      if (body === pending.marker) {
+        delimiters.shift();
+        continue;
+      }
+      // The outer quote terminates the script, not the inner marker.
+      if (!script || !body.startsWith(pending.marker + script)) {
+        literal.add(line.index);
+        continue;
+      }
+      delimiters.shift();
+      source = body.slice(pending.marker.length + 1);
+      script = "";
     }
     // Quotes can span command lines; apostrophes in comments cannot close them.
-    const source = line[0];
     if (shellFence.test(source)) quote = script = "";
     let wordStart = true;
     for (let i = 0; i < source.length; i++) {

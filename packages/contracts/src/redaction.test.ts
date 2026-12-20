@@ -136,6 +136,24 @@ test("newline escapes in quoted scripts retain shell command boundaries", () => 
   }
 });
 
+test("the final here-document marker can touch the script's closing quote", () => {
+  for (const quote of ["'", '"']) {
+    const input = [
+      "~~~sh",
+      "bash -c " + quote + "cat <<EOF",
+      "PASSWORD=first inert-tail",
+      "EOF" + quote,
+      "PASSWORD=other echo done",
+      "~~~",
+    ].join("\n");
+    expect(redactSecrets(input)).toBe(
+      input
+        .replace("first inert-tail", "[redacted]")
+        .replace("other", "[redacted]"),
+    );
+  }
+});
+
 test("quoted markers in nested scripts do not open here-documents", () => {
   const input = [
     "~~~sh",
