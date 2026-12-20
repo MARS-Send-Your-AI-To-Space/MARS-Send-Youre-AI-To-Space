@@ -116,6 +116,16 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("compact shell arrays preserve the closing parenthesis", () => {
+  for (const word of ["inert", "'inert'", '"inert"']) {
+    const command = "$ vars=(PASSWORD=" + word + ") && echo done";
+    expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
+  }
+  expect(redactSecrets("$ PASSWORD=$(echo inert) && echo done")).toBe(
+    "$ PASSWORD=[redacted] && echo done",
+  );
+});
+
 test("compact shell commands preserve adjacent command boundaries", () => {
   for (const separator of [";", "&&", "||", "|", "&"]) {
     const command =

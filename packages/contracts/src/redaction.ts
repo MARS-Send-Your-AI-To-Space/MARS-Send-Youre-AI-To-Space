@@ -182,6 +182,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
   let quote = "";
   let i = lineStart;
   let enclosing = false;
+  let depth = 0;
   for (; i < text.length; i++) {
     if (i === start) enclosing = !!quote;
     const ch = text.charAt(i);
@@ -193,7 +194,11 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
         quote = "";
       }
     } else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
-    else if (i >= start && /[\s;&|<>]/.test(ch)) break;
+    else if (i >= start) {
+      if (ch === "(") depth++;
+      else if (ch === ")" && depth) depth--;
+      else if (!depth && /[\s;&|<>()]/.test(ch)) break;
+    }
   }
   return Math.min(i, text.length);
 }
