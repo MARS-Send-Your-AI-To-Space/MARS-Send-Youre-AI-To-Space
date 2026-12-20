@@ -486,6 +486,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
       | "watch"
       | "knowledgeGraph"
       | "localTypeScriptGraph"
+      | "localCodeGraph"
       | "conventions"
       | "image"
       | "providerStatus"
@@ -5634,6 +5635,118 @@ test.skipIf(process.platform !== "linux")(
       nodes: [],
       edges: [],
     });
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "local call sites are read-only, scoped to the inspected workspace revision and keyed by display ids",
+  async () => {
+    const f = await fixture();
+    await repositoryFixture(f.root);
+    const cwd = join(f.root, "isolated");
+    await writeFile(
+      join(cwd, "lib.py"),
+      "def parse(): return 'not display data'",
+    );
+    await writeFile(
+      join(cwd, "client.py"),
+      "from lib import parse\ndef use(): parse(); parse()",
+    );
+    await writeFile(
+      join(cwd, "entry.js"),
+      'import {OriginalMapVerifier} from "./verifier";\nOriginalMapVerifier();',
+    );
+    await writeFile(
+      join(cwd, "pkg.go"),
+      "package p\nfunc Call(){ Parse() }\nfunc Parse(){}",
+    );
+    const api = await f.makeHost(
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { localCodeGraph: true },
+    );
+    cleanup.push(() => api.close());
+    for (const read of [false, true]) {
+      const task_id = read ? "allowed" : "denied";
+      await api.create(context(), task(task_id));
+      await api.start(context(), {
+        task_id,
+        expected_revision: 0,
+        approvals: { read, write: false, execute: false },
+      });
+      const session = required(f.sessions.at(-1));
+      expect(session.options.knowledgeGraph).toBeUndefined();
+      session.finish("completed");
+      await session.disposed;
+    }
+    const inspect = async (id = "allowed") =>
+      required(
+        WorkbenchInspectFields.context_map.parse(
+          (await api.inspect(context(), id, true)).context_map,
+        )?.graph,
+      );
+    expect(await inspect("denied")).not.toHaveProperty("rename");
+    expect(await api.inspect(context(), "allowed")).not.toHaveProperty(
+      "context_map",
+    );
+    const graph = await inspect();
+    expect(graph).toMatchObject({
+      state: "ready",
+      revision: "r1",
+      typescript_files: 1,
+      javascript_files: 1,
+      python_files: 2,
+      go_files: 1,
+      truncated: false,
+    });
+    const rename = required(graph.rename);
+    const parse = required(graph.nodes.find((node) => node.label === "parse"));
+    expect(graph.edges.filter((edge) => edge.target === parse.id)).toHaveLength(
+      1,
+    );
+    expect(
+      rename.sites
+        .filter((site) => site.target === parse.id)
+        .map((site) => [
+          rename.files[site.file],
+          site.line,
+          site.column,
+          site.kind,
+        ]),
+    ).toEqual([
+      ["lib.py", 1, 5, "definition"],
+      ["client.py", 1, 17, "import"],
+      ["client.py", 2, 12, "call"],
+      ["client.py", 2, 21, "call"],
+    ]);
+    expect(
+      rename.sites.every((site) =>
+        graph.nodes.some(
+          (node) => node.id === site.target && node.id.startsWith("node-"),
+        ),
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(rename)).not.toContain(f.root);
+    expect(JSON.stringify(rename)).not.toContain("not display data");
+    await writeFile(join(cwd, "client.py"), "def use(): pass");
+    f.revision = "r2";
+    const updated = await inspect();
+    expect(updated.revision).toBe("r2");
+    expect(
+      updated.rename?.sites.filter((site) => site.kind === "call"),
+    ).toHaveLength(2);
+    const workspaceCwd = f.workspace.cwd;
+    f.workspace.cwd = async (...args) => {
+      f.revision = "r3";
+      return workspaceCwd(...args);
+    };
+    const stale = await inspect();
+    expect(stale).toMatchObject({ state: "stale", nodes: [], edges: [] });
+    expect(stale).not.toHaveProperty("rename");
   },
 );
 

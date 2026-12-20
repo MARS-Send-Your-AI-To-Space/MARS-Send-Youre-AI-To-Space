@@ -1,0 +1,170 @@
+import type { RenameSite } from "@mars/contracts";
+import { h, type ShellDocument, type ShellElement } from "./dom";
+
+export type RenameDraft = {
+  key: string;
+  value: string;
+  open: boolean;
+  preview: boolean;
+};
+
+const keywords = {
+  py: new Set(
+    "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(
+      " ",
+    ),
+  ),
+  go: new Set(
+    "_ init break default func interface select case defer go map struct chan else goto package switch const fallthrough if range type continue for import return var".split(
+      " ",
+    ),
+  ),
+  js: new Set(
+    "arguments eval await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield".split(
+      " ",
+    ),
+  ),
+};
+
+function validName(name: string, file: string) {
+  if (file.endsWith(".py"))
+    return (
+      /^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name) &&
+      !keywords.py.has(name)
+    );
+  if (file.endsWith(".go"))
+    return /^[_\p{L}][_\p{L}\p{Nd}]*$/u.test(name) && !keywords.go.has(name);
+  return (
+    /^[$_\p{ID_Start}](?:[$\p{ID_Continue}]|\u200c|\u200d)*$/u.test(name) &&
+    !keywords.js.has(name)
+  );
+}
+
+export function renderRenamePreview(
+  doc: ShellDocument,
+  symbol: { id: string; label: string; file?: string | null },
+  rename: { files: string[]; sites: RenameSite[] },
+  partial: boolean,
+  draft: RenameDraft,
+): ShellElement | null {
+  const groups = new Map<number, RenameSite[]>();
+  let count = 0;
+  for (const site of rename.sites) {
+    if (`code:${site.target}` !== symbol.id || !rename.files[site.file])
+      continue;
+    const group = groups.get(site.file) ?? [];
+    group.push(site);
+    groups.set(site.file, group);
+    count++;
+  }
+  if (!count || !symbol.file) return null;
+  const total = `${count} ${count === 1 ? "location" : "locations"} in ${groups.size} ${groups.size === 1 ? "file" : "files"}`;
+  const input = h(doc, "input", {
+    id: "knowledge-rename",
+    type: "text",
+    required: true,
+    placeholder: symbol.label,
+    maxlength: "512",
+    autocorrect: "off",
+    autocapitalize: "none",
+    autocomplete: "off",
+    spellcheck: "false",
+    "aria-describedby": "knowledge-rename-status",
+    "data-focus-key": "knowledge-rename",
+  });
+  input.value = draft.value;
+  const form = h(
+    doc,
+    "form",
+    { "aria-label": "Rename preview" },
+    h(doc, "label", { for: "knowledge-rename" }, "New name"),
+    h(
+      doc,
+      "div",
+      { class: "rename-controls" },
+      input,
+      h(doc, "button", { type: "submit" }, "Preview"),
+    ),
+  );
+  const status = h(doc, "p", { id: "knowledge-rename-status", role: "status" });
+  const results = h(doc, "div", { class: "rename-results" });
+  const details = h(
+    doc,
+    "details",
+    { class: "rename-preview", open: draft.open },
+    h(
+      doc,
+      "summary",
+      { "data-focus-key": "knowledge-rename-summary" },
+      "Rename preview",
+      h(doc, "small", {}, total),
+    ),
+    h(
+      doc,
+      "p",
+      { class: partial ? "rename-partial" : "muted" },
+      `${partial ? "Partial index — some locations may be missing. " : ""}Indexed references only. No files will change.`,
+    ),
+    form,
+    status,
+    results,
+  );
+  const preview = () => {
+    const next = draft.value;
+    results.replaceChildren();
+    if (next === symbol.label || !validName(next, symbol.file ?? "")) {
+      input.setAttribute("aria-invalid", "true");
+      status.textContent =
+        next === symbol.label
+          ? "Choose a different name."
+          : "Enter a valid identifier for this language.";
+      input.focus();
+      return;
+    }
+    input.removeAttribute("aria-invalid");
+    draft.preview = true;
+    status.textContent = `${total} · line:column`;
+    for (const [id, sites] of groups) {
+      const list = h(doc, "ul");
+      for (const site of sites.sort(
+        (a, b) => a.line - b.line || a.column - b.column,
+      )) {
+        const replacement =
+          site.kind === "shorthand" ? `${symbol.label}: ${next}` : next;
+        list.append(
+          h(
+            doc,
+            "li",
+            {},
+            h(doc, "small", {}, `${site.line}:${site.column} · ${site.kind}`),
+            h(
+              doc,
+              "code",
+              {},
+              symbol.label,
+              " → ",
+              h(doc, "span", {}, replacement),
+            ),
+          ),
+        );
+      }
+      results.append(h(doc, "h4", {}, rename.files[id]), list);
+    }
+  };
+  details.addEventListener("toggle", () => {
+    draft.open = details.getAttribute("open") !== null;
+  });
+  input.addEventListener("input", () => {
+    draft.value = input.value ?? "";
+    draft.preview = false;
+    results.replaceChildren();
+    input.removeAttribute("aria-invalid");
+    status.textContent = "";
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault?.();
+    preview();
+  });
+  if (draft.preview) preview();
+  return details;
+}

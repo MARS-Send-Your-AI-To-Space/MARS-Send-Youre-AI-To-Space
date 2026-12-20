@@ -1,41 +1,18 @@
-import {
-  DEFAULT_REPOSITORY_MAP_LIMITS,
-  inventoryTypeScriptSources,
-} from "@mars/context";
 import type TS from "typescript";
-import type { GraphEdge, GraphNode } from "./schema";
-import type { GraphBinding } from "./service";
+import type { CallIndex, CallOwner, CallSource } from "./call-index";
+import type { GraphNode } from "./schema";
 
-const limits = {
-  ...DEFAULT_REPOSITORY_MAP_LIMITS,
-  maxFiles: 80,
-  maxFileBytes: 128 * 1024,
-  maxTotalBytes: 1024 * 1024,
-  maxDirectoryEntries: 5_000,
-  timeoutMs: 3_000,
-};
-
-/** Display only. Never persist this as a Graphify artifact or use it as prompt context. */
-export async function typeScriptCallGraph(binding: GraphBinding) {
-  if (!binding.approvals?.read) throw new Error("Read approval required");
-  const started = performance.now();
-  const check = () => {
-    if (performance.now() - started > limits.timeoutMs)
-      throw new Error("Code graph time limit");
-  };
-  const inventory = await inventoryTypeScriptSources(
-    binding.cwd,
-    limits,
-    check,
-  );
+export async function indexScripts(sources: CallSource[], graph: CallIndex) {
+  const { check } = graph;
   const ts = await import("typescript");
   check();
   const root = "/workspace/";
-  const files = new Map(
-    inventory.files.map(({ path, text }) => [`${root}${path}`, text]),
+  const files = new Map<string, CallSource>(
+    sources.map((file) => [root + file.path, file]),
   );
   const options: TS.CompilerOptions = {
     noLib: true,
+    allowJs: true,
     types: [],
     noEmit: true,
     moduleResolution: ts.ModuleResolutionKind.Node10,
@@ -51,11 +28,11 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
     useCaseSensitiveFileNames: () => true,
     getNewLine: () => "\n",
     writeFile: () => {},
-    readFile: (path) => files.get(path),
+    readFile: (path) => files.get(path)?.text,
     fileExists: (path) => files.has(path),
     getSourceFile(path, version) {
       check();
-      const text = files.get(path);
+      const text = files.get(path)?.text;
       return text === undefined
         ? undefined
         : ts.createSourceFile(path, text, version, true);
@@ -71,33 +48,8 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
   };
   const program = ts.createProgram([...files.keys()], options, host);
   const checker = program.getTypeChecker();
-  const nodes: GraphNode[] = [];
-  const edges: GraphEdge[] = [];
   const declarations = new Map<TS.Declaration, GraphNode>();
-  const seen = new Set<string>();
-  let complete =
-    inventory.complete && !program.getSyntacticDiagnostics().length;
-  const line = (node: TS.Node, file: TS.SourceFile) =>
-    String(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
-  const add = (file: TS.SourceFile, name?: TS.Identifier) => {
-    const label =
-      name?.text ?? file.fileName.slice(file.fileName.lastIndexOf("/") + 1);
-    if (nodes.length >= 180 || label.length > 512) {
-      complete = false;
-      return undefined;
-    }
-    const node: GraphNode = {
-      id: String(nodes.length),
-      label,
-      kind: name ? "symbol" : "file",
-      source_file: file.fileName.slice(root.length),
-      source_location: name ? line(name, file) : null,
-      community: null,
-      callable: !!name,
-    };
-    nodes.push(node);
-    return node;
-  };
+  if (program.getSyntacticDiagnostics().length) graph.complete = false;
   const constFunction = (node: TS.VariableDeclaration) => {
     if (
       !ts.isVariableDeclarationList(node.parent) ||
@@ -120,13 +72,17 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
   // Index by declaration identity, not spelling: aliases resolve, shadowed names do not collide.
   for (const file of program.getSourceFiles()) {
     check();
+    const source = files.get(file.fileName);
+    if (!source) continue;
+    const add = (name: TS.Identifier) =>
+      graph.define(source, name.text, name.getStart(file));
     const index = (node: TS.Node) => {
       if (ts.isFunctionDeclaration(node) && node.body && node.name) {
-        const entry = add(file, node.name);
+        const entry = add(node.name);
         if (entry) declarations.set(node, entry);
       } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
         const fn = constFunction(node);
-        const entry = fn && add(file, node.name);
+        const entry = fn && add(node.name);
         if (fn && entry) {
           declarations.set(node, entry);
           declarations.set(fn, entry);
@@ -136,67 +92,106 @@ export async function typeScriptCallGraph(binding: GraphBinding) {
     };
     index(file);
   }
-  for (const file of program.getSourceFiles()) {
-    check();
-    let moduleNode: GraphNode | undefined;
-    const recordCall = (callee: TS.Identifier, owner: GraphNode | null) => {
-      check();
-      let symbol = checker.getSymbolAtLocation(callee);
-      if (symbol && symbol.flags & ts.SymbolFlags.Alias)
-        symbol = checker.getAliasedSymbol(symbol);
-      // For overloads valueDeclaration can point at a signature with no body.
-      const declaration = symbol?.declarations?.find((item) =>
+  // Follow import/export chains for calls, but never rewrite an explicit local alias.
+  const resolve = (name: TS.Identifier) => {
+    const parent = name.parent;
+    let symbol =
+      ts.isShorthandPropertyAssignment(parent) && parent.name === name
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : checker.getSymbolAtLocation(name);
+    let rename = true;
+    const seen = new Set<TS.Symbol>();
+    while (symbol && !seen.has(symbol)) {
+      seen.add(symbol);
+      const declaration = symbol.declarations?.find((item) =>
         declarations.has(item),
       );
-      const target = declaration && declarations.get(declaration);
-      if (!target || target === owner) return;
-      if (owner === null) moduleNode ??= add(file);
-      const source = owner ?? moduleNode;
-      if (!source) return;
-      const key = `${source.id}:${target.id}`;
-      if (seen.has(key)) return;
-      if (edges.length >= 360) {
-        complete = false;
-        return;
+      if (declaration) {
+        const target = declarations.get(declaration);
+        if (target)
+          return {
+            target,
+            rename:
+              rename &&
+              name.text === target.label &&
+              !ts.isFunctionExpression(declaration),
+          };
       }
-      seen.add(key);
-      edges.push({
-        source: source.id,
-        target: target.id,
-        relation: "calls",
-        confidence: "EXTRACTED",
-        source_file: source.source_file,
-        source_location: line(callee, file),
-      });
+      const alias = symbol.declarations?.[0];
+      if (alias && ts.isShorthandPropertyAssignment(alias)) {
+        // The object key is retained by expanding the shorthand at its declaration.
+        rename = false;
+        symbol = checker.getShorthandAssignmentValueSymbol(alias);
+      } else if (symbol.flags & ts.SymbolFlags.Alias) {
+        if (
+          alias &&
+          (ts.isImportClause(alias) ||
+            ((ts.isImportSpecifier(alias) ||
+              ts.isExportSpecifier(alias) ||
+              ts.isBindingElement(alias)) &&
+              alias.propertyName))
+        )
+          rename = false;
+        symbol = checker.getImmediateAliasedSymbol(symbol);
+      } else return;
+    }
+  };
+  const isCall = (name: TS.Identifier) => {
+    let node: TS.Node = name;
+    if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)
+      node = node.parent;
+    while (
+      ts.isParenthesizedExpression(node.parent) ||
+      ts.isNonNullExpression(node.parent)
+    )
+      node = node.parent;
+    const parent = node.parent;
+    return (
+      (ts.isCallExpression(parent) && parent.expression === node) ||
+      ((ts.isJsxOpeningElement(parent) || ts.isJsxSelfClosingElement(parent)) &&
+        parent.tagName === node)
+    );
+  };
+  for (const file of program.getSourceFiles()) {
+    check();
+    const source = files.get(file.fileName);
+    if (!source) continue;
+    const record = (name: TS.Identifier, owner: CallOwner) => {
+      const parent = name.parent;
+      const definition =
+        (ts.isFunctionDeclaration(parent) ||
+          ts.isVariableDeclaration(parent)) &&
+        parent.name === name;
+      if (definition && declarations.has(parent)) return;
+      const found = resolve(name);
+      if (!found) return;
+      const offset = name.getStart(file);
+      const call = isCall(name);
+      if (call) graph.call(source, offset, owner, found.target);
+      if (!found.rename) return;
+      const kind = definition
+        ? "definition"
+        : call
+          ? "call"
+          : ts.isImportSpecifier(parent)
+            ? "import"
+            : ts.isExportSpecifier(parent)
+              ? "export"
+              : ts.isShorthandPropertyAssignment(parent)
+                ? "shorthand"
+                : "reference";
+      graph.site(source, offset, found.target, kind);
     };
-    // null denotes module scope; undefined skips calls in unindexed bodies.
-    const visit = (node: TS.Node, owner: GraphNode | null | undefined) => {
-      if (ts.isFunctionLike(node)) {
-        owner = declarations.get(node);
-      } else if (ts.isClassLike(node) || ts.isModuleDeclaration(node))
+    const visit = (node: TS.Node, owner: CallOwner) => {
+      if (ts.isFunctionLike(node)) owner = declarations.get(node);
+      else if (ts.isClassLike(node) || ts.isModuleDeclaration(node))
         owner = undefined;
-      if (
-        owner !== undefined &&
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression)
-      )
-        recordCall(node.expression, owner);
+      if (ts.isIdentifier(node)) {
+        check();
+        record(node, owner);
+      }
       ts.forEachChild(node, (child) => visit(child, owner));
     };
     visit(file, null);
   }
-  check();
-  return {
-    status: "ready" as const,
-    artifact: {
-      workspace: {
-        workspace_id: binding.workspace_id,
-        revision: binding.revision,
-      },
-      nodes,
-      edges,
-      complete,
-      typescript_files: files.size,
-    },
-  };
 }

@@ -292,6 +292,132 @@ test("auto re-index is mounted and revision scoped, keeping a unique function ac
   expect(mount().textContent).not.toContain("src/load.ts");
 });
 
+async function renameFixture() {
+  const { state, graph } = await callFixture();
+  delete graph.typescript_files;
+  graph.python_files = 2;
+  graph.javascript_files = 1;
+  graph.go_files = 1;
+  graph.nodes = graph.nodes.map((node) => ({
+    ...node,
+    source_file:
+      node.label === "load"
+        ? "load.js"
+        : node.label === "app"
+          ? "app.go"
+          : node.label === "parse"
+            ? "lib.py"
+            : "use.py",
+  }));
+  graph.rename = {
+    files: ["lib.py", "use.py", "load.js", "app.go"],
+    sites: [
+      { target: "parse", file: 0, line: 1, column: 5, kind: "definition" },
+      { target: "parse", file: 1, line: 1, column: 17, kind: "import" },
+      ...Array.from({ length: 36 }, (_, i) => ({
+        target: "parse",
+        file: 1,
+        line: 2,
+        column: i * 9 + 1,
+        kind: "call" as const,
+      })),
+      { target: "load", file: 2, line: 3, column: 10, kind: "definition" },
+      { target: "load", file: 2, line: 4, column: 12, kind: "shorthand" },
+      { target: "app", file: 3, line: 4, column: 6, kind: "definition" },
+    ],
+  };
+  return { state, graph };
+}
+
+test("multilingual rename lists all occurrences independent of caller edges, filters and display caps", async () => {
+  const { state, graph } = await renameFixture();
+  graph.truncated = true;
+  const before = JSON.stringify(graph);
+  const doc = new MiniDocument();
+  const view = renderKnowledge(doc, state) as MiniElement;
+  doc.root.append(view);
+  expect(view.textContent).toContain("Local JavaScript, Python, Go · 4 files");
+  const search = find(view, "aria-label", "Search knowledge graph");
+  search.value = "parse";
+  search.dispatch("input");
+  expect(find(view, "aria-label", "Edit impact").textContent).toContain(
+    "1 direct · 2 indirect",
+  );
+  const section = find(view, "class", "rename-preview");
+  expect(section.textContent).toContain("38 locations in 2 files");
+  expect(section.textContent).toContain("Partial index");
+  const field = find(section, "id", "knowledge-rename");
+  const form = find(section, "aria-label", "Rename preview");
+  const submit = (value: string) => {
+    field.value = value;
+    field.dispatch("input");
+    form.dispatch("submit");
+  };
+  for (const bad of ["parse", "def", "2nd", "$bad", "<img src=x>"]) {
+    submit(bad);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(find(section, "class", "rename-results").textContent).toBe("");
+  }
+  section.setAttribute("open", "");
+  section.dispatch("toggle");
+  submit("read_file");
+  expect(field.getAttribute("aria-invalid")).toBeNull();
+  const results = find(view, "class", "rename-results");
+  expect(findAll(results, (n) => n.tagName === "LI")).toHaveLength(38);
+  expect(results.textContent).toContain("lib.py");
+  expect(results.textContent).toContain("1:5 · definition");
+  expect(results.textContent).toContain("use.py");
+  expect(results.textContent).toContain("1:17 · import");
+  expect(results.textContent).toContain("2:316 · call");
+  expect(results.textContent).toContain("parse → read_file");
+  expect(results.textContent).not.toContain("load.js");
+  expect(JSON.stringify(graph)).toBe(before);
+  const same = renderKnowledge(doc, state) as MiniElement;
+  expect(find(same, "class", "rename-preview").attributes.has("open")).toBe(
+    true,
+  );
+  expect(find(same, "id", "knowledge-rename").value).toBe("read_file");
+  expect(same.textContent).toContain("parse → read_file");
+  field.value = "changed";
+  field.dispatch("input");
+  expect(results.textContent).toBe("");
+  graph.revision = "r2";
+  const refreshed = renderKnowledge(doc, state) as MiniElement;
+  expect(find(refreshed, "id", "knowledge-rename").value).toBe("");
+});
+
+test("rename is symbol scoped, preserves object keys and is hidden without current local evidence", async () => {
+  const { state, graph } = await renameFixture();
+  const doc = new MiniDocument();
+  const view = renderKnowledge(doc, state) as MiniElement;
+  find(view, "data-knowledge-list-node", "code:load").click();
+  const input = find(view, "id", "knowledge-rename");
+  input.value = "$fetch";
+  input.dispatch("input");
+  find(view, "aria-label", "Rename preview").dispatch("submit");
+  expect(view.textContent).toContain("load → load: $fetch");
+  find(view, "data-knowledge-list-node", "code:app").click();
+  const go = find(view, "id", "knowledge-rename");
+  expect(go.value).toBe("");
+  go.value = "func";
+  go.dispatch("input");
+  find(view, "aria-label", "Rename preview").dispatch("submit");
+  expect(go.getAttribute("aria-invalid")).toBe("true");
+  expect(view.textContent).not.toContain("$fetch");
+  find(view, "data-knowledge-list-node", "memory:m1").click();
+  expect(view.textContent).not.toContain("Rename preview");
+  find(view, "data-knowledge-list-node", "code:parse").click();
+  graph.state = "stale";
+  expect(renderKnowledge(doc, state).textContent).not.toContain(
+    "Rename preview",
+  );
+  graph.state = "ready";
+  delete graph.rename;
+  expect(renderKnowledge(doc, state).textContent).not.toContain(
+    "Rename preview",
+  );
+});
+
 test("knowledge navigation and session selection stay in the knowledge section", async () => {
   const data = await loadFixtureData();
   const doc = new MiniDocument();
