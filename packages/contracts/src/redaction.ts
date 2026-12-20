@@ -213,7 +213,12 @@ function commentEnd(text: string, start: number, script: string) {
 
 // Only a clear assignment ends at unquoted whitespace. For printed text
 // or ambiguous arguments, mask through the rest of the command instead.
-function shellWordEnd(text: string, lineStart: number, start: number) {
+function shellWordEnd(
+  text: string,
+  lineStart: number,
+  start: number,
+  literalLines: ReadonlyMap<number, number>,
+) {
   let quote = "";
   let script = "";
   let commandStart = lineStart;
@@ -232,6 +237,8 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
           text.slice(commandStart, start),
         );
     }
+    // Here-document data cannot balance a substitution's parentheses.
+    if (depth) i = literalLines.get(i) ?? i;
     let ch = text.charAt(i);
     if (ch === script) {
       if (i >= start) break;
@@ -314,7 +321,7 @@ const encodedLines = /"(?:[^"\\\r\n]|\\[^rn])*\\[rn](?:[^"\\\r\n]|\\.)*"/;
 // A here-document is data, even inside a shell fence. In particular,
 // whitespace in a dotenv password is not the start of a new command.
 function hereDocLines(text: string) {
-  const literal = new Set<number>();
+  const literal = new Map<number, number>();
   if (!text.includes("<<")) return literal;
   const delimiters: { marker: string; stripTabs: boolean }[] = [];
   const redirect =
@@ -333,7 +340,7 @@ function hereDocLines(text: string) {
       }
       // The outer quote terminates the script, not the inner marker.
       if (!script || !body.startsWith(pending.marker + script)) {
-        literal.add(line.index);
+        literal.set(line.index, line.index + source.length);
         continue;
       }
       delimiters.shift();
@@ -496,6 +503,7 @@ function maskBlock(text: string) {
         text,
         match.index - line.length,
         next,
+        literalLines,
       );
       const wrapper =
         !closing && end === cursor && quote !== '\\"' ? quote : "";

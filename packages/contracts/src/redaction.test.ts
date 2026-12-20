@@ -333,7 +333,11 @@ test("compact shell arrays preserve the closing parenthesis", () => {
     const command = "$ vars=(PASSWORD=" + word + ") && echo done";
     expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
   }
-  for (const word of ["$(echo inert)", "$(echo inert # ok\n)"]) {
+  for (const word of [
+    "$(echo inert)",
+    "$(echo inert # ok\n)",
+    "$(cat <<EOF # ok\n(\nEOF\n)",
+  ]) {
     expect(redactSecrets("$ PASSWORD=" + word + " && echo done")).toBe(
       "$ PASSWORD=[redacted] && echo done",
     );
