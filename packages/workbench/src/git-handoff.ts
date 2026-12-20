@@ -176,6 +176,16 @@ export function createGitHandoff(source: string) {
     const ref = `refs/heads/${branch}`;
     const scratch = await mkdtemp(join(tmpdir(), "mars-git-"));
     const createBranch = async (commit: string) => {
+      // Git before 2.34 buffers prepare's reply until EOF. Check the ref
+      // immediately before that single batch rather than waiting for a reply.
+      const version = /^git version (\d+)\.(\d+)/.exec(
+        await git(["--version"]),
+      );
+      const interactive =
+        Number(version?.[1]) > 2 ||
+        (version?.[1] === "2" && Number(version[2]) >= 34);
+      if (!interactive && (await headRef()) !== baseRef) return false;
+      const updates = `verify HEAD ${base}\noption no-deref\ncreate ${ref} ${commit}\n`;
       const transaction = exec(
         "git",
         [
@@ -190,6 +200,11 @@ export function createGitHandoff(source: string) {
       );
       const { stdin, stdout } = transaction.child;
       stdin?.on("error", () => transaction.child.kill());
+      if (!interactive) {
+        stdin?.end(updates);
+        await transaction;
+        return true;
+      }
       // prepare locks HEAD and verifies its commit. Check the branch name
       // under that lock too: two branches can point at the same commit.
       if (stdout)
@@ -201,9 +216,7 @@ export function createGitHandoff(source: string) {
             () => stdin?.end("abort\n"),
           );
         });
-      stdin?.write(
-        `start\nverify HEAD ${base}\noption no-deref\ncreate ${ref} ${commit}\nprepare\n`,
-      );
+      stdin?.write(`start\n${updates}prepare\n`);
       return (await transaction).stdout.includes("commit: ok");
     };
     let commit: string;
