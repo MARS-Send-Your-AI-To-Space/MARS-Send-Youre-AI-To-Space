@@ -172,7 +172,14 @@ test("two offline devices converge on both branches of one chat after a revision
       expect(state.message).toContain("Synced");
       expect(state.forks).toEqual([]);
       const history = await readHistory(client.path);
-      expect(history.sort(byId)).toEqual(expected);
+      // Match the v1 wire fields. Fork provenance belongs only to the device
+      // that detected the conflict and isn't part of the synced transcript.
+      const synced = history.map(({ id, title, messages }) => ({
+        id,
+        title,
+        messages,
+      }));
+      expect(synced.sort(byId)).toEqual(expected);
     }
     expect(revision).toBe(3);
   } finally {
