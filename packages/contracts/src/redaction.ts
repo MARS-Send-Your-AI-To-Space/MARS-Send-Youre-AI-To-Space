@@ -32,6 +32,34 @@ const negatedStatus =
 const credentialReference =
   /^(?:(?:await\s+)?[\w$]+(?:\.[\w$]+)*\(\s*\)|process\.env\.[\w$]+)(?=\s*;|\s*$)/;
 
+// Additions don't belong to the old file, and deletions don't belong to
+// the new one. Context lines can continue a header on either side.
+function maskDiffFolds(text: string) {
+  if (!/^[+-]/m.test(text)) return text;
+  let oldHeader = false;
+  let newHeader = false;
+  return text
+    .split("\n")
+    .map((line) => {
+      const marker = line[0];
+      if (marker !== "+" && marker !== "-" && marker !== " ") {
+        oldHeader = newHeader = false;
+        return line;
+      }
+      const content = line.slice(1);
+      const header =
+        /^[ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):/i.test(content);
+      const indented = /^[ \t]/.test(content);
+      const folded =
+        indented &&
+        ((marker !== "+" && oldHeader) || (marker !== "-" && newHeader));
+      if (marker !== "+") oldHeader = header || (indented && oldHeader);
+      if (marker !== "-") newHeader = header || (indented && newHeader);
+      return folded ? marker + content.replace(/\S[^\r\n]*/, MASK) : line;
+    })
+    .join("\n");
+}
+
 function maskHeaders(text: string): string {
   if (!/\b(?:cookie|authorization):/i.test(text)) return text;
   // Delimit quoted examples at word boundaries, not at apostrophes inside
@@ -55,10 +83,8 @@ function maskHeaders(text: string): string {
     }
     return out + line.slice(cursor);
   }
-  // In a diff, a folded value is a line whose content after the marker is
-  // indented. Unindented context after a +/- header is unrelated.
-  return text.replace(
-    /^[+-][ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):[^\r\n]*(?:\r?\n[+\- ][ \t]+\S[^\r\n]*)*|(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:(?:set-)?cookie|(?:proxy-)?authorization):))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\b(?:cookie|authorization):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gimu,
+  return maskDiffFolds(text).replace(
+    /^[+-][ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):[^\r\n]*|(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:(?:set-)?cookie|(?:proxy-)?authorization):))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\b(?:cookie|authorization):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gimu,
     (match, quote: string | undefined) => {
       if (!quote) return header(match);
       if (quote === '"' && /\\[rn]/.test(match)) {
@@ -79,15 +105,23 @@ function maskHeaders(text: string): string {
 }
 
 function startsSetting(prefix: string, rest: string) {
-  // Blank lines alone don't distinguish a setting from a wrapped password.
-  // Require a top-level env assignment or a recognizable YAML scalar.
-  if (/=\s*\n$/.test(prefix))
-    return /^(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*[^=\s]/.test(rest);
+  // Match the label's syntax and indentation first. An arbitrary lower-case
+  // word followed by '=' can be part of a wrapped password, even after a gap.
+  const env = /=\s*\n$/.test(prefix);
+  if (!env && !/:\s*\n[ \t]*$/.test(prefix)) return false;
+  if (env && /^export[ \t]+[a-z_]\w*[ \t]*=/i.test(rest)) return true;
+  const setting = env
+    ? /^([a-z_]\w*)[ \t]*=[ \t]*([^=\s][^\r\n]*)/i.exec(rest)
+    : /^([a-z_][\w.-]*):[ \t]+([^\r\n]+)/i.exec(rest);
+  if (!setting) return false;
+  const [, key, value] = setting;
+  if (!key || !value) return false;
+  if (env && /^[A-Z_][A-Z0-9_]*$/.test(key)) return true;
+  if (isCredentialField(key)) return true;
+  const scalar = value.trimEnd();
   return (
-    /:\s*\n[ \t]*$/.test(prefix) &&
-    /^(?:[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)|host:[ \t]+[\w.-]+)[ \t]*(?:\r?\n|$)/i.test(
-      rest,
-    )
+    /^(?:\d+|true|false|null)$/i.test(scalar) ||
+    (/^(?:(?:host|user)(?:name)?|mode)$/i.test(key) && /^[\w.-]+$/.test(scalar))
   );
 }
 
