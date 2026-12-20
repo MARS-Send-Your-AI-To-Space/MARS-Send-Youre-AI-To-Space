@@ -348,6 +348,31 @@ anchored(
 );
 
 anchored(
+  "Go init blocks are distinct callers but not renameable package identifiers",
+  async () => {
+    const { artifact, calls, sites } = await index({
+      "init.go": [
+        "package p",
+        "func init(){ setup() }",
+        "func init(){ setup() }",
+        "func setup(){}",
+      ].join("\n"),
+    });
+    expect(artifact.complete).toBe(true);
+    expect(calls).toEqual([
+      "init → setup @ init.go:2",
+      "init → setup @ init.go:3",
+    ]);
+    expect(sites("init.go", "init")).toEqual([]);
+    expect(sites("init.go", "setup")).toEqual([
+      "init.go:2:14 call",
+      "init.go:3:14 call",
+      "init.go:4:6 definition",
+    ]);
+  },
+);
+
+anchored(
   "Go concrete value and pointer parameters resolve local methods but unrelated types do not",
   async () => {
     const { calls, sites } = await index({

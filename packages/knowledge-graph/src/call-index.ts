@@ -58,9 +58,9 @@ export class CallIndex {
     return node;
   }
 
-  define(file: CallSource, label: string, offset: number) {
+  define(file: CallSource, label: string, offset: number, renameable = true) {
     const symbol = this.add(file, label, offset);
-    if (symbol) this.site(file, offset, symbol, "definition");
+    if (symbol && renameable) this.site(file, offset, symbol, "definition");
     return symbol;
   }
 

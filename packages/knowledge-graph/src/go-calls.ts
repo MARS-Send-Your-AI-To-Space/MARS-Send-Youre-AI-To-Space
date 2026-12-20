@@ -48,14 +48,17 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         const name = fn.getChild(method ? "FieldName" : "DefName");
         if (!name || !fn.getChild("Block")) continue;
         const label = text(name);
-        if (label === "_" || (!method && label === "init")) continue;
+        if (label === "_") continue;
+        const initializer = !method && label === "init";
         const type = method
           ? parameterType(fn.getChild("Parameters")?.getChild("Parameter"))
           : undefined;
         if (method && !type) continue;
         const key = type ? `${text(type)}.${label}` : label;
-        const entry = graph.define(file, label, name.from);
+        const entry = graph.define(file, label, name.from, !initializer);
         if (entry) owners.set(fn.from, entry);
+        // Go permits multiple init blocks; none declares a callable package identifier.
+        if (initializer) continue;
         if (names.has(key)) {
           graph.complete = false;
           names.set(key, undefined);
