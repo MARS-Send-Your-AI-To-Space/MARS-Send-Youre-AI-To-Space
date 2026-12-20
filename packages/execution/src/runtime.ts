@@ -49,6 +49,7 @@ import {
   type SharedBudget,
   selectExecutionModel,
   toChatRequest,
+  WITHHELD_RESULT_STOP,
 } from "./model-bridge";
 import {
   type ReadSummaryOptions,
@@ -1376,7 +1377,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
               stopReason === "error" ||
               stopReason === "aborted"
             ? "failed"
-            : stopReason === "length"
+            : stopReason === "length" ||
+                last?.stopDetails?.type === WITHHELD_RESULT_STOP
               ? "paused"
               : "completed";
         // The bridge's own classification wins; the runtime deadline abort only surfaces
