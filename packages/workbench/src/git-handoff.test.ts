@@ -200,6 +200,51 @@ test("Git handoff ignores a new tag that makes the short branch name ambiguous",
   });
 });
 
+test.skipIf(process.platform === "win32")(
+  "Git handoff skips publication if the checkout switches before the legacy ref transaction",
+  async () => {
+    await repository(async (source, git) => {
+      git("branch", "other");
+      // Intercept the legacy update and simulate the remote entirely locally.
+      const bin = join(source, ".git");
+      await writeFile(
+        join(bin, "git"),
+        `#!/bin/sh
+PATH=\${PATH#*:}
+if [ "$PWD/.git/git" = "$0" ]; then
+  case " $* " in
+    *" --version "*) echo 'git version 2.30.2'; exit 0 ;;
+    *" update-ref "*) git symbolic-ref HEAD refs/heads/other || exit 1 ;;
+    *" remote get-url "*) echo 'git@github.com:fixture/mars.git'; exit 0 ;;
+    *" ls-remote "*) exec git ls-remote --refs . refs/heads/main ;;
+    *" push "*) echo attempted > .git/push-attempt; exit 1 ;;
+  esac
+fi
+exec git "$@"
+`,
+        { mode: 0o755 },
+      );
+      const previous = process.env.PATH;
+      process.env.PATH = `${bin}:${previous}`;
+      const result = await createGitHandoff(source)("pull_request", async () =>
+        patch(),
+      ).finally(() => {
+        process.env.PATH = previous;
+      });
+      if (result.status !== "committed") throw new Error(result.reason);
+      expect(git("branch", "--show-current")).toBe("other");
+      expect(git("rev-parse", result.branch)).toBe(result.commit);
+      expect(
+        await Bun.file(join(source, ".git", "push-attempt")).exists(),
+      ).toBe(false);
+      expect(result.publication).toMatchObject({
+        status: "manual",
+        instructions: expect.stringContaining("checked-out base"),
+      });
+    });
+  },
+);
+
 test("requesting a PR without a suitable origin preserves the local commit and gives manual next steps", async () => {
   await repository(async (source, git) => {
     const result = await createGitHandoff(source)("pull_request", async () =>

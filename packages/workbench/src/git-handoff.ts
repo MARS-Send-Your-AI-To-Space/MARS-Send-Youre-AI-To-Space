@@ -419,6 +419,15 @@ export function createGitHandoff(source: string) {
         "Could not confirm the local base commit matches the remote base branch. Nothing was pushed. " +
           next,
       );
+    // The checkout can change during a legacy batch transaction or remote lookup.
+    if (
+      (await head().catch(() => null)) !== base ||
+      (await headRef().catch(() => null)) !== baseRef
+    )
+      return manual(
+        "Could not confirm the checked-out base is unchanged. Nothing was pushed. " +
+          next,
+      );
     try {
       await git([
         "push",
