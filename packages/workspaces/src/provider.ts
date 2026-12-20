@@ -1015,6 +1015,19 @@ export async function createLocalWorkspaceProvider(
             .filter((path) => !existing.has(path)),
           directories: plan.directories.filter((dir) => !directories.has(dir)),
         };
+        // The manifest is case-sensitive even when the backing volume isn't.
+        // Only journal paths as new if their first missing component is absent.
+        for (const path of [...patch.directories, ...patch.added]) {
+          const parent = path.slice(0, path.lastIndexOf("/"));
+          if (path.includes("/") && !directories.has(parent)) continue;
+          if (
+            !existing.has(path) &&
+            (await pathExists(await resolveSafePath(tree, path)))
+          )
+            throw new WorkspacePolicyError(
+              `Patch path aliases an existing entry: ${path}`,
+            );
+        }
         await commitTreeMutation(current, {
           patch,
           apply: async (stage) => {

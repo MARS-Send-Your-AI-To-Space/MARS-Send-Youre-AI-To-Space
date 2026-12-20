@@ -85,6 +85,30 @@ test("recovery collection checks the revision and actual bytes of the same snaps
   }
 });
 
+test("a case-only patch move never journals an existing file as newly added", async () => {
+  const fx = await makeFixture();
+  try {
+    const ws = fx.workspace;
+    const tree = await fx.provider.workspacePath(context, ws);
+    const aliases = existsSync(join(tree, "TRACKED.txt"));
+    const move = fx.provider.commitPatch(context, ws, [
+      { path: "tracked.txt", artifact: null },
+      { path: "TRACKED.txt", artifact: await putText(fx, "new") },
+    ]);
+    if (aliases) {
+      await expect(move).rejects.toBeInstanceOf(WorkspacePolicyError);
+      expect(await readFile(join(tree, "tracked.txt"), "utf8")).toBe(
+        "baseline tracked\n",
+      );
+    } else {
+      await move;
+      expect(await readFile(join(tree, "TRACKED.txt"), "utf8")).toBe("new");
+    }
+  } finally {
+    await fx.close();
+  }
+});
+
 test("a failed patch restores files, directories and revision under the workspace lock", async () => {
   let writes = 0;
   const fx = await makeFixture({
