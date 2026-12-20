@@ -237,6 +237,13 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   ].join("\n");
   const cookieSettings =
     "+Cookie:\n+  \n+  SameSite: Lax\n+  Secure: true\n+  HttpOnly: true";
+  const scriptWords = [
+    String.raw`\"first\$ inert-placeholder\"`,
+    String.raw`\"first inert-placeholder\"`,
+    String.raw`first\" second inert-placeholder\"`,
+    String.raw`first\\\"inert-placeholder`,
+    String.raw`\"first\\\" inert-placeholder\"`,
+  ];
   const shellExample = [
     "~~~sh",
     'PASSWORD=first"part; inert-placeholder"',
@@ -246,7 +253,9 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     "EOF",
     'echo "export PASSWORD=inert-placeholder" > .env && echo done',
     "PASSWORD=$(printf inert-placeholder); echo done",
-    'bash -c "export PASSWORD=\\"first\\$ inert-placeholder\\" && echo done"',
+    ...scriptWords.map(
+      (word) => `bash -c "export PASSWORD=${word} && echo done"`,
+    ),
     "bash -c 'echo hi # PASSWORD=inert-placeholder' && echo next",
     'echo "<<EOF"',
     "PASSWORD=inert-placeholder && echo last",
@@ -372,7 +381,9 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         "EOF",
         'echo "export PASSWORD=[redacted]" > .env && echo done',
         "PASSWORD=[redacted]; echo done",
-        'bash -c "export PASSWORD=[redacted] && echo done"',
+        ...scriptWords.map(
+          () => 'bash -c "export PASSWORD=[redacted] && echo done"',
+        ),
         "bash -c 'echo hi # PASSWORD=[redacted]' && echo next",
         'echo "<<EOF"',
         "PASSWORD=[redacted] && echo last",

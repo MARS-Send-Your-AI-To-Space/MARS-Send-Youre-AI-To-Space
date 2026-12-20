@@ -14,6 +14,14 @@ export function redactChatText(text: string, known: readonly string[] = []) {
     /"(?:[^"\\]|\\.)*"/g,
     (literal, offset: number) => {
       if (!literal.includes("\\")) return literal;
+      // The shared redactor needs the command prefix and original escapes
+      // to distinguish inner shell quotes from word boundaries.
+      if (
+        /\b(?:bash|sh|zsh|ksh)(?:[ \t]+--?[\w-]+)*[ \t]+-[a-zA-Z]*c[a-zA-Z]*[ \t]+$/.test(
+          text.slice(text.lastIndexOf("\n", offset) + 1, offset),
+        )
+      )
+        return literal;
       try {
         const decoded: string = JSON.parse(literal);
         if (
