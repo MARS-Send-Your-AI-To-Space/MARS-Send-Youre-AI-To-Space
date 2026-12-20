@@ -440,9 +440,37 @@ test.skipIf(process.platform !== "linux")(
       "collision",
     );
     expect(preview("calcTotal", "RenderReceipt")).not.toContain("collision");
+    expect(preview("calcTotal", "ｒenderReceipt")).not.toContain("collision");
     expect(JSON.stringify(graph)).toBe(before);
   },
 );
+
+test("Python collision checks normalize both names without changing the preview spelling", async () => {
+  const { state, graph } = await renameFixture();
+  const other = graph.nodes.find((node) => node.id === "save");
+  if (!other || !graph.rename) throw new Error("Missing symbol");
+  other.label = "ｓave";
+  graph.rename.sites.push({
+    target: other.id,
+    file: 1,
+    line: 3,
+    column: 5,
+    kind: "definition",
+  });
+  const view = renderKnowledge(new MiniDocument(), state) as MiniElement;
+  find(view, "data-knowledge-list-node", "code:parse").click();
+  const input = find(view, "id", "knowledge-rename");
+  const form = find(view, "aria-label", "Rename preview");
+  input.value = "savｅ";
+  input.dispatch("input");
+  form.dispatch("submit");
+  expect(view.textContent).toContain("definition at use.py:3:5");
+  expect(view.textContent).toContain("parse → savｅ");
+  input.value = "ｐarse";
+  input.dispatch("input");
+  form.dispatch("submit");
+  expect(view.textContent).toContain("Choose a different name.");
+});
 
 test("collision warnings use file IDs, ignore calls, and clear on edit", async () => {
   const { state, graph } = await callFixture();

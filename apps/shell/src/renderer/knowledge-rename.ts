@@ -61,6 +61,8 @@ export function renderRenamePreview(
     count++;
   }
   if (!count || !symbol.file) return null;
+  const python = symbol.file.endsWith(".py");
+  const identifier = (name: string) => (python ? name.normalize("NFKC") : name);
   const total = `${count} ${count === 1 ? "location" : "locations"} in ${groups.size} ${groups.size === 1 ? "file" : "files"}`;
   const input = h(doc, "input", {
     id: "knowledge-rename",
@@ -114,20 +116,17 @@ export function renderRenamePreview(
   );
   const preview = () => {
     const next = draft.value;
+    const proposed = identifier(next);
+    const unchanged = proposed === identifier(symbol.label);
     results.replaceChildren();
     const intrinsic = jsxTag && /^[a-z]/.test(next);
-    if (
-      next === symbol.label ||
-      !validName(next, symbol.file ?? "") ||
-      intrinsic
-    ) {
+    if (unchanged || !validName(next, symbol.file ?? "") || intrinsic) {
       input.setAttribute("aria-invalid", "true");
-      status.textContent =
-        next === symbol.label
-          ? "Choose a different name."
-          : intrinsic
-            ? "Start with an uppercase letter to keep JSX tags linked to this component."
-            : "Enter a valid identifier for this language.";
+      status.textContent = unchanged
+        ? "Choose a different name."
+        : intrinsic
+          ? "Start with an uppercase letter to keep JSX tags linked to this component."
+          : "Enter a valid identifier for this language.";
       input.focus();
       return;
     }
@@ -143,7 +142,7 @@ export function renderRenamePreview(
       )
         return false;
       const other = byId.get(`code:${site.target}`);
-      return other?.kind === "symbol" && other.label === next;
+      return other?.kind === "symbol" && identifier(other.label) === proposed;
     });
     const warning = clash
       ? `Possible name collision: ${next} (${clash.kind} at ${rename.files[clash.file]}:${clash.line}:${clash.column}). Check scopes and aliases. `
