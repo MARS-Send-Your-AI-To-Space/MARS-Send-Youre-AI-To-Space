@@ -83,7 +83,7 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
     ...[
       "Cookie: sid=one;</gen-ui> other=opaque-tail",
       "Password: before</gen-ui> opaque-tail",
-    ].map((value) => card.replace("-old\\n+new", "+" + value)),
+    ].map((value) => card.replace("-old\\n+new", `+${value}`)),
     "Cookie: first=test;</gen-ui> other=opaque-tail\r\nNext: ok",
     "API_TOKEN=\n\nPassword: opaque-tail\nMODE=debug",
     "```bash\nexport PASSWORD=opaque-tail && npm start\n```",
@@ -166,6 +166,22 @@ test("credential contexts survive arbitrary delta cuts, including whitespace and
     send("", true);
     expect(deltas.join("")).not.toContain("opaque-canary");
     expect(deltas.join("")).toBe(redactChatText(value));
+  }
+});
+
+test("quoted shell scripts retain trailing commands through chat redaction", () => {
+  for (const word of [
+    String.raw`first\" second inert-tail\"`,
+    String.raw`first\\\"inert-tail`,
+  ]) {
+    const command = `$ bash -c "export PASSWORD=${word} && echo done"`;
+    const expected = command.replace(word, "[redacted]");
+    const chunks: string[] = [];
+    const send = chatDeltaFilter([], (chunk) => chunks.push(chunk));
+    for (const char of command) send(char);
+    send("", true);
+    expect(chunks.join("")).toBe(expected);
+    expect(redactChatText(command)).toBe(expected);
   }
 });
 
