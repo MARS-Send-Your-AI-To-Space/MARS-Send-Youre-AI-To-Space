@@ -22,7 +22,7 @@ export function hasCredentialContext(prefix: string) {
   return pendingCredential.test(prefix);
 }
 const assignment = new RegExp(
-  String.raw`((?:(?:\b|_)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
+  String.raw`((?:(?:\b|_)(?!cookie:)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
 const negatedStatus =
@@ -30,28 +30,32 @@ const negatedStatus =
 
 function maskCookies(text: string) {
   if (!/\bcookie:/i.test(text)) return text;
-  // A header occupies the whole line, or the remainder of a JSON string.
+  // Delimit quoted examples at word boundaries, not at apostrophes inside
+  // prose. A raw header covers its full line and any folded continuations.
+  function header(line: string) {
+    return line.replace(
+      /(\bcookie:[ \t]*)([\s\S]*)/i,
+      (match, prefix: string, value: string) =>
+        value.trim() ? prefix + MASK : match,
+    );
+  }
   return text.replace(
-    /"(?:[^"\\\r\n]|\\.)*"|(\bcookie:[ \t]*)[^\r\n]*/gi,
-    (match, header: string | undefined) =>
-      header
-        ? header + MASK
-        : match.replace(/(\bcookie:[ \t]*).*"$/i, '$1[redacted]"'),
+    /(?<![\p{L}\p{N}_])(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\bcookie:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/giu,
+    (match, quote: string | undefined) =>
+      quote ? quote + header(match.slice(1, -1)) + quote : header(match),
   );
 }
 
 function maskAssignments(text: string) {
   let out = "";
   let cursor = 0;
-  let passphrase = false;
+  let tailBoundary: RegExp | undefined;
   // Only extend an unquoted password through the gap before the next
   // assignment. Its label and value must be processed together.
   function gap(end: number) {
     const between = text.slice(cursor, end);
-    if (!passphrase || /^[\s*_]*$/.test(between)) return between;
-    const boundary = between.search(
-      /[\r\n"\\<>}]|[,;]?[ \t,;][\w.-]+[ \t]*[:=]/,
-    );
+    if (!tailBoundary || /^[\s*_]*$/.test(between)) return between;
+    const boundary = between.search(tailBoundary);
     if (boundary >= 0) return between.slice(boundary);
     return end < text.length ? " " : "";
   }
@@ -60,7 +64,7 @@ function maskAssignments(text: string) {
     if (!prefix || !value) continue;
     out += gap(match.index);
     cursor = match.index + raw.length;
-    passphrase = false;
+    tailBoundary = undefined;
     if (
       prefix.includes(":") &&
       negatedStatus.test(text.slice(match.index + prefix.length))
@@ -70,10 +74,24 @@ function maskAssignments(text: string) {
     }
     const quote = /^(?:\\"|["'])/.exec(value)?.[0] ?? "";
     out += prefix + quote + MASK + quote;
-    passphrase =
+    if (
       !quote &&
       value !== MASK &&
-      /(?:password|passwd)[*_]{0,2}\s*:/i.test(prefix);
+      /(?:password|passwd)[*_]{0,2}\s*:/i.test(prefix)
+    ) {
+      // Punctuation alone cannot end a plain-text passphrase. A closing
+      // delimiter is meaningful only within a mapping or quoted example.
+      const line = text.slice(
+        text.lastIndexOf("\n", match.index - 1) + 1,
+        match.index,
+      );
+      const structured =
+        line.lastIndexOf("{") > line.lastIndexOf("}") ||
+        (line.match(/["\x60]/g)?.length ?? 0) % 2 === 1;
+      tailBoundary = structured
+        ? /[\r\n"\\\x60]|\}(?=[}\], \t]|$)|[,;]?[ \t,;][\w.-]+[ \t]*[:=]/
+        : /[\r\n]|[ \t][\w.-]+[ \t]*[:=]/;
+    }
   }
   return out + gap(text.length);
 }

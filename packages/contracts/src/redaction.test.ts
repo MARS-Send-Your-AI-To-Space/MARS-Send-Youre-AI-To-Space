@@ -46,6 +46,9 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   expect(redactSecrets("+config: {password: example}")).toBe(
     "+config: {password: [redacted]}",
   );
+  expect(redactSecrets("+services: [{password: example}, {port: 443}]")).toBe(
+    "+services: [{password: [redacted]}, {port: 443}]",
+  );
   for (const text of [
     "task-abcdefghijklmnop",
     "the token budget is fine",
@@ -65,6 +68,17 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
 
 test("complete cookie headers and PEM blocks are scrubbed before field matching", () => {
   const cookie = 'Cookie: id="opaque-canary"; second=more-canary';
+  expect(
+    redactSecrets("don't log Cookie: 'opaque-canary'; id=more-canary"),
+  ).not.toContain("canary");
+  const card = JSON.stringify({ diff: "+Cookie:", file: "headers.txt" });
+  expect(redactSecrets(card)).toBe(card);
+  for (const empty of ["Cookie:", "Set-Cookie: ", "Cookie:\nNext: ok"]) {
+    expect(redactSecrets(empty)).toBe(empty);
+  }
+  expect(redactSecrets("set('Cookie: id=opaque-canary'); keep()")).toBe(
+    "set('Cookie: [redacted]'); keep()",
+  );
   const pem =
     "-----BEGIN PRIVATE KEY-----\nopaque-canary\n-----END PRIVATE KEY-----";
   for (const text of [
