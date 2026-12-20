@@ -581,12 +581,14 @@ test("runner kills the whole Harbor process group on deadline", async () => {
     expect(outcome.killed).toBe("deadline");
     expect(outcome.exit_code).toBeNull();
     expect(Date.now() - started).toBeLessThan(15_000);
-    const [parent, child] = (await readFile(pidfile, "utf8"))
+    const pids = (await readFile(pidfile, "utf8"))
       .trim()
       .split(" ")
       .map(Number);
-    for (const pid of [parent, child]) {
-      expect(() => process.kill(pid!, 0)).toThrow(
+    expect(pids).toHaveLength(2);
+    for (const pid of pids) {
+      expect(pid).toBeGreaterThan(0);
+      expect(() => process.kill(pid, 0)).toThrow(
         expect.objectContaining({ code: "ESRCH" }),
       );
     }

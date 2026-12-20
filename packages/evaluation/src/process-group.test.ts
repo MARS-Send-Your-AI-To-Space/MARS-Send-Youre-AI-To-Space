@@ -11,6 +11,25 @@ test("a missing process group without fallback is not escalated", () => {
   expect(killProcessGroup(MISSING_PGID)).toBeNull();
 });
 
+test("a real process group ignoring SIGTERM is escalated to SIGKILL", async () => {
+  const child = Bun.spawn(
+    ["sh", "-c", "trap '' TERM; echo ready; exec sleep 30"],
+    {
+      detached: true,
+      stdout: "pipe",
+    },
+  );
+  try {
+    const ready = await child.stdout.getReader().read();
+    expect(ready.done).toBe(false);
+    expect(killProcessGroup(child.pid, { graceMs: 10 })).not.toBeNull();
+    await child.exited;
+    expect(child.signalCode).toBe("SIGKILL");
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+  }
+});
+
 test("a missing process group falls back to SIGTERM then SIGKILL", () => {
   jest.useFakeTimers();
   try {
