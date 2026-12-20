@@ -11,7 +11,8 @@ import {
   type CloudTask,
   providers,
 } from "../shared/cloud";
-import { cloudText, mergeHistory } from "./assistant-history";
+import { mergeHistory } from "./assistant-history";
+import { cloudText } from "./cloud-chat";
 import { browserCode } from "./cloud-oauth";
 import { detectApiKeyInText } from "./model-key";
 
@@ -119,7 +120,11 @@ type Options = {
   directory: string;
   origin: string;
   publishableKey: string;
-  workspace: () => { workspace: string; signal?: AbortSignal };
+  workspace: () => {
+    workspace: string;
+    signal?: AbortSignal;
+    privateValues?: readonly string[];
+  };
   tasks: () => Promise<Task[] | undefined>;
   confirmHistory?: (
     action: CloudHistoryAction,
@@ -443,6 +448,7 @@ export async function openCloud(options: Options) {
         path,
         row?.payload?.chats ?? [],
         context.signal,
+        context.privateValues,
       );
       forks.push(...moved);
       const byId = (a: { id: string }, b: { id: string }) =>

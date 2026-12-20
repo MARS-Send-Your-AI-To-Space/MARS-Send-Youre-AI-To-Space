@@ -6,6 +6,7 @@ import {
   type AssistantSession,
   AssistantSessionSchema,
 } from "../shared/assistant";
+import { cloudChat, cloudMask, mergeCloudMessages } from "./cloud-chat";
 
 export const LOCAL_CHAT_LIMIT = 100;
 
@@ -119,57 +120,62 @@ async function writeHistory<T>(
   }
 }
 
-export function cloudText(text: string) {
-  return text.replaceAll("\0", "�").replace(/[\uD800-\uDFFF]/gu, "�");
-}
-function prefix(chat: AssistantSession, length: number) {
-  return JSON.stringify(
-    chat.messages.slice(0, length),
-    (_key, value: unknown) =>
-      typeof value === "string" ? cloudText(value) : value,
-  );
-}
-
 // Turns are append-only. Keep the longer prefix, or preserve both offline branches.
 export function mergeHistory(
   path: string,
   incoming: AssistantSession[],
   signal?: AbortSignal,
+  privateValues: readonly string[] = [],
 ) {
   return writeHistory(path, signal, (db, local) => {
     const forks: { from: string; to: string }[] = [];
-    const merged = new Map(local.map((chat) => [chat.id, chat]));
-    const put = (chat: AssistantSession) => {
-      merged.set(chat.id, putChat(db, chat));
+    const mask = cloudMask(db, privateValues);
+    const peers = new Map(incoming.map((chat) => [chat.id, chat]));
+    const merged = new Map(
+      local.map((chat) => [
+        chat.id,
+        { chat, wire: cloudChat(chat, mask, peers.get(chat.id)) },
+      ]),
+    );
+    const put = (chat: AssistantSession, wire = cloudChat(chat, mask)) => {
+      merged.set(chat.id, { chat: putChat(db, chat), wire });
     };
-    for (const remote of incoming) {
-      const here = merged.get(remote.id);
-      if (here) {
-        const common = Math.min(here.messages.length, remote.messages.length);
-        if (prefix(here, common) !== prefix(remote, common)) {
-          const id = randomUUID();
-          db.prepare(
-            "INSERT INTO chat_forks (copy_id, parent_id) VALUES (?, ?)",
-          ).run(id, here.id);
-          forks.push({ from: here.id, to: id });
-          put({
-            ...here,
-            id,
-            title: ("Offline copy · " + here.title).slice(0, 100),
-          });
-        } else {
-          if (common < remote.messages.length) {
-            put({
+    for (const incomingChat of incoming) {
+      const entry = merged.get(incomingChat.id);
+      const remote = cloudChat(incomingChat, mask, entry?.wire);
+      if (entry) {
+        const { chat: here, wire } = entry;
+        const messages = mergeCloudMessages(entry, {
+          chat: incomingChat,
+          wire: remote,
+        });
+        if (messages) {
+          wire.messages = messages;
+          if (messages.length > here.messages.length) {
+            entry.chat = putChat(db, {
               ...here,
-              messages: [...here.messages, ...remote.messages.slice(common)],
+              messages: [
+                ...here.messages,
+                ...messages.slice(here.messages.length),
+              ],
             });
           }
           continue;
         }
+        const id = randomUUID();
+        db.prepare(
+          "INSERT INTO chat_forks (copy_id, parent_id) VALUES (?, ?)",
+        ).run(id, here.id);
+        forks.push({ from: here.id, to: id });
+        put({
+          ...here,
+          id,
+          title: ("Offline copy · " + here.title).slice(0, 100),
+        });
       }
-      put(remote);
+      put(remote, remote);
     }
     if (merged.size > 50) throw new RangeError("Chat limit");
-    return { chats: [...merged.values()], forks };
+    return { chats: [...merged.values()].map(({ wire }) => wire), forks };
   });
 }
