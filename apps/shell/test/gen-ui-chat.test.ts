@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { findComponent } from "../src/gen-ui/parser";
 import { chatDeltaFilter, redactChatText } from "../src/gen-ui/redaction";
 import { createAssistant } from "../src/main/assistant";
 import { createController } from "../src/renderer/controller";
@@ -28,6 +29,26 @@ test("ordinary punctuation does not stall a streaming answer", () => {
   const send = chatDeltaFilter([], (text) => deltas.push(text));
   send("Review: x = 3. ");
   expect(deltas.join("")).toBe("Review: x = 3. ");
+});
+
+test("blank credential assignments preserve diff JSON, closing tags and actions", () => {
+  for (const diff of ["+API_TOKEN=", "-old\n+PASSWORD= ", "+api_key:"]) {
+    const reply = card.replace(
+      "-old\\n+new",
+      JSON.stringify(diff).slice(1, -1),
+    );
+    expect(redactChatText(reply)).toBe(reply);
+    let text = "";
+    const send = chatDeltaFilter([], (chunk) => {
+      text += chunk;
+    });
+    for (const ch of reply) send(ch);
+    send("", true);
+    expect(text).toBe(reply);
+    expect(findComponent(text, "d1")).toBeDefined();
+  }
+  const literal = 'token=",synthetic-canary"';
+  expect(redactChatText(literal)).not.toContain("synthetic-canary");
 });
 
 test("streamed redaction matches the complete reply at every cut, even inside card data", () => {

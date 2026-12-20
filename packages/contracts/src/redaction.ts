@@ -115,7 +115,13 @@ function maskAssignments(text: string) {
     cursor = match.index + raw.length;
     tailBoundary = undefined;
     const next = match.index + prefix.length;
-    if (prefix.includes("\n") && startsSetting(prefix, text.slice(next))) {
+    // At the end of a JSON string the quote closes the enclosing diff or
+    // message; it does not start a quoted credential on the next field.
+    if (
+      (prefix.includes("\n") && startsSetting(prefix, text.slice(next))) ||
+      (/^"\s*[,}\]]/.test(text.slice(next)) &&
+        /[:,\[]\s*"(?:[^"\\\r\n]|\\.)*$/.test(text.slice(0, next)))
+    ) {
       out += prefix;
       fields.lastIndex = next;
       cursor = next;
