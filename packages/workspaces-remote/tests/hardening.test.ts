@@ -88,6 +88,58 @@ test("pre-aborted remote execute does not start a remote command", async () => {
   }
 }, 30_000);
 
+for (const response of ["transport error", "late success"]) {
+  test(`cancellation during an output poll wins over a ${response}`, async () => {
+    const controller = new AbortController();
+    let polls = 0;
+    let polling = false;
+    const fx = await remoteFixture({
+      client: {
+        fetch: async (input, init): Promise<Response> => {
+          if (input.endsWith("/start_bash_command")) {
+            polling =
+              typeof init.body === "string" &&
+              init.body.includes("poll-cancel");
+          }
+          if (!polling || !input.includes("/bash_events/search"))
+            return fetch(input, init);
+          polls++;
+          if (response === "transport error") {
+            controller.abort();
+            throw new Error("aborted");
+          }
+          // Buffer the completed page so abort cannot interrupt its delivery.
+          await fx.fake.waitForCommands();
+          const page = await (await fetch(input, init)).bytes();
+          controller.abort();
+          return new Response(page);
+        },
+      },
+    });
+    try {
+      const ws = await fx.provider.prepare(context, "cancel-output");
+      const result = await fx.provider.execute(
+        context,
+        ws,
+        ["echo", "poll-cancel"],
+        budget,
+        { signal: controller.signal },
+      );
+      expect(polls).toBe(1);
+      expect(result.cancelled).toBe(true);
+      expect(result.exit_code).toBe(130);
+      expect(await fx.artifacts.get(context, result.stdout)).toHaveLength(0);
+      expect(
+        fx.fake.log.some(
+          (entry) => entry.route === "/api/bash/bash_commands/{id}/stop",
+        ),
+      ).toBe(true);
+    } finally {
+      await fx.close();
+    }
+  }, 30_000);
+}
+
 test("remote runCheck rejects invalid timeouts and stop aborts an in-flight check", async () => {
   let checkStarted!: () => void;
   const checkStartedPromise = new Promise<void>((resolve) => {

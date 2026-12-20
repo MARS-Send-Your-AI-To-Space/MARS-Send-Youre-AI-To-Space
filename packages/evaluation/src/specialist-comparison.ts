@@ -460,6 +460,10 @@ export function createSpecialistComparisonService(
   async function update(jobId: string, patch: Partial<JobRecord>) {
     const record = await read(jobId);
     if (!record) throw new SpecialistComparisonError("not_found");
+    // Recovery can start with a stale running snapshot. The persisted
+    // terminal result always wins, including for the reader that raced it.
+    if (record.status !== "pending" && record.status !== "running")
+      return record;
     const next = { ...record, ...patch, updated_at: now().toISOString() };
     await write(next);
     return next;

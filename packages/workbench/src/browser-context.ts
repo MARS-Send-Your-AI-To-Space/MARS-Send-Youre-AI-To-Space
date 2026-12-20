@@ -165,13 +165,14 @@ export function browserTools(
   return {
     async submit(input) {
       const task = await currentTask();
-      const remaining = taskDeadline() - now();
-      if (remaining <= 0)
+      const taskLimit = taskDeadline();
+      const submittedAt = now();
+      if (taskLimit <= submittedAt)
         throw new Error(
           "The task deadline has passed; browser tasks cannot be queued.",
         );
       const deadline = new Date(
-        now() + Math.min(BROWSER_DEADLINE_MS, remaining),
+        Math.min(taskLimit, submittedAt + BROWSER_DEADLINE_MS),
       ).toISOString();
       const actions = input.actions?.map(parseBrowserActionCommand);
       const allowed = new Set<string>(

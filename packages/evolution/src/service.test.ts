@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { EvolutionError } from "./errors";
 import {
@@ -203,6 +203,7 @@ describe("evolution search (fake evaluator, model_requests: 0)", () => {
   });
 });
 
+// Allow for real shell builds and durable SQLite commits on shared CI disks.
 describe("promotion", () => {
   test("accepts a real improvement with recorded uncertainty, then rolls back and survives reopen", async () => {
     const { fixture, service } = await setup(better);
@@ -264,7 +265,7 @@ describe("promotion", () => {
     });
     expect(reopened.champion("scope-1")?.candidate_id).toBe("g1-c0");
     expect((await reopened.verify("run-1")).ok).toBe(true);
-  });
+  }, 15_000);
 
   test("reports no_improvement honestly and leaves the champion unchanged", async () => {
     const { service } = await setup(() => ({
@@ -279,7 +280,7 @@ describe("promotion", () => {
     expect(decision.verdict).toBe("no_improvement");
     expect(decision.quality).toMatchObject({ mean: 0, low: 0, high: 0 });
     expect(service.champion("scope-1")?.candidate_id).toBe("initial");
-  });
+  }, 15_000);
 
   test("rejects a final-set improvement that regresses another task family", async () => {
     const { service } = await setup(() => ({
@@ -299,7 +300,7 @@ describe("promotion", () => {
       decision.gates.find((gate) => gate.name === "regression")?.passed,
     ).toBe(false);
     expect(service.champion("scope-1")?.candidate_id).toBe("initial");
-  });
+  }, 15_000);
 
   test("rejects a candidate whose cost per trial rises beyond the gate", async () => {
     const { service } = await setup(() => ({
@@ -315,7 +316,8 @@ describe("promotion", () => {
     expect(decision.gates.find((gate) => gate.name === "cost")?.passed).toBe(
       false,
     );
-  });
+    expect(service.champion("scope-1")?.candidate_id).toBe("initial");
+  }, 15_000);
 
   test("caps held-out final test uses per run", async () => {
     const { service } = await setup(
@@ -338,7 +340,7 @@ describe("promotion", () => {
     expect(
       await codeOf(service.promote({ run_id: "run-1", idempotency_key: "b" })),
     ).toBe("budget_exhausted");
-  });
+  }, 15_000);
 
   test("tampered accounting fails the integrity gate and is never promoted", async () => {
     const { service } = await setup(better);
@@ -354,7 +356,7 @@ describe("promotion", () => {
     ).toMatch(/accounting_tampered/);
     expect(service.champion("scope-1")?.candidate_id).toBe("initial");
     expect((await service.verify("run-1")).ok).toBe(false);
-  });
+  }, 15_000);
 });
 
 describe("durability and service boundaries", () => {
@@ -548,9 +550,19 @@ describe("review regressions", () => {
     request.subject_id.startsWith("g");
 
   test("an evaluation longer than the lease TTL renews the lease and is recorded", async () => {
+    jest.useFakeTimers();
+    cleanup.push(async () => {
+      jest.useRealTimers();
+    });
     const service = await withEvaluator(
-      wrap(async (_request, outcome) => {
-        await Bun.sleep(700);
+      wrap((_request, outcome) => {
+        const before = service.store.getRun("run-1")?.lease_expires_ms;
+        if (before === undefined) throw new Error("missing fixture run");
+        jest.advanceTimersByTime(700);
+        expect(Date.now()).toBeGreaterThan(before);
+        expect(service.store.getRun("run-1")?.lease_expires_ms).toBeGreaterThan(
+          Date.now(),
+        );
         return outcome;
       }),
       runConfig(),

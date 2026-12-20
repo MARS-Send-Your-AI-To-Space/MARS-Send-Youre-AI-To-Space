@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -578,23 +578,73 @@ test("a run interrupted by shutdown is requeued and finished by the next process
 });
 
 test("deadlines expire running jobs and abort the worker", async () => {
-  let reason: unknown;
-  const { service } = await setup({
-    run: async (_input, context) =>
-      new Promise((_, reject) =>
-        context.signal.addEventListener("abort", () => {
-          reason = context.signal.reason;
-          reject(new Error("aborted"));
-        }),
-      ),
-  });
-  const job = await service.submit(
-    ctx(),
-    request({ deadline: new Date(Date.now() + 150).toISOString() }),
-  );
-  expect((await settled(service, job.request_id)).status).toBe("expired");
-  expect(reason).toBe("deadline_exceeded");
+  await checkWorkerExpiry("auto");
 });
+
+test("the deadline timer aborts a running worker before the next poll", async () => {
+  await checkWorkerExpiry("timer");
+});
+
+test("the poller aborts a running worker when it expires the job before the timer", async () => {
+  await checkWorkerExpiry("poller");
+});
+
+test("the deadline timer still aborts the worker if a peer has cleared its lease", async () => {
+  await checkWorkerExpiry("peer");
+});
+
+async function checkWorkerExpiry(first: "auto" | "timer" | "poller" | "peer") {
+  if (first !== "auto") jest.useFakeTimers();
+  try {
+    let now = Date.now();
+    const started = Promise.withResolvers<AbortSignal>();
+    const { service, root, tasks } = await setup({
+      service: {
+        autoStart: first === "auto",
+        maxConcurrency: 1,
+        now: () => now,
+      },
+      run: async (_input, { signal }) => {
+        started.resolve(signal);
+        await new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(new Error("aborted"))),
+        );
+      },
+    });
+    const job = await service.submit(
+      ctx(),
+      request({ deadline: new Date(now + 50).toISOString() }),
+    );
+    if (first !== "auto") await service.pump();
+    const signal = await started.promise;
+    expect(signal.aborted).toBe(false);
+    now += 50;
+    if (first === "peer") {
+      const peer = await createBrowserService({
+        rootDir: path.join(root, "browser"),
+        tasks,
+        artifacts: tasks.artifacts,
+        worker: worker(completing),
+        autoStart: false,
+        now: () => now,
+      });
+      services.push(peer);
+      await peer.pump();
+      expect((await peer.inspect(ctx(), job.request_id)).status).toBe(
+        "expired",
+      );
+    }
+    if (first === "auto") await settled(service, job.request_id);
+    else if (first === "poller") await service.pump();
+    else jest.advanceTimersByTime(50);
+    expect((await service.inspect(ctx(), job.request_id)).status).toBe(
+      "expired",
+    );
+    expect(signal.reason).toBe("deadline_exceeded");
+  } finally {
+    if (first !== "auto") jest.useRealTimers();
+  }
+}
 
 test("a zero retry backoff is accepted, as research accepts it; negative limits are not", async () => {
   const flaky: Run = async (input, context) => {

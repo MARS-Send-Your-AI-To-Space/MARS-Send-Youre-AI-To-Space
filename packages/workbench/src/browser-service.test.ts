@@ -11,6 +11,7 @@ import type { FetchLike, ModelGateway } from "@mars/research-worker";
 import { MarsClient } from "../../../apps/vscode/src/client";
 import { HttpRpcTransport } from "../../../apps/vscode/src/rpc";
 import {
+  BROWSER_DEADLINE_MS,
   browserTools,
   parseBrowserActionCommand,
   renderBrowserJob,
@@ -397,11 +398,15 @@ test("mars_browse sizes jobs to the remaining allowance, scopes results to the t
     scope,
     request_id: "r",
   });
+  // A second clock read must not extend either deadline by a millisecond.
+  let now = Date.now();
+  let taskDeadline = now + 60_000;
   const tools = browserTools(
     service,
     context,
     async () => current,
-    () => Date.now() + 60_000,
+    () => taskDeadline,
+    () => now++,
   );
   await tools.submit({
     goal: "g",
@@ -410,15 +415,19 @@ test("mars_browse sizes jobs to the remaining allowance, scopes results to the t
   });
   expect(submitted[0]).toMatchObject({
     task_revision: 3,
+    deadline: new Date(taskDeadline).toISOString(),
     budget: { max_tokens: 20, max_usd: 1 },
   });
   expect(submitted[0]?.allowed_actions).toContain("type");
+  taskDeadline = now + 2 * BROWSER_DEADLINE_MS;
+  const browserLimit = now + BROWSER_DEADLINE_MS;
   await tools.submit({
     goal: "g",
     start_url: "https://example.org/",
     allowed_actions: ["extract"],
   });
   expect(submitted[1]?.allowed_actions).toEqual(["extract"]);
+  expect(submitted[1]?.deadline).toBe(new Date(browserLimit).toISOString());
   left = { max_tokens: 1, max_usd: 0 };
   await expect(
     tools.submit({ goal: "g", start_url: "https://example.org/" }),
