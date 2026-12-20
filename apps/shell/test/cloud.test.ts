@@ -226,6 +226,14 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   const path = join(folder, workspace + ".sqlite");
   const user = { id: randomUUID(), email: "fixture@example.test" };
   const configured = "opaque-canary";
+  const cookieSettings =
+    "+Cookie:\n+  \n+  SameSite: Lax\n+  Secure: true\n+  HttpOnly: true";
+  const shellExample = [
+    "~~~sh",
+    'PASSWORD=first"part; inert-placeholder"',
+    "export DB_PASSWORD='first'inert-placeholder",
+    "~~~",
+  ].join("\n");
   const mixed =
     "API_TOKEN=\n\npassword: inert-placeholder\nTOKEN:\r\n\r\n  API key = inert-placeholder";
   let privateValues = [configured];
@@ -250,6 +258,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
       },
       { role: "user", content: actionText(interaction), interaction },
       { role: "assistant", content: "Result: " + configured },
+      { role: "user", content: cookieSettings },
+      { role: "assistant", content: shellExample },
     ],
   };
   let revision = 0;
@@ -324,6 +334,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         },
       }),
       "Result: [redacted]",
+      cookieSettings,
+      "~~~sh\nPASSWORD=[redacted]\nexport DB_PASSWORD=[redacted]\n~~~",
     ]);
     expect(remote.messages[2]?.interaction?.action.payload).toEqual({
       values: { password: "[redacted]", keep },
