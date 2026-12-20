@@ -21,8 +21,23 @@ type Row = {
 // Saved chats have at most 100 messages. Prefer matching prompts over
 // repeated replies, and either same-role edit over a delete + insert (6).
 export function compareMessages(left: Message[], right: Message[]): Row[] {
-  const key = (message: Message) =>
-    JSON.stringify([message.role, message.content, message.interaction]);
+  const key = (message: Message) => {
+    // Stored action text embeds a transcript-local messageIndex. Compare the
+    // action here and check its target against the aligned rows below.
+    if (!message.interaction)
+      return JSON.stringify([message.role, message.content]);
+    const { action } = message.interaction;
+    const payload =
+      action.event === "submit"
+        ? submittedFields(message.interaction)
+        : action.payload;
+    return JSON.stringify([
+      message.role,
+      action.componentId,
+      action.event,
+      payload,
+    ]);
+  };
   const a = left.map(key);
   const b = right.map(key);
   const width = b.length + 1;
@@ -49,12 +64,21 @@ export function compareMessages(left: Message[], right: Message[]): Row[] {
     }
   }
   const rows: Row[] = [];
+  const targets = new Map<number, number>();
   let i = 0;
   let j = 0;
   while (i < a.length || j < b.length) {
     const step = steps[i * width + j];
+    let same = step === "both" && a[i] === b[j];
+    if (step === "both") {
+      const from = left[i]?.interaction;
+      const to = right[j]?.interaction;
+      if (from && to)
+        same &&= targets.get(from.messageIndex) === to.messageIndex;
+      if (left[i]?.role === "assistant" && same) targets.set(i, j);
+    }
     rows.push({
-      same: step === "both" && a[i] === b[j],
+      same,
       left: step === "right" ? undefined : left[i++],
       right: step === "left" ? undefined : right[j++],
     });
@@ -222,7 +246,9 @@ export function showChatComparison(
             cell.append(details);
           }
           if (!same)
-            cell.append(`\nCard: ${message.interaction.action.componentId}`);
+            cell.append(
+              `\nCard: ${message.interaction.action.componentId} · Message ${message.interaction.messageIndex + 1}`,
+            );
         } else if (changes) {
           for (const part of changes) {
             if (index === 0 ? part.added : part.removed) continue;

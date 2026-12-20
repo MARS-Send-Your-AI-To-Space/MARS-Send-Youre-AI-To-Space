@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { actionText } from "../src/gen-ui/useGenUIActions";
 import {
   compareMessages,
   initialPair,
@@ -96,20 +97,37 @@ test("form details distinguish values and preserve field types", () => {
 });
 
 test("role and card actions are part of message identity", () => {
-  const choice = (id: string) => ({
-    ...user("choose"),
-    interaction: {
-      messageIndex: 0,
+  const choice = (id: string, messageIndex = 0) => {
+    const interaction = {
+      messageIndex,
       action: {
         event: "choose" as const,
         componentId: "choices",
         payload: { id },
       },
-    },
-  });
+    };
+    return { ...user(actionText(interaction)), interaction };
+  };
   expect(compareMessages([user("same")], [reply("same")])).toHaveLength(2);
-  expect(compareMessages([choice("a")], [choice("b")])[0]?.same).toBe(false);
-  expect(compareMessages([choice("a")], [choice("a")])[0]?.same).toBe(true);
+  const chat = [reply("card"), choice("a")];
+  expect(compareMessages(chat, [reply("card"), choice("b")]).at(-1)?.same).toBe(
+    false,
+  );
+  expect(compareMessages(chat, chat).at(-1)?.same).toBe(true);
+  const shifted = [reply("hello"), user("more"), reply("card"), choice("a", 2)];
+  expect(compareMessages(chat, shifted).map((r) => r.same)).toEqual([
+    false,
+    false,
+    true,
+    true,
+  ]);
+  const repeated = [reply("card"), user("again"), reply("card")];
+  expect(
+    compareMessages(
+      [...repeated, choice("a")],
+      [...repeated, choice("a", 2)],
+    ).at(-1)?.same,
+  ).toBe(false);
 });
 
 test("finds the first difference at the saved message limit", () => {
