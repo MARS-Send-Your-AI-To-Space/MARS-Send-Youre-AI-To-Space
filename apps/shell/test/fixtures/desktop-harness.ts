@@ -22,7 +22,20 @@ const pending = fixture.tasks.find(
 if (pending) pending.budget.max_usd = 5;
 const completed = fixture.details["fixture-completed-verified"];
 const eventTemplate = completed?.events[0];
-if (!completed || !eventTemplate) throw new Error("Missing completed fixture");
+const verifiedFile = completed?.diff?.files[0];
+const receipt = completed?.verification.record;
+if (
+  !completed ||
+  !eventTemplate ||
+  !verifiedFile ||
+  !receipt ||
+  !completed.verification.patch_sha256
+)
+  throw new Error("Missing completed fixture");
+// The fixture exporter includes a trailing newline; model a byte-bound host receipt.
+verifiedFile.patch = `${verifiedFile.patch.trimEnd()}\n`;
+receipt.patch_sha256 = completed.verification.patch_sha256;
+completed.verification.records = [receipt];
 completed.events = [];
 for (let i = 0; i < 3; i++) {
   const text = JSON.stringify({ instruction: `Paged activity ${i}` });
@@ -301,6 +314,8 @@ declare global {
       extendActivity(count: number, pageSize: number): void;
       starts: typeof starts;
       handoffs: typeof handoffs;
+      setReviewStatus(status: "running" | "completed"): void;
+      editPatch(): void;
       setPaidOutputRate(value: number): void;
       useLegacyHost(): void;
       legacyFallbacks: number;
@@ -328,6 +343,17 @@ window.marsUITest = {
   },
   starts,
   handoffs,
+  setReviewStatus(status) {
+    const task = fixture.tasks.find(
+      (row) => row.task_id === "fixture-completed-verified",
+    );
+    if (!task) throw new Error("Missing review task");
+    task.status = status;
+    task.revision++;
+  },
+  editPatch() {
+    if (verifiedFile) verifiedFile.patch += "+after verification\n";
+  },
   get legacyFallbacks() {
     return legacyFallbacks;
   },

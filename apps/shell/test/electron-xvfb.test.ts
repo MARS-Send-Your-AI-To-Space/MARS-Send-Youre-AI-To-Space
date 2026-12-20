@@ -1301,19 +1301,31 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Changes').click()",
       );
-      expect(
-        await cdp.evaluate(
-          "document.querySelector('.diff-file')?.textContent.includes('README.md')",
-        ),
-      ).toBe(true);
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.diff-file')?.textContent.includes('README.md') && document.querySelector('.verification-state')?.textContent === 'verified'",
+        "verified patch shown with its diff",
+      );
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Checks').click()",
       );
-      expect(
-        await cdp.evaluate(
-          "document.querySelector('.verification-state')?.textContent",
-        ),
-      ).toBe("verified");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.verification-state')?.textContent === 'verified'",
+        "verified check record",
+      );
+      await cdp.evaluate("window.marsUITest.setReviewStatus('running')");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.detail-body')?.textContent.includes('The session is still running')",
+        "review withheld while the task is running",
+      );
+      await cdp.evaluate("window.marsUITest.setReviewStatus('completed')");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.verification-state')?.textContent === 'verified'",
+        "open review follows the final task revision without a manual refresh",
+      );
 
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Commit to Git branch').click()",
@@ -1342,6 +1354,17 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       );
 
       const refreshActivity = `Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Refresh details').click()`;
+      await cdp.evaluate(`window.marsUITest.editPatch(); ${refreshActivity}`);
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.verification-state')?.textContent === 'stale'",
+        "editing the diff invalidates the passing result on the same revision",
+      );
+      expect(
+        await cdp.evaluate(
+          "Array.from(document.querySelectorAll('button')).some(b=>['Commit to Git branch','Push and open pull request'].includes(b.textContent))",
+        ),
+      ).toBe(false);
       await cdp.evaluate(
         `window.marsUITest.extendActivity(108, 100); ${refreshActivity}`,
       );

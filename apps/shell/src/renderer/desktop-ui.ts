@@ -32,7 +32,6 @@ import type { IdeApi } from "../shared/ide";
 import type { MenuAction, MenuApi } from "../shared/menu";
 import type {
   DescribeResult,
-  DiffResult,
   InspectResult,
   ParamsFor,
   ResultFor,
@@ -60,6 +59,8 @@ import type { ExtensionItem, ExtensionsApi } from "./extensions-view";
 import { folderIcon } from "./folder-icons";
 import { createIdeController } from "./ide-controller";
 import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
+import { type PatchReview, reviewPatch } from "./patch-review";
+import { renderPatchReview } from "./patch-review-view";
 import { renderPilotDiagnostics } from "./pilot-diagnostics-view";
 import { renderProjectProgress } from "./project-progress-view";
 import { teamAgentsFromContext } from "./reference-composer";
@@ -253,8 +254,7 @@ export function createDesktopUI(host: DesktopHost) {
   let inspectorOpen = false;
   let selectedCheckIds: string[] = [];
   let detailTab: "overview" | "changes" | "checks" = "overview";
-  let verification: ResultFor<"tasks.verification"> | undefined;
-  let diff: DiffResult | undefined;
+  let review: PatchReview | null | undefined;
   let detailError = "";
   let workbenchAvailable = false;
   let events: ProjectionEvent[] = [];
@@ -483,6 +483,8 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function resetActivity() {
     detailGeneration++;
+    review = undefined;
+    detailError = "";
     events = [];
     eventCount = 0;
     moreEvents = false;
@@ -502,8 +504,6 @@ export function createDesktopUI(host: DesktopHost) {
     modelChoice = "default";
     paidModelConsent = false;
     steerDraft = "";
-    verification = undefined;
-    diff = undefined;
     page = "home";
     notice = "";
     selectedCheckIds = [];
@@ -543,8 +543,6 @@ export function createDesktopUI(host: DesktopHost) {
     if (requestedPaid) paidModelId = requestedPaid.model_id;
     paidModelConsent = false;
     steerDraft = "";
-    verification = undefined;
-    diff = undefined;
     approvals.write = false;
     approvals.execute = false;
     chatConsent = false;
@@ -689,7 +687,17 @@ export function createDesktopUI(host: DesktopHost) {
           connectedScope = scope;
           description = d.result;
         }
-        if (t.ok) tasks = t.result;
+        if (t.ok) {
+          const previous = task();
+          tasks = t.result;
+          const current = task();
+          // Load against the refreshed revision, including the final poll after completion.
+          if (
+            current &&
+            (current.status === "running" || previous?.status === "running")
+          )
+            detailsNeedRefresh = true;
+        }
         foldersReady = f?.ok === true;
         if (f?.ok) folders = f.result;
         if (!d.ok) notice = d.error.message;
@@ -776,6 +784,9 @@ export function createDesktopUI(host: DesktopHost) {
     const generation = ++detailGeneration;
     if (!t || !host.marsWorkbench) return;
     const id = t.task_id;
+    review = null;
+    detailError = "";
+    if (inspectorOpen && detailTab !== "overview") render();
     try {
       const bridge = host.marsWorkbench;
       const [v, d] = await Promise.all([
@@ -784,8 +795,14 @@ export function createDesktopUI(host: DesktopHost) {
       ]);
       if (disposed || generation !== detailGeneration || task()?.task_id !== id)
         return;
-      verification = v.ok ? v.result : undefined;
-      diff = d.ok ? d.result : undefined;
+      const next = await reviewPatch(
+        t,
+        d.ok ? d.result : undefined,
+        v.ok ? v.result : undefined,
+      );
+      if (disposed || generation !== detailGeneration || task()?.task_id !== id)
+        return;
+      review = next;
       detailError = !v.ok ? v.error.message : !d.ok ? d.error.message : "";
       const rows = events.map((row) => row.event);
       const seen = new Set(rows.map((event) => event.event_id));
@@ -900,6 +917,9 @@ export function createDesktopUI(host: DesktopHost) {
         moreEvents = incomplete;
       }
     } catch {
+      if (disposed || generation !== detailGeneration || task()?.task_id !== id)
+        return;
+      review = undefined;
       detailError = "Could not load session details. Try refreshing.";
     }
     if (!disposed) render();
@@ -2628,26 +2648,21 @@ export function createDesktopUI(host: DesktopHost) {
       void loadDetails();
     }
   }
-  async function savePatch() {
+  function currentReview() {
     const t = task();
-    const view = verification;
-    if (
-      !t ||
-      busy ||
-      view?.state !== "verified" ||
-      !view.candidate ||
-      !view.patch_sha256 ||
-      !host.marsPatchHandoff
-    )
-      return;
+    if (!workbenchAvailable || !t) return undefined;
+    if (!review) return review;
+    return review.taskId === t.task_id && review.taskRevision === t.revision
+      ? review
+      : undefined;
+  }
+  async function savePatch() {
+    const patch = currentReview()?.handoff;
+    if (!patch || busy || !host.marsPatchHandoff) return;
     busy = true;
     render();
     try {
-      const result = await host.marsPatchHandoff.save({
-        task_id: t.task_id,
-        expected_revision: view.candidate.revision,
-        expected_patch_sha256: view.patch_sha256,
-      });
+      const result = await host.marsPatchHandoff.save(patch);
       notice =
         result.status === "saved"
           ? `Verified patch saved to ${result.folder}.`
@@ -2663,19 +2678,9 @@ export function createDesktopUI(host: DesktopHost) {
     }
   }
   async function gitHandoff(action: ParamsFor<"tasks.gitHandoff">["action"]) {
-    const t = task();
-    const view = verification;
+    const patch = currentReview()?.handoff;
     const handoff = host.marsWorkbench?.["tasks.gitHandoff"];
-    if (
-      !t ||
-      busy ||
-      !workbenchAvailable ||
-      !description?.capabilities.git_handoff ||
-      view?.state !== "verified" ||
-      !view.candidate ||
-      !view.patch_sha256 ||
-      !handoff
-    )
+    if (!patch || busy || !description?.capabilities.git_handoff || !handoff)
       return;
     const generation = workspaceGeneration;
     busy = true;
@@ -2685,12 +2690,7 @@ export function createDesktopUI(host: DesktopHost) {
         : "Publishing a Git branch and opening a pull request…";
     render();
     try {
-      const response = await handoff({
-        task_id: t.task_id,
-        expected_revision: view.candidate.revision,
-        expected_patch_sha256: view.patch_sha256,
-        action,
-      });
+      const response = await handoff({ ...patch, action });
       if (generation !== workspaceGeneration) return;
       if (!response.ok) throw new Error(response.error.message);
       const result = response.result;
@@ -2716,12 +2716,9 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function gitHandoffActions() {
     if (
-      !workbenchAvailable ||
       !description?.capabilities.git_handoff ||
       !host.marsWorkbench?.["tasks.gitHandoff"] ||
-      verification?.state !== "verified" ||
-      !verification.candidate ||
-      !verification.patch_sha256
+      !currentReview()?.handoff
     )
       return null;
     return el(
@@ -2745,6 +2742,7 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function detailPanel() {
     const t = task();
+    const evidence = currentReview();
     return el(
       "aside",
       { class: "detail-panel", "aria-label": "Session details" },
@@ -2816,62 +2814,25 @@ export function createDesktopUI(host: DesktopHost) {
                   `Up to $${t.budget.max_usd} · ${Math.round(t.budget.max_duration_ms / 60000)} minutes`,
                 ),
               )
-            : detailTab === "changes"
-              ? el(
-                  "div",
-                  { class: "stack" },
-                  diff?.files.length
-                    ? el(
-                        "div",
-                        {},
-                        ...diff.files.map((f) =>
-                          el(
-                            "details",
-                            { class: "diff-file" },
-                            el("summary", {}, `${f.status} · ${f.path}`),
-                            el("pre", {}, f.patch),
-                          ),
-                        ),
-                      )
-                    : el(
-                        "p",
-                        { class: "muted" },
-                        "No file changes are available for this session yet.",
-                      ),
-                )
-              : el(
-                  "div",
-                  { class: "stack" },
-                  el(
-                    "span",
-                    {
-                      class: `verification-state ${verification?.state === "verified" ? "verified" : ""}`,
-                    },
-                    verification?.state ?? "Not checked",
-                  ),
-                  el(
-                    "p",
-                    {},
-                    "Only host verification can mark a candidate as verified.",
-                  ),
-                  ...(verification?.reasons ?? []).map((r) =>
-                    el("p", { class: "muted" }, r),
-                  ),
-                  ...(verification?.check_logs ?? []).flatMap((log) =>
-                    log.checks.map((check) => el("pre", {}, check.output_tail)),
-                  ),
-                  verification?.state === "verified" &&
-                    verification.candidate &&
-                    verification.patch_sha256 &&
-                    host.marsPatchHandoff
-                    ? button(
-                        "Save verified patch",
-                        () => void savePatch(),
-                        "button primary",
-                      )
-                    : null,
-                  gitHandoffActions(),
-                ),
+            : el(
+                "div",
+                { class: "stack" },
+                renderPatchReview(
+                  shellDoc,
+                  evidence,
+                  detailTab,
+                ) as unknown as HTMLElement,
+                detailTab === "checks" &&
+                  evidence?.handoff &&
+                  host.marsPatchHandoff
+                  ? button(
+                      "Save verified patch",
+                      () => void savePatch(),
+                      "button primary",
+                    )
+                  : null,
+                detailTab === "checks" && gitHandoffActions(),
+              ),
       ),
       t
         ? button(
@@ -4958,8 +4919,6 @@ export function createDesktopUI(host: DesktopHost) {
     resetActivity();
     detailsNeedRefresh = true;
     paidModelConsent = false;
-    verification = undefined;
-    diff = undefined;
     description = undefined;
     workbenchAvailable = false;
     tasks = [];
@@ -4995,7 +4954,6 @@ export function createDesktopUI(host: DesktopHost) {
         page !== "profile"
       )
         void cloudAction({ action: "sync" }, true);
-      if (task()?.status === "running") void loadDetails();
     }
   }, 5000);
   const dispose = () => {
