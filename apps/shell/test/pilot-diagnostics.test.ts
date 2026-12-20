@@ -201,6 +201,47 @@ test("opt-out aborts an in-flight request and clears the pending counts across r
   }
 });
 
+test("pilot diagnostics keep failure counts without tokens from bridge or transport errors", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mars-pilot-"));
+  const path = join(directory, "setup-journal.json");
+  const bridgeToken = "fake-bridge-token";
+  const transportToken = "fake-transport-token";
+  const payloads: unknown[] = [];
+  try {
+    const journal = createSetupJournal(path, undefined, {
+      ...config,
+      fetch: async (_url, init) => {
+        payloads.push(init.body);
+        throw new Error(`Authorization: Bearer ${transportToken}`);
+      },
+    });
+    await journal.pilot.request("enable");
+    observeBridge(journal, "tasks.resume", {
+      ok: false,
+      error: {
+        kind: "model_unavailable",
+        message: `Provider refused access_token=${bridgeToken}`,
+      },
+    });
+    const { preview } = await journal.pilot.request("preview");
+    if (!preview) throw new Error("Expected a preview");
+    expect(JSON.parse(preview).failures).toEqual({ task_model_unavailable: 1 });
+    const result = await journal.pilot.request({ send: preview });
+    expect(payloads).toEqual([preview]);
+    expect(result.message).toBe("Could not send diagnostics. Try again.");
+    expect(result.preview).toBe(preview);
+    for (const output of [
+      await readFile(path, "utf8"),
+      JSON.stringify(result),
+    ]) {
+      expect(output).not.toContain(bridgeToken);
+      expect(output).not.toContain(transportToken);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("an already-open journal cannot restore pilot sharing after another instance opts out", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mars-pilot-"));
   const path = join(directory, "setup-journal.json");

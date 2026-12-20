@@ -1134,6 +1134,53 @@ describe("review regressions", () => {
     expect((error as ResearchError).code).toBe("lease_lost");
   });
 
+  test("unparseable replies redact repeated tokens in the journal and omit them from logs", async () => {
+    const token = "fake-research-token";
+    const journal = createRecordingJournal();
+    const { instance, logs } = worker({
+      journal,
+      model: {
+        id: "fixture-model",
+        async complete() {
+          return {
+            text: `plan failed: Bearer ${token}\nretry access_token=${token} later`,
+            model: "fixture",
+            usage: { input_tokens: 100, output_tokens: 50, cost_usd: 0 },
+            usage_estimated: false,
+          };
+        },
+      },
+    });
+    await instance.run(makeInput(), fakeContext().context);
+    expect(
+      logs.find((event) => event.event === "model_unparseable")?.detail,
+    ).toEqual({ purpose: "plan" });
+    const entries = journal.entries();
+    expect(
+      entries.find((entry) => entry.kind === "model")?.value,
+    ).toMatchObject({
+      text: "plan failed: [redacted]\nretry [redacted] later",
+    });
+    expect(JSON.stringify({ logs, entries })).not.toContain(token);
+  });
+
+  test("model failure logs keep the operation but omit the provider's token", async () => {
+    const token = "fake-provider-token";
+    const { instance, logs } = worker({
+      model: {
+        id: "fixture-model",
+        async complete() {
+          throw new Error(`Authorization: Bearer ${token}`);
+        },
+      },
+    });
+    await instance.run(makeInput(), fakeContext().context);
+    expect(
+      logs.find((event) => event.event === "model_failed")?.detail,
+    ).toEqual({ purpose: "plan" });
+    expect(JSON.stringify(logs)).not.toContain(token);
+  });
+
   test("journal entries never retain private roots, even encoded", async () => {
     const journal = createRecordingJournal();
     const search = fakeSearch({
