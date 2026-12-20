@@ -639,6 +639,20 @@ describe("parser leniency", () => {
 });
 
 describe("safe patch retries", () => {
+  test.each(["README.md", "README"])(
+    "keeps spacing normalization outside a blockquote in %s",
+    async (path) => {
+      const quote = "> first\n>\n> last\n";
+      const fs = new MemoryFs({ [path]: `${quote}let  n = 1;\n` });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Update File: ${path}\n@@\n-let n = 1;\n+let n = 2;\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+      expect(fs.snapshot()).toEqual({ [path]: `${quote}let n = 2;\n` });
+    },
+  );
+
   test("keeps whitespace-only YAML context ahead of a duplicate at EOF", async () => {
     const fs = new MemoryFs({
       "config.yml": "first:\n  value: old\n   \nsecond:\n  value: old\n",

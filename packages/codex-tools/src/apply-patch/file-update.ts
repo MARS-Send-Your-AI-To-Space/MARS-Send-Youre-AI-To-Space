@@ -60,15 +60,17 @@ function locateReplacements(
   budget: SeekBudget,
 ): Replacement[] {
   const replacements: Replacement[] = [];
-  // A YAML scalar can contain arbitrary text, including code. Its header
-  // may be outside the hunk or the file may have no YAML extension.
+  // For extensionless files require a mapping or sequence indicator.
+  // A bare ">" can also be an empty Markdown blockquote.
+  const filename = path.slice(path.lastIndexOf("/") + 1);
   const match = {
     unique: true,
     literal:
-      /\.ya?ml$/i.test(path) ||
-      originalLines.some((line) =>
-        /(?:^|[:?-][ \t]+)[|>][+\d-]{0,2}[ \t]*(?:#.*)?$/.test(line),
-      ),
+      /\.ya?ml$/i.test(filename) ||
+      (!filename.includes(".") &&
+        originalLines.some((line) =>
+          /(?::|^[ \t]*[-?])[ \t]+[|>][+\d-]{0,2}[ \t]*(?:#.*)?$/.test(line),
+        )),
   };
   let lineIndex = 0;
   for (const [index, chunk] of chunks.entries()) {
