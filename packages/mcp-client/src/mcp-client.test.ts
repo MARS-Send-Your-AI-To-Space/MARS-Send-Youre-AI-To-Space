@@ -1760,11 +1760,16 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
         );
       }
       expect(fixture.sessions.size).toBe(2);
+      // Roll back while the original call still holds its stateful session.
+      generation = 0;
+      await cp.loader.admitServer(ctx, config.id);
     } finally {
       resume.resolve();
     }
     expect((await first).content[0]?.text).toBe("pong");
     expect(fixture.sessions.size).toBe(1);
+    await invoke();
+    expect(fixture.calls.at(-1)?.id).toBe(fixture.calls[0]?.id);
     await cp.loader.closeAll();
     expect(fixture.sessions.size).toBe(0);
     expect(fixture.invalidSessionRequests).toBe(0);

@@ -188,6 +188,10 @@ export function createTrustedMcpLoader(
       existing = contexts.get(key)
     ) {
       existing.users++;
+      // A rollback can reuse a still-busy session. Order by acquisition,
+      // not creation or completion, so that session stays current.
+      contexts.delete(key);
+      contexts.set(key, existing);
       const active = await existing.ready;
       if (signal.aborted || connections.get(server.id) !== current) {
         await active.release();
@@ -235,17 +239,18 @@ export function createTrustedMcpLoader(
             if (!slot.ref || connections.get(server.id) !== current) return;
             // Keep the newest identity per credential. Older calls finish on
             // their original session, even if credentials rotate mid-call.
-            let newest: ConnectionSlot | undefined;
-            const stale: ConnectionSlot[] = [];
-            for (const candidate of contexts.values()) {
+            let newest: string | undefined;
+            const closing: Promise<void>[] = [];
+            for (const [candidateKey, candidate] of contexts) {
               if (candidate.ref !== slot.ref) continue;
-              if (newest && !newest.users) stale.push(newest);
-              newest = candidate;
+              const old = newest && contexts.get(newest);
+              if (newest && old && !old.users) {
+                contexts.delete(newest);
+                closing.push(old.ready.then(closeConnection));
+              }
+              newest = candidateKey;
             }
-            for (const old of stale) {
-              const previous = await old.ready;
-              if (!old.users) await previous.evict();
-            }
+            await Promise.all(closing);
           },
         };
         return active;
