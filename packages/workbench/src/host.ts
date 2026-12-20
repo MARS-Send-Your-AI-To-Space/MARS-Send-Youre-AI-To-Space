@@ -220,8 +220,6 @@ const artifactResponseFits = (bytes: number, mediaType: string) =>
 export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 
 export interface WorkspaceHost extends ExecutionProvider {
-  /** Local only. Collect an immutable snapshot matching the supplied revision. */
-  collectRecovered?: ExecutionProvider["collect"];
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -299,6 +297,8 @@ export interface WorkbenchHostOptions {
   stateRoot: string;
   store: DurableTaskStore;
   workspace: WorkspaceHost;
+  /** Local only. Collect an immutable snapshot matching the supplied revision. */
+  collectRecovered?: ExecutionProvider["collect"];
   registry: ModelProviderRegistry;
   canExecute: boolean;
   /** Host-defined protected checks a client may select at Start by id. */
@@ -1466,7 +1466,7 @@ export async function createWorkbenchHost(
           );
         // A failed checkpoint must not suppress usage or steering acknowledgements.
         const checkpoint =
-          options.workspace.collectRecovered &&
+          options.collectRecovered &&
           outcome.status === "completed" &&
           !remainingSteering &&
           !collaboration &&
@@ -1955,9 +1955,8 @@ export async function createWorkbenchHost(
     finish: (task, tail) =>
       finishInterruptedResult(
         recoveryContext,
-        options.store,
+        options,
         launchLocation,
-        options.workspace,
         task,
         tail,
       ),

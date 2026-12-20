@@ -695,7 +695,13 @@ export async function createWorkbenchService(
       canExecute,
       ...(verificationReadiness ? { verificationReadiness } : {}),
       verifiedExportsOnly: Boolean(options.verifiedExportsOnly),
-      ...(!remoteProvider ? { gitHandoff: createGitHandoff(source) } : {}),
+      ...(!remoteProvider
+        ? {
+            gitHandoff: createGitHandoff(source),
+            collectRecovered: (context, ref) =>
+              provider.collect(context, ref, { requireCurrentRevision: true }),
+          }
+        : {}),
       ...(checks.length ? { checks } : {}),
       ...(sandbox && options.image ? { image: options.image } : {}),
       ...(providerStatus ? { providerStatus } : {}),
@@ -738,14 +744,6 @@ export async function createWorkbenchService(
         ...(graphRoot ? [graphRoot] : []),
       ],
       workspace: {
-        ...(!remoteProvider
-          ? {
-              collectRecovered: (context, ref) =>
-                provider.collect(context, ref, {
-                  requireCurrentRevision: true,
-                }),
-            }
-          : {}),
         prepare: provider.prepare.bind(provider),
         read: provider.read.bind(provider),
         write: provider.write.bind(provider),

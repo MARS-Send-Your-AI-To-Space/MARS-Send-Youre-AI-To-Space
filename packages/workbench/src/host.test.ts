@@ -470,6 +470,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
     home: root,
     env: { FIXTURE_KEY: "dummy-not-live" },
   });
+  const recovery: Pick<WorkbenchHostOptions, "collectRecovered"> = {};
   const makeHost = (
     modelRegistry: ModelProviderRegistry = registry,
     memory?: WorkbenchMemory,
@@ -499,6 +500,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
     } = {},
   ) =>
     createWorkbenchHost({
+      ...recovery,
       ...extras,
       scope,
       workspaceLabel: "fixture",
@@ -694,6 +696,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
     },
     artifact,
     workspace,
+    recovery,
     sessions,
     makeHost,
     smallRegistry,
@@ -1824,7 +1827,7 @@ test("a paused legacy-runtime task resumes with an audited current-version bindi
 
 async function interruptCollection(withChecks = false) {
   const f = await fixture();
-  f.workspace.collectRecovered = (ctx, ref) => f.workspace.collect(ctx, ref);
+  f.recovery.collectRecovered = (ctx, ref) => f.workspace.collect(ctx, ref);
   const collecting = deferred<void>();
   const release = deferred<void>();
   f.workspace.collect = async () => {
@@ -1895,7 +1898,7 @@ for (const reason of [
   test(`interrupted completed turn stays paused on ${reason}`, async () => {
     const f = await interruptCollection(reason === "pending checks");
     if (reason === "moved workspace") f.revision = "r2";
-    if (reason === "nonlocal provider") delete f.workspace.collectRecovered;
+    if (reason === "nonlocal provider") delete f.recovery.collectRecovered;
     let collections = 0;
     f.workspace.collect = async () => {
       collections++;
