@@ -970,13 +970,9 @@ export async function createLocalWorkspaceProvider(
           throw new WorkspacePolicyError("executable must be a boolean");
         }
         const currentSnapshot = await treeSnapshot(current, true, false);
-        const key = workspacePathKey(path);
-        const prior = currentSnapshot.files.find(
-          (file) => workspacePathKey(file.path) === key,
-        );
-        const fileCount = currentSnapshot.files.length + (prior ? 0 : 1);
+        const fileCount = currentSnapshot.files.length + (existing ? 0 : 1);
         const totalBytes =
-          currentSnapshot.totalBytes - (prior?.size ?? 0) + data.byteLength;
+          currentSnapshot.totalBytes - (existing?.size ?? 0) + data.byteLength;
         if (fileCount > limits.maxFiles)
           throw new LimitExceededError("Workspace exceeds maxFiles");
         if (totalBytes > limits.maxTotalBytes)
@@ -2191,10 +2187,9 @@ function validateManifestPaths(
         { cause: error },
       );
     }
-    const key = workspacePathKey(directory);
-    if (dirs.has(key))
+    if (dirs.has(directory))
       throw new IntegrityError("Checkpoint contains duplicate directories");
-    dirs.add(key);
+    dirs.add(directory);
   }
   for (let index = 1; index < manifest.directories.length; index += 1) {
     const previous = manifest.directories[index - 1];
@@ -2211,13 +2206,12 @@ function validateManifestPaths(
         cause: error,
       });
     }
-    const key = workspacePathKey(file.path);
-    if (files.has(key) || dirs.has(key)) {
+    if (files.has(file.path) || dirs.has(file.path)) {
       throw new IntegrityError(
         "Checkpoint contains duplicate or conflicting paths",
       );
     }
-    files.set(key, file);
+    files.set(file.path, file);
     if (file.blob.byte_length > limits.maxFileBytes) {
       throw new IntegrityError("Checkpoint file exceeds maxFileBytes");
     }

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rm,
   stat,
@@ -17,6 +18,7 @@ import {
   createInMemoryArtifactStore,
   createLocalWorkspaceProvider,
   DEFAULT_WORKSPACE_LIMITS,
+  IntegrityError,
   snapshotTree,
   WorkspacePolicyError,
 } from "../src";
@@ -27,6 +29,7 @@ import {
   workspacePathKey,
   workspacePathsOverlap,
 } from "../src/paths";
+import { materializeSnapshot } from "../src/tree";
 import { context, createStubRunner } from "./helpers";
 
 test("Windows host paths require a local drive and an unambiguous root", () => {
@@ -136,6 +139,81 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test("staging refuses file and directory aliases on the destination filesystem", async () => {
+  const base = await mkdtemp(join(tmpdir(), "mars-staging-"));
+  try {
+    const source = join(base, "source");
+    await mkdir(source);
+    await writeFile(join(source, "Foo.ts"), "first");
+    await writeFile(join(source, "other.ts"), "second");
+    const snapshot = await snapshotTree(source, {
+      limits: DEFAULT_WORKSPACE_LIMITS,
+    });
+    const alias = existsSync(join(source, "foo.ts")) ? "foo.ts" : "Foo.ts";
+    const files = join(base, "files");
+    await expect(
+      materializeSnapshot(files, {
+        ...snapshot,
+        files: snapshot.files.map((file) =>
+          file.path === "other.ts" ? { ...file, path: alias } : file,
+        ),
+      }),
+    ).rejects.toBeInstanceOf(IntegrityError);
+    expect(await readFile(join(files, "Foo.ts"), "utf8")).toBe("first");
+    await expect(
+      materializeSnapshot(join(base, "dirs"), {
+        ...snapshot,
+        directories: ["Foo.ts", alias],
+        files: [],
+      }),
+    ).rejects.toBeInstanceOf(IntegrityError);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test("checkpoint diffs and restores respect the filesystem's case sensitivity", async () => {
+  const base = await mkdtemp(join(await realpath(tmpdir()), "mars-case-"));
+  try {
+    const sourceRoot = join(base, "source");
+    await mkdir(sourceRoot);
+    await writeFile(join(sourceRoot, "Foo.ts"), "first");
+    const distinct = !existsSync(join(sourceRoot, "foo.ts"));
+    if (distinct) await writeFile(join(sourceRoot, "foo.ts"), "second");
+    const provider = await createLocalWorkspaceProvider({
+      sourceRoot,
+      rootDir: join(base, "state"),
+      artifacts: createInMemoryArtifactStore(),
+    });
+    try {
+      const workspace = await provider.prepare(context, "task-case");
+      const checkpoint = await provider.checkpoint(context, workspace);
+      await provider.remove(context, workspace, "foo.ts");
+      const diff = await provider.diff(context, workspace, {
+        base: checkpoint,
+      });
+      expect(diff.files.map((file) => file.path)).toEqual([
+        distinct ? "foo.ts" : "Foo.ts",
+      ]);
+      const current = await provider.inspect(context, workspace.workspace_id);
+      const restored = await provider.restore(
+        context,
+        checkpoint,
+        current.revision,
+      );
+      const tree = await provider.workspacePath(context, restored);
+      expect(await readFile(join(tree, "Foo.ts"), "utf8")).toBe("first");
+      expect(await readFile(join(tree, "foo.ts"), "utf8")).toBe(
+        distinct ? "second" : "first",
+      );
+    } finally {
+      await provider.close();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}, 30000);
 
 test.skipIf(process.platform !== "win32")(
   "Windows provider accepts the native temp path but not junctions",
