@@ -80,6 +80,13 @@ interface ActiveConnection {
   descriptor: McpServerDescriptor;
   inFlight: Set<AbortController>;
   evict(): Promise<void>;
+  release(): Promise<void>;
+}
+
+interface ConnectionSlot {
+  ready: Promise<ActiveConnection>;
+  ref: string | undefined;
+  users: number;
 }
 
 export interface TrustedMcpLoader {
@@ -115,7 +122,7 @@ export function createTrustedMcpLoader(
     {
       grantId: string;
       bindingSha256: string;
-      contexts: Map<string, Promise<ActiveConnection>>;
+      contexts: Map<string, ConnectionSlot>;
     }
   >();
 
@@ -125,7 +132,7 @@ export function createTrustedMcpLoader(
     connections.delete(serverId);
     await Promise.allSettled(
       [...server.contexts.values()].map(async (connection) => {
-        const active = await connection;
+        const active = await connection.ready;
         await closeConnection(active);
       }),
     );
@@ -180,8 +187,13 @@ export function createTrustedMcpLoader(
       existing;
       existing = contexts.get(key)
     ) {
-      const active = await existing;
-      signal.throwIfAborted();
+      existing.users++;
+      const active = await existing.ready;
+      if (signal.aborted || connections.get(server.id) !== current) {
+        await active.release();
+        signal.throwIfAborted();
+        throw new McpConnectionLostError("MCP connection was closed");
+      }
       if (
         !(active.transport instanceof StdioMcpTransport) ||
         active.transport.isRunning
@@ -215,8 +227,25 @@ export function createTrustedMcpLoader(
           descriptor,
           inFlight: new Set(),
           async evict() {
-            if (contexts.get(key) === pending) contexts.delete(key);
+            if (contexts.get(key) === slot) contexts.delete(key);
             await closeConnection(active);
+          },
+          async release() {
+            slot.users--;
+            if (!slot.ref || connections.get(server.id) !== current) return;
+            // Keep the newest identity per credential. Older calls finish on
+            // their original session, even if credentials rotate mid-call.
+            let newest: ConnectionSlot | undefined;
+            const stale: ConnectionSlot[] = [];
+            for (const candidate of contexts.values()) {
+              if (candidate.ref !== slot.ref) continue;
+              if (newest && !newest.users) stale.push(newest);
+              newest = candidate;
+            }
+            for (const old of stale) {
+              const previous = await old.ready;
+              if (!old.users) await previous.evict();
+            }
           },
         };
         return active;
@@ -226,7 +255,8 @@ export function createTrustedMcpLoader(
         throw error;
       }
     })();
-    contexts.set(key, pending);
+    const slot = { ready: pending, ref: authentication?.ref, users: 1 };
+    contexts.set(key, slot);
     return pending;
   }
 
@@ -311,16 +341,22 @@ export function createTrustedMcpLoader(
               signal,
               authentication,
             );
-            return frozenClone<AdmittedMcpServer>({
-              server_id: server.id,
-              grant_id: artifact.grant_id,
-              binding_sha256: artifact.binding_sha256,
-              transport: server.transport.type,
-              origin: active.transport.origin,
-              descriptor: active.descriptor,
-              permissions: [...artifact.permissions],
-              ...(authentication ? { credential_ref: authentication.ref } : {}),
-            });
+            try {
+              return frozenClone<AdmittedMcpServer>({
+                server_id: server.id,
+                grant_id: artifact.grant_id,
+                binding_sha256: artifact.binding_sha256,
+                transport: server.transport.type,
+                origin: active.transport.origin,
+                descriptor: active.descriptor,
+                permissions: [...artifact.permissions],
+                ...(authentication
+                  ? { credential_ref: authentication.ref }
+                  : {}),
+              });
+            } finally {
+              await active.release();
+            }
           },
           signal,
         );
@@ -414,29 +450,29 @@ export function createTrustedMcpLoader(
               authentication,
             );
 
-            signal.throwIfAborted();
-            if (isGrantActive && !(await isGrantActive(authorized.grant_id))) {
-              throw new IntegrationTrustError("revoked");
-            }
             const abortController = new AbortController();
             active.inFlight.add(abortController);
             let revokedMidFlight = false;
             let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-            if (isGrantActive) {
-              pollTimer = setInterval(() => {
-                void isGrantActive(authorized.grant_id)
-                  .then((stillActive) => {
-                    if (!stillActive) {
-                      revokedMidFlight = true;
-                      abortController.abort();
-                    }
-                  })
-                  .catch(() => {});
-              }, revocationPollMs);
-            }
-
             try {
+              signal.throwIfAborted();
+              if (isGrantActive) {
+                if (!(await isGrantActive(authorized.grant_id))) {
+                  throw new IntegrationTrustError("revoked");
+                }
+                pollTimer = setInterval(() => {
+                  void isGrantActive(authorized.grant_id)
+                    .then((stillActive) => {
+                      if (!stillActive) {
+                        revokedMidFlight = true;
+                        abortController.abort();
+                      }
+                    })
+                    .catch(() => {});
+                }, revocationPollMs);
+              }
+
               const rawResult = await active.transport.callTool(
                 authorized.tool,
                 (authorized.input ?? {}) as Record<string, unknown>,
@@ -473,6 +509,7 @@ export function createTrustedMcpLoader(
             } finally {
               if (pollTimer) clearInterval(pollTimer);
               active.inFlight.delete(abortController);
+              await active.release();
             }
           },
           signal,
