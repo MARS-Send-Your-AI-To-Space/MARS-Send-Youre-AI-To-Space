@@ -377,7 +377,12 @@ function maskBlock(text: string) {
       while (before >= 0 && /\s/.test(text.charAt(before))) before--;
       if (
         (before >= 0 && !":[,".includes(text.charAt(before))) ||
-        (tailBoundary && !/[\r\n]/.test(text.slice(cursor, match.index)))
+        // A closing JSON string and the next property also delimit a
+        // password, even in a compact object on one diff line.
+        (tailBoundary &&
+          !/[\r\n]|"\s*,\s*"(?:[^"\\]|\\.)*"\s*:\s*$/.test(
+            text.slice(cursor, match.index),
+          ))
       ) {
         fields.lastIndex = match.index + 1;
         continue;

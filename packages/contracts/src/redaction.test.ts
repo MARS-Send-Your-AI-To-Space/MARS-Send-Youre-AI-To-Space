@@ -337,6 +337,18 @@ test("shell operators after a password preserve commands but not later credentia
     expect(redactSecrets(text)).not.toContain("second");
 });
 
+test("compact diff JSON preserves settings in a second encoded string", () => {
+  const input =
+    "+" +
+    JSON.stringify({
+      before: "PASSWORD=inert",
+      after: "PASSWORD=inert\nMODE=debug",
+    });
+  const safe = input.replaceAll("inert", "[redacted]");
+  expect(redactSecrets(input)).toBe(safe);
+  expect(redactSecrets(safe)).toBe(safe);
+});
+
 test("multiline JSON preserves blank settings, diff markers and neighboring lines", () => {
   for (const marker of ["+", "-", ""]) {
     const diff = [
