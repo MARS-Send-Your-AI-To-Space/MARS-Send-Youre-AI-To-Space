@@ -348,6 +348,35 @@ anchored(
 );
 
 anchored(
+  "Go concrete value and pointer parameters resolve local methods but unrelated types do not",
+  async () => {
+    const { calls, sites } = await index({
+      "service.go":
+        "package p\ntype Service struct{}\nfunc (s Service) Run(){}",
+      "use.go": [
+        "package p",
+        "func Value(a, b Service){ a.Run(); b.Run() }",
+        "func Pointer(s *Service){ s.Run() }",
+        "func Other(s external.Service){ s.Run() }",
+        "func Generic[Service any](s Service){ s.Run() }",
+        "func Dynamic(s any){ s.Run() }",
+        "func Nested(s Service){ if s := other(); s != nil { s.Run() } }",
+      ].join("\n"),
+    });
+    expect(calls).toEqual([
+      "Pointer → Run @ use.go:3",
+      "Value → Run @ use.go:2",
+    ]);
+    expect(sites("service.go", "Run")).toEqual([
+      "service.go:3:18 definition",
+      "use.go:2:29 call",
+      "use.go:2:38 call",
+      "use.go:3:29 call",
+    ]);
+  },
+);
+
+anchored(
   "Go calls from methods resolve by receiver type, not selector spelling",
   async () => {
     const { calls, sites } = await index({

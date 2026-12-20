@@ -4,13 +4,10 @@ import type { CallIndex, CallOwner, CallSource } from "./call-index";
 import type { GraphNode } from "./schema";
 import { children, parsedFiles } from "./syntax";
 
-function receiver(method: SyntaxNode) {
-  const param = method.getChild("Parameters")?.getChild("Parameter");
-  const value = param?.getChild("PointerType") ?? param;
-  return {
-    name: param?.getChild("DefName"),
-    type: (value?.getChild("ParameterizedType") ?? value)?.getChild("TypeName"),
-  };
+function parameterType(param: SyntaxNode | null | undefined) {
+  if (!param || param.getChild("...")) return;
+  const value = param.getChild("PointerType") ?? param;
+  return (value.getChild("ParameterizedType") ?? value).getChild("TypeName");
 }
 
 function isCall(name: SyntaxNode) {
@@ -52,7 +49,9 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         if (!name || !fn.getChild("Block")) continue;
         const label = text(name);
         if (label === "_" || (!method && label === "init")) continue;
-        const type = method ? receiver(fn).type : undefined;
+        const type = method
+          ? parameterType(fn.getChild("Parameters")?.getChild("Parameter"))
+          : undefined;
         if (method && !type) continue;
         const key = type ? `${text(type)}.${label}` : label;
         const entry = graph.define(file, label, name.from);
@@ -68,7 +67,7 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
 
   for (const { file, root, text, names, owners } of units) {
     graph.check();
-    // A local binding hides a package name. Only a declared receiver also gives us a known selector type.
+    // Local bindings hide package names, but declared concrete types allow method resolution.
     const visit = (
       node: SyntaxNode,
       owner: CallOwner,
@@ -81,20 +80,20 @@ export function indexGo(files: CallSource[], graph: CallIndex) {
         case "FunctionLiteral":
           owner = owners.get(node.from);
           locals = new Map(locals);
-          for (const args of node.getChildren("Parameters"))
-            for (const param of args.getChildren("Parameter"))
-              for (const name of param.getChildren("DefName"))
-                locals.set(text(name), undefined);
           for (const param of node
             .getChild("TypeParams")
             ?.getChildren("TypeParam") ?? []) {
             const name = param.getChild("TypeName");
             if (name) locals.set(text(name), undefined);
           }
-          if (node.name === "MethodDecl") {
-            const { name, type } = receiver(node);
-            if (name && type) locals.set(text(name), text(type));
-          }
+          for (const args of node.getChildren("Parameters"))
+            for (const param of args.getChildren("Parameter")) {
+              const type = parameterType(param);
+              const concrete =
+                type && !locals.has(text(type)) ? text(type) : undefined;
+              for (const name of param.getChildren("DefName"))
+                locals.set(text(name), concrete);
+            }
           break;
         case "ImportSpec": {
           const alias = node.getChild("DefName");
