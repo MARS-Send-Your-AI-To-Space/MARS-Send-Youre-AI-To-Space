@@ -135,6 +135,41 @@ test.each([0, 30_000])(
   },
 );
 
+test("a cached GitHub identity that expires during a request is verified again before opening the stream", async () => {
+  const tokens = { alice: "local-github-identity" };
+  let now = 0;
+  let calls = 0;
+  const github = createGitHubAuthenticator({
+    nowMs: () => now,
+    resolveTeams: () => [TEAM],
+    fetch: (async (_input: RequestInfo | URL) => {
+      calls++;
+      return Response.json({ id: 123, login: "alice" });
+    }) as typeof fetch,
+  });
+  const authenticator = {
+    async authenticate(token: string) {
+      const user = await github.authenticate(token);
+      // The cached identity was valid at header check but not at dispatch.
+      if (now === 59_999) now++;
+      return user;
+    },
+  };
+  const f = fixture({ identity: { authenticator, tokens } });
+  try {
+    const conversation_id = await createDm(f);
+    now = 59_999;
+    const stream = await f.stream("alice", [
+      { conversation_id, after_event_seq: 0 },
+    ]);
+    expect(stream.status).toBe(200);
+    expect(calls).toBe(2);
+    stream.abort();
+  } finally {
+    await f.close();
+  }
+});
+
 test("expiry discards undrained backfill before a slow reader can receive it", async () => {
   const f = fixture();
   try {

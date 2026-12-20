@@ -1065,9 +1065,10 @@ export function serveTeam(options: TeamServerOptions) {
       const auth = request.headers.get("authorization") ?? "";
       if (auth.length > MAX_AUTHORIZATION_CHARS || !auth.startsWith("Bearer "))
         return done(responseError("unauthorized"));
-      let user: Awaited<ReturnType<Authenticator["authenticate"]>>;
+      const bearer = auth.slice("Bearer ".length);
+      let user: AuthenticatedUser | null;
       try {
-        user = await authenticator.authenticate(auth.slice("Bearer ".length));
+        user = await authenticator.authenticate(bearer);
       } catch {
         return done(responseError("unavailable"));
       }
@@ -1084,9 +1085,20 @@ export function serveTeam(options: TeamServerOptions) {
         return done(responseError("invalid_request"));
       try {
         const bytes = await request.arrayBuffer();
-        if (user.isExpired?.()) return done(responseError("unauthorized"));
         if (bytes.byteLength > MAX_REQUEST_BYTES)
           return done(responseError("too_large"));
+        // A cache deadline can pass during the body read without invalidating
+        // the credential. Recheck once, never switching actors mid-request.
+        if (user.isExpired?.()) {
+          const originalId = user.user_id;
+          try {
+            user = await authenticator.authenticate(bearer);
+          } catch {
+            return done(responseError("unavailable"));
+          }
+          if (!user || user.user_id !== originalId || user.isExpired?.())
+            return done(responseError("unauthorized"));
+        }
         let raw: unknown;
         try {
           raw = JSON.parse(
