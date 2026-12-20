@@ -166,10 +166,12 @@ export interface LocalWorkspaceProvider extends ExecutionProvider {
   prepare(
     context: RequestContext,
     taskId: string,
-    combination?: {
-      baseline_sha256: string;
-      files: ReadonlyMap<string, readonly WorkspaceChange[]>;
-    },
+    seed?:
+      | { parent: WorkspaceRef }
+      | {
+          baseline_sha256: string;
+          files: ReadonlyMap<string, readonly WorkspaceChange[]>;
+        },
   ): Promise<WorkspaceRef>;
   reviewChanges(
     context: RequestContext,

@@ -7735,7 +7735,9 @@ test("combining verified candidates requires new approval and reruns their share
       };
     },
     async prepareCombined(ctx, id, combination) {
-      expect(combination?.files.get(path)).toHaveLength(1);
+      if (!combination || !("files" in combination))
+        throw new Error("Missing combination");
+      expect(combination.files.get(path)).toHaveLength(1);
       return f.workspace.prepare(ctx, id);
     },
     async exportPatch(_ctx, workspace) {

@@ -924,6 +924,7 @@ test("managed desktop delegation projects only this task's agents across cancell
     if (body.includes("mars_delegate")) {
       if (turns++ < 2) {
         const writer = turns === 1;
+        if (writer) await writeFile(join(f.source, "late.txt"), "source drift");
         return sse(
           {
             tool_calls: [
@@ -1031,6 +1032,7 @@ test("managed desktop delegation projects only this task's agents across cancell
   expect((await first.inspect(task_id, false)).context_map).toBeUndefined();
   const writer = f.launches[1];
   if (!writer) throw new Error("Missing child launch");
+  expect(await Bun.file(join(writer.cwd, "late.txt")).exists()).toBe(false);
   expect(await readFile(join(writer.cwd, "proposal.txt"), "utf8")).toBe(
     "child proposal",
   );

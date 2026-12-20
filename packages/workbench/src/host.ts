@@ -232,6 +232,11 @@ export interface WorkspaceHost extends ExecutionProvider {
   readonly checkPathPlatform?: NodeJS.Platform;
   reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
   prepareCombined?: LocalWorkspaceProvider["prepare"];
+  prepareChild?(
+    context: RequestContext,
+    taskId: string,
+    parent: WorkspaceRef,
+  ): Promise<WorkspaceRef>;
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -2117,10 +2122,8 @@ export async function createWorkbenchHost(
     )
       throw new WorkbenchError("forbidden");
     const context = internalContext(options.scope);
-    const workspace = await options.workspace.prepare(
-      context,
-      childWorkspaceTaskId(launch.child_task_id),
-    );
+    const childId = childWorkspaceTaskId(launch.child_task_id);
+    let workspace: WorkspaceRef;
     // The child starts from the coordinator's current tree, not the source
     // checkout: its proposal base is the coordinator revision it was seeded
     // from, which the review compares with the coordinator's live revision.
@@ -2140,30 +2143,40 @@ export async function createWorkbenchHost(
       },
     );
     if (recorded) {
+      workspace = await options.workspace.reopen(context, childId);
       baseRevision = recorded.base_revision;
     } else {
       const parent = await options.workspace.reopen(context, launch.task_id);
-      const changes = await options.workspace.diff(context, parent);
-      // Remove first: a case-only rename can alias its destination.
-      for (const file of changes.files) {
-        if (file.status !== "deleted") continue;
-        // A retry may have already removed this file before recording the seed.
-        await options.workspace
-          .remove(context, workspace, file.path)
-          .catch((error) => {
-            if (!(error instanceof WorkspaceNotFoundError)) throw error;
-          });
-      }
-      for (const file of changes.files) {
-        if (file.status === "deleted") continue;
-        const executable = seededExecutable(file.patch);
-        await options.workspace.write(
+      if (options.workspace.prepareChild) {
+        workspace = await options.workspace.prepareChild(
           context,
-          workspace,
-          file.path,
-          await options.workspace.read(context, parent, file.path),
-          executable === undefined ? undefined : { executable },
+          childId,
+          parent,
         );
+      } else {
+        workspace = await options.workspace.prepare(context, childId);
+        const changes = await options.workspace.diff(context, parent);
+        // Remove first: a case-only rename can alias its destination.
+        for (const file of changes.files) {
+          if (file.status !== "deleted") continue;
+          // A retry may have already removed this file before recording the seed.
+          await options.workspace
+            .remove(context, workspace, file.path)
+            .catch((error) => {
+              if (!(error instanceof WorkspaceNotFoundError)) throw error;
+            });
+        }
+        for (const file of changes.files) {
+          if (file.status === "deleted") continue;
+          const executable = seededExecutable(file.patch);
+          await options.workspace.write(
+            context,
+            workspace,
+            file.path,
+            await options.workspace.read(context, parent, file.path),
+            executable === undefined ? undefined : { executable },
+          );
+        }
       }
       baseRevision =
         parent.revision === undefined || parent.revision === null

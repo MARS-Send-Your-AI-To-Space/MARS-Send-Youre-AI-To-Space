@@ -836,7 +836,7 @@ export async function createLocalWorkspaceProvider(
 
   const provider: LocalWorkspaceProvider = {
     providerId,
-    async prepare(context, taskId, combination) {
+    async prepare(context, taskId, seed) {
       return withMutex(prepareMutex, async () => {
         assertOpen();
         verifyContext(context);
@@ -851,7 +851,7 @@ export async function createLocalWorkspaceProvider(
               meta.workspace_id === context.scope.workspace_id),
         );
         if (existing) {
-          if (combination) throw new RevisionConflictError();
+          if (seed) throw new RevisionConflictError();
           return withMutex(lockFor(existing.workspace_id), async () => {
             assertOpen();
             const current = await reloadWorkspaceMeta(existing.workspace_id);
@@ -869,16 +869,25 @@ export async function createLocalWorkspaceProvider(
         if (context.scope.workspace_id !== undefined)
           throw new WorkspaceNotFoundError();
 
-        const skippedFiles: Array<{
-          path: string;
-          reason: "symlink" | "special" | "ignored-secret" | "unsupported-name";
-        }> = [];
-        const snapshot = await snapshotTree(sourceRoot, {
-          limits,
-          extraIgnores,
-          enforceLimits: true,
-          skipped: skippedFiles,
-        });
+        const combination = seed && !("parent" in seed) ? seed : undefined;
+        // A child checkpoints the parent's exact tree as its own baseline,
+        // including empty directories. Only later child edits enter its diff.
+        const snapshot =
+          seed && "parent" in seed
+            ? await withWorkspace(context, seed.parent, async (current) => {
+                if (current.revision !== seed.parent.revision)
+                  throw new RevisionConflictError();
+                const tree = await treeSnapshot(current);
+                if (tree.digest !== current.tree_digest)
+                  throw new WorkspaceModifiedError();
+                return tree;
+              })
+            : await snapshotTree(sourceRoot, {
+                limits,
+                extraIgnores,
+                enforceLimits: true,
+                skipped: [],
+              });
         if (combination && snapshot.digest !== combination.baseline_sha256)
           throw new RevisionConflictError();
         const workspaceId = newWorkspaceId();
@@ -909,7 +918,7 @@ export async function createLocalWorkspaceProvider(
             baseline_checkpoint_id: newCheckpointId(),
             checkpoints: [],
             blob_index: {},
-            skipped: skippedFiles,
+            skipped: snapshot.skipped ?? [],
           };
           await mkdir(dirname(metaPath(rootDir, workspaceId)), {
             recursive: true,
@@ -925,7 +934,7 @@ export async function createLocalWorkspaceProvider(
             throw new IntegrityError("Baseline checkpoint id mismatch");
           }
           // Publish only after the entire selection has been reconstructed.
-          // The checkpoint above must continue to name the untouched source.
+          // A combination's checkpoint must still name the untouched source.
           if (combination) {
             const staged = await snapshotTree(stagedTree, {
               limits,
