@@ -339,6 +339,10 @@ test("compact shell arrays preserve the closing parenthesis", () => {
 });
 
 test("compact shell commands preserve adjacent command boundaries", () => {
+  for (const prefix of ["$ ", "~~~sh\n", "$ env "]) {
+    const input = prefix + "MODE=debug PASSWORD=inert npm start";
+    expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+  }
   for (const separator of [";", "&&", "||", "|", "&"]) {
     const command =
       "true" + separator + "PASSWORD=inert-value" + separator + "echo done";

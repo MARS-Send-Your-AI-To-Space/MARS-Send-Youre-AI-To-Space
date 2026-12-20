@@ -228,7 +228,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       enclosing = !!quote;
       assignment =
         !enclosing &&
-        /^[ \t]*(?:\$[ \t]+)?(?:(?:export|env|local|readonly)[ \t]+)?[a-zA-Z_]\w*=$/.test(
+        /^[ \t]*(?:\$[ \t]+)?(?:(?:export|env|local|readonly)[ \t]+)?(?:[a-zA-Z_]\w*=[\w./:@+-]*[ \t]+)*[a-zA-Z_]\w*=$/.test(
           text.slice(commandStart, start),
         );
     }
