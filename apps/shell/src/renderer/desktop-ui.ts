@@ -18,6 +18,7 @@ import type { AccountApi } from "../shared/accounts";
 import type {
   AssistantApi,
   AssistantProviderInfo,
+  AssistantResult,
   AssistantSession,
 } from "../shared/assistant";
 import { desktopBuild, desktopVersion } from "../shared/build-info";
@@ -41,6 +42,7 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { showChatComparison } from "./chat-comparison";
 import {
   type Bot,
   botDashboard,
@@ -194,6 +196,7 @@ export function createDesktopUI(host: DesktopHost) {
       }
       if (cloud?.phase === "connected") lastSync = Date.now();
       if (cloud?.forks?.length) {
+        closeComparison();
         chatRevision++;
         for (const { from, to } of cloud.forks) {
           const local = data.sessions.find((s) => s.id === from);
@@ -627,6 +630,46 @@ export function createDesktopUI(host: DesktopHost) {
       .sort((a, b) => b.time - a.time)
       .filter((s) => s.title.toLowerCase().includes(search.toLowerCase()));
   }
+  function applyChatHistory(r: Extract<AssistantResult, { ok: true }>) {
+    configured = r.configured;
+    configuredProviders = r.configuredProviders ?? [];
+    if (activeProvider?.id !== r.activeProvider?.id) chatConsent = false;
+    activeProvider = r.activeProvider;
+    if (
+      doc.querySelector("dialog.chat-comparison[open]") &&
+      (chatWorkspace !== r.workspace ||
+        JSON.stringify(chats) !== JSON.stringify(r.sessions))
+    ) {
+      closeComparison();
+      chatConsent = false;
+      chatCards.clear();
+      notice =
+        "Chat history changed. Compare the updated chats before opening.";
+    }
+    chats = r.sessions;
+    chatWorkspace = r.workspace;
+  }
+  async function openComparedChat(id: string, dialog: HTMLDialogElement) {
+    // An ID can survive a history replacement between polling ticks.
+    const revision = ++chatRevision;
+    const result = await host.marsAssistant
+      ?.request({ action: "load" })
+      .catch(() => undefined);
+    if (!dialog.open || disposed || revision !== chatRevision) return;
+    if (!result?.ok) {
+      dialog.close();
+      notice = "Could not verify chat history. Try comparing again.";
+      render();
+      return;
+    }
+    applyChatHistory(result);
+    if (!dialog.open) {
+      render();
+      return;
+    }
+    dialog.close();
+    openSession(id);
+  }
   async function refresh() {
     if (refreshing || disposed) return;
     refreshing = true;
@@ -673,6 +716,9 @@ export function createDesktopUI(host: DesktopHost) {
           // Key/model updates reconnect the same project: keep its in-progress prompt.
           // Only an actual scope change may clear a selected session or unsaved draft.
           if (connectedScope && connectedScope !== scope) {
+            closeComparison();
+            chats = [];
+            chatWorkspace = undefined;
             sessionId = undefined;
             draft = "";
             mode = "task";
@@ -712,14 +758,8 @@ export function createDesktopUI(host: DesktopHost) {
           revision !== chatRevision
         )
           return;
-        if (r.ok) {
-          configured = r.configured;
-          configuredProviders = r.configuredProviders ?? [];
-          if (activeProvider?.id !== r.activeProvider?.id) chatConsent = false;
-          activeProvider = r.activeProvider;
-          chats = r.sessions;
-          chatWorkspace = r.workspace;
-        } else if (initialLoad) notice = r.error;
+        if (r.ok) applyChatHistory(r);
+        else if (initialLoad) notice = r.error;
       }
     } catch {
       if (generation === workspaceGeneration) workbenchAvailable = false;
@@ -3885,6 +3925,11 @@ export function createDesktopUI(host: DesktopHost) {
       if (status.isConnected) status.textContent = reportError(error);
     }
   }
+  function closeComparison() {
+    doc
+      .querySelector<HTMLDialogElement>("dialog.chat-comparison[open]")
+      ?.close();
+  }
   function sessionsPage() {
     const list = currentSessions();
     const input = el("input", {
@@ -3924,7 +3969,33 @@ export function createDesktopUI(host: DesktopHost) {
             tasks,
             available: workbenchAvailable,
           }) as unknown as HTMLElement),
-      input,
+      !selectedBotId && chats.length > 1
+        ? el(
+            "div",
+            { class: "comparison-search" },
+            input,
+            button(
+              "Compare chats",
+              () => {
+                if (busy || chats.length < 2) return;
+                showChatComparison(
+                  doc,
+                  chats.map((c) => ({
+                    ...c,
+                    title:
+                      data.sessions.find((s) => s.id === c.id)?.title ??
+                      c.title,
+                  })),
+                  openComparedChat,
+                  sessionId,
+                );
+              },
+              "button",
+              "split",
+              busy,
+            ),
+          )
+        : input,
       !selectedBotId && cloud?.tasks?.length
         ? el(
             "section",
@@ -4911,6 +4982,7 @@ export function createDesktopUI(host: DesktopHost) {
     });
   host.marsAssistant?.onWorkbenchChanged?.(() => {
     stash();
+    closeComparison();
     workspaceGeneration++;
     doc
       .querySelector(".modal-overlay:has(.bot-composer, .folder-dialog)")
@@ -4948,6 +5020,7 @@ export function createDesktopUI(host: DesktopHost) {
   const timer = setInterval(() => {
     if (!busy && !doc.querySelector(".modal-overlay")) {
       void refresh();
+      if (doc.querySelector("dialog.chat-comparison[open]")) return;
       if (
         cloud?.phase === "connected" &&
         Date.now() - lastSync >= 30000 &&
@@ -4957,6 +5030,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
   }, 5000);
   const dispose = () => {
+    closeComparison();
     disposed = true;
     clearInterval(timer);
     stopExtensions?.();

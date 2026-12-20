@@ -1426,6 +1426,100 @@ pre {
   font-size: 12px;
   padding: 9px 11px;
 }
+.comparison-search,
+.chat-comparison header,
+.comparison-nav,
+.comparison-pair > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.comparison-search {
+  margin-bottom: 24px;
+}
+.comparison-search .page-search {
+  margin: 0;
+  min-width: 0;
+}
+.chat-comparison {
+  width: min(1050px, 94vw);
+  height: min(760px, 90vh);
+  background: var(--pageBg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+.chat-comparison[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.chat-comparison::backdrop {
+  background: #15151d48;
+  backdrop-filter: blur(2px);
+}
+.chat-comparison header,
+.comparison-pair > div {
+  justify-content: space-between;
+}
+.comparison-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.comparison-pair select {
+  flex: 1;
+  min-width: 0;
+  background: var(--infoBg);
+  border: 1px solid var(--borderStrong);
+  padding: 7px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.comparison-nav [role="status"] {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.comparison-transcript {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.comparison-transcript .comparison-pair {
+  gap: 0;
+  border-bottom: 1px solid var(--border);
+}
+.comparison-transcript article {
+  padding: 14px 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.comparison-transcript article + article {
+  border-left: 1px solid var(--border);
+}
+.comparison-transcript strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.comparison-transcript .changed {
+  background: var(--infoBg);
+}
+.comparison-transcript .current {
+  box-shadow: inset 3px 0 var(--blue);
+}
+.comparison-transcript mark {
+  background: var(--orangeSoft);
+  color: var(--warning);
+}
+.comparison-transcript article + article mark {
+  background: var(--greenSoft);
+  color: var(--success);
+}
 .local-session-row {
   display: flex;
   align-items: center;
