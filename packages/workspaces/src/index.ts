@@ -7,6 +7,9 @@ export {
   isSecret,
   resolveSafePath,
   validateRelativePath,
+  workspaceExclusionMatcher,
+  workspacePathKey,
+  workspacePathsOverlap,
 } from "./paths";
 export { createLocalWorkspaceProvider } from "./provider";
 export type { ResolvedDockerConfig } from "./sandbox";

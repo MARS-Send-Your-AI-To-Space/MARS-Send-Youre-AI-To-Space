@@ -225,6 +225,8 @@ export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 
 export interface WorkspaceHost extends ExecutionProvider {
   patch?: Pick<LocalWorkspaceProvider, "inspect" | "commitPatch">;
+  /** Path semantics of the disposable check copy; defaults to the local host. */
+  readonly checkPathPlatform?: NodeJS.Platform;
   reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
   prepareCombined?: LocalWorkspaceProvider["prepare"];
   search?: LocalWorkspaceProvider["search"];

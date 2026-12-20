@@ -10,6 +10,7 @@ export function workspaceHost(
   canExecute: boolean,
 ): WorkspaceHost {
   return {
+    checkPathPlatform: "serverInfo" in provider ? "linux" : process.platform,
     prepare: provider.prepare.bind(provider),
     read: provider.read.bind(provider),
     patch: {
