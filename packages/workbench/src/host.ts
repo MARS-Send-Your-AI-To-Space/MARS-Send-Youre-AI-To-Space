@@ -64,7 +64,7 @@ import {
   selectEditFormat,
   selectExecutionModel,
 } from "@mars/execution";
-import { typeScriptCallGraph } from "@mars/knowledge-graph";
+import { localCallGraph } from "@mars/knowledge-graph";
 import type { StatusReport } from "@mars/memory-vault";
 import type { ModelProviderRegistry } from "@mars/providers";
 import {
@@ -330,6 +330,7 @@ export interface WorkbenchHostOptions {
   watch?: WorkbenchWatch;
   /** Host-owned derived code knowledge graph; tools and launch summaries are bound per task. */
   knowledgeGraph?: WorkbenchKnowledgeGraph;
+  localCodeGraph?: boolean;
   localTypeScriptGraph?: boolean;
   /** Repository conventions (instruction files, skill folders, hooks, slash commands, apply_patch). */
   conventions?: WorkbenchConventions;
@@ -3306,7 +3307,11 @@ export async function createWorkbenchHost(
             text: memoryText,
             omitted_entries: launch.memory.omitted_entries,
           };
-        if (options.knowledgeGraph || options.localTypeScriptGraph) {
+        if (
+          options.knowledgeGraph ||
+          options.localCodeGraph ||
+          options.localTypeScriptGraph
+        ) {
           try {
             const workspace = await options.workspace.reopen(context, taskId);
             if (
@@ -3327,7 +3332,10 @@ export async function createWorkbenchHost(
             );
             const found = options.knowledgeGraph
               ? await options.knowledgeGraph.lookup(binding)
-              : await typeScriptCallGraph(binding);
+              : await localCallGraph(
+                  binding,
+                  options.localCodeGraph ? "calls" : "typescript",
+                );
             if (found.status !== "ready") contextMap.graph.state = found.status;
             if (found.status === "ready") {
               const graph = found.artifact;
@@ -3352,19 +3360,31 @@ export async function createWorkbenchHost(
               const edges = graph.edges.filter(
                 (edge) => ids.has(edge.source) && ids.has(edge.target),
               );
-              const typescript = "typescript_files" in graph;
+              const local = "rename" in graph;
               contextMap.graph = {
                 state: "ready",
                 revision: publicText(graph.workspace.revision),
-                ...(typescript
-                  ? { typescript_files: graph.typescript_files }
+                ...(local
+                  ? {
+                      typescript_files: graph.typescript_files,
+                      javascript_files: graph.javascript_files,
+                      python_files: graph.python_files,
+                      go_files: graph.go_files,
+                      rename: {
+                        files: graph.rename.files.map(publicText),
+                        sites: graph.rename.sites.flatMap((site) => {
+                          const target = ids.get(site.target);
+                          return target ? [{ ...site, target }] : [];
+                        }),
+                      },
+                    }
                   : {}),
                 nodes: nodes.map(
                   ({ id, label, kind, source_file, source_location }) => ({
                     id: ids.get(id) ?? "",
                     label: publicText(label),
                     kind,
-                    ...(typescript && source_location
+                    ...(local && source_location
                       ? { line: Number(source_location) }
                       : {}),
                     source_file:
@@ -3385,7 +3405,7 @@ export async function createWorkbenchHost(
                       target: ids.get(target) ?? "",
                       relation: publicText(relation),
                       confidence,
-                      ...(typescript && source_location
+                      ...(local && source_location
                         ? { line: Number(source_location) }
                         : {}),
                     }),

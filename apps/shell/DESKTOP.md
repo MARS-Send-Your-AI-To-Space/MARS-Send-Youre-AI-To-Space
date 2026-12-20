@@ -83,14 +83,22 @@ checks the registered repository's committed HEAD again, ignoring unsaved
 and staged edits. It never replaces the original quote.
 
 **Knowledge.** On Linux with anchored procfs reads, the bundled local workbench
-indexes the selected read-approved session's TypeScript workspace in memory.
+indexes TypeScript, JavaScript, Python and Go in the selected read-approved
+session's workspace in memory.
 Select a function to see direct callers and possible impact up to three hops.
+Open **Rename preview**, enter a new name and choose **Preview** to see each
+indexed change by file, line and column. Repeated uses appear separately even
+when they share a caller. This does not change files or check for name clashes.
 The view refreshes when it sees a newer task revision; use **Re-index** for
 intermediate edits. Unsaved editor buffers and the original checkout are not
-the task workspace. The index covers named functions and const functions,
-including relative imports, not methods, dynamic dispatch or tsconfig aliases.
-It reads up to 80 files (128 KiB each, 1 MiB total) and shows up to 180 nodes
-and 360 relationships. No project code runs or leaves the device.
+the task workspace. The index follows named and const functions with relative
+imports in TypeScript/JavaScript, Python functions with local imports and
+direct class references, and Go package functions and receiver methods within
+the same directory.
+Dynamic dispatch, external packages and custom import paths can be missed.
+It reads up to 80 files (128 KiB each, 1 MiB total) and shows up to 180 nodes,
+360 relationships and 4,096 rename locations across the index. A partial
+index warns of omitted evidence. No project code runs or leaves the device.
 
 To use a Graphify graph instead, set `MARS_DESKTOP_GRAPHIFY_WRAPPER` to the absolute
 path of an operator-installed, OS-sandboxed wrapper for the pinned graphify

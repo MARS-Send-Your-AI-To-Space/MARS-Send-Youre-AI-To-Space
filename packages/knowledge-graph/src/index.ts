@@ -17,6 +17,7 @@ export {
   resolveNodes,
   summarize,
 } from "./graph";
+export { localCallGraph, typeScriptCallGraph } from "./local-calls";
 export type {
   GraphBuildRecord,
   GraphCommunity,
@@ -47,4 +48,3 @@ export {
   KNOWLEDGE_GRAPH_ARTIFACT_KIND,
   normalizeGraph,
 } from "./service";
-export { typeScriptCallGraph } from "./typescript-calls";
