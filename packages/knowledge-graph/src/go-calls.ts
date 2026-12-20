@@ -4,9 +4,16 @@ import type { CallIndex, CallOwner, CallSource } from "./call-index";
 import type { GraphNode } from "./schema";
 import { children, parsedFiles } from "./syntax";
 
+function ungroupType(node: SyntaxNode): SyntaxNode {
+  const inner = node.getChild("ParenthesizedType");
+  return inner ? ungroupType(inner) : node;
+}
+
 function parameterType(param: SyntaxNode | null | undefined) {
   if (!param || param.getChild("...")) return;
-  const value = param.getChild("PointerType") ?? param;
+  const type = ungroupType(param);
+  const pointer = type.getChild("PointerType");
+  const value = pointer ? ungroupType(pointer) : type;
   return value.getChild("ParameterizedType") ?? value;
 }
 

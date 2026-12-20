@@ -425,23 +425,36 @@ anchored(
         "package p",
         "func Apply(s Service, u interface{ Run() }){",
         " switch s := u.(type) {",
-        " case Writer: s.Run()",
-        " case *Service: s.Run()",
+        " case (Writer): s.Run()",
+        " case (*(Service)): s.Run()",
         " case Service, *Writer: s.Run()",
         " default: s.Run()",
         " }",
         " s.Run()",
         "}",
+        "func Bare(u any){",
+        " switch s := u.(type) {",
+        " case Writer: s.Run()",
+        " case *Service: s.Run()",
+        " }",
+        "}",
       ].join("\n"),
     });
-    expect(calls).toEqual(["Apply → Run @ use.go:4", "Apply → Run @ use.go:5"]);
+    expect(calls).toEqual([
+      "Apply → Run @ use.go:4",
+      "Apply → Run @ use.go:5",
+      "Bare → Run @ use.go:13",
+      "Bare → Run @ use.go:14",
+    ]);
     expect(sites("service.go", "Run")).toEqual([
       "service.go:3:18 definition",
-      "use.go:5:19 call",
+      "use.go:14:19 call",
+      "use.go:5:23 call",
       "use.go:9:4 call",
     ]);
     expect(sites("writer.go", "Run")).toEqual([
-      "use.go:4:17 call",
+      "use.go:13:17 call",
+      "use.go:4:19 call",
       "writer.go:3:17 definition",
     ]);
   },
