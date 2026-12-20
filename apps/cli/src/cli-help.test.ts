@@ -84,6 +84,7 @@ test("nested help never requires credentials, opens stores or starts a job", () 
     "datasets build",
     "vault import",
     "commands expand",
+    "commands --source directory list",
     "team serve",
     "evolution live-smoke",
     "specialists evaluate",
@@ -96,6 +97,23 @@ test("nested help never requires credentials, opens stores or starts a job", () 
     expect(result.stdout).toContain(path.split(" ").at(-1) as string);
   }
 }, 30000);
+
+test("help rejects unknown subcommands before opening state", () => {
+  for (const path of [
+    "specialists evalute --help",
+    "help bench learing",
+    "models --trust-project ls -h",
+    "commands --source directory lst --help",
+    "memory proposals accepet --help",
+    "help team grnt",
+  ]) {
+    const result = cli(...path.split(" "));
+    expect(result.exit, path).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Unknown");
+    expect(result.stderr).toContain("--help' for usage.");
+  }
+});
 
 test("usage failures are actionable on stderr only, with no private values", () => {
   const errors = [];

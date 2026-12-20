@@ -77,6 +77,26 @@ export const MCP_USAGE = [
   "  If using a credential with explicit permissions, include --permission credential.use:<ref>.",
 ].join("\n");
 
+export const SKILL_COMMANDS: Record<string, number> = {
+  list: 0,
+  show: 1,
+  versions: 1,
+  "restore-version": 2,
+  pin: 1,
+  unpin: 1,
+  archive: 1,
+  restore: 1,
+  proposals: 0,
+  gate: 1,
+  gates: 1,
+  trials: 1,
+  report: 0,
+  accept: 1,
+  reject: 1,
+  undo: 1,
+  curate: 0,
+};
+
 export const SKILLS_USAGE = [
   "Usage: mars skills <command> [ARGS] [--state PRIVATE_DIR] [--source DIR] [--project ID] [--actor ID] [--json]",
   "  list [--all]                          live store skills, repository skills with lock provenance, and the store revision",

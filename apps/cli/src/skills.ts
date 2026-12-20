@@ -22,31 +22,12 @@ import {
 } from "@mars/skills";
 import { parseArgs } from "./cli-args";
 import { CliUsageError, unknownCommand } from "./cli-errors";
-import { SKILLS_USAGE } from "./usage";
+import { SKILL_COMMANDS as COMMANDS, SKILLS_USAGE } from "./usage";
 import { resolveWorkbenchLocation } from "./workbench-location";
 export { SKILLS_USAGE };
 
 export class SkillsUsageError extends CliUsageError {}
 
-const COMMANDS: Record<string, number> = {
-  list: 0,
-  show: 1,
-  versions: 1,
-  "restore-version": 2,
-  pin: 1,
-  unpin: 1,
-  archive: 1,
-  restore: 1,
-  proposals: 0,
-  gate: 1,
-  gates: 1,
-  trials: 1,
-  report: 0,
-  accept: 1,
-  reject: 1,
-  undo: 1,
-  curate: 0,
-};
 const STATUSES = ["pending", "accepted", "rejected"] as const;
 
 function renderSkill(skill: SkillRecord): string {

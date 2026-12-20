@@ -28,6 +28,41 @@ const commands = {
 type Command = keyof typeof commands;
 const commandList = `Commands: ${Object.keys(commands).join(", ")}.`;
 
+const subcommands: Partial<Record<Command, string[]>> = {
+  models: ["list", "providers", "add-provider", "add", "discover", "test"],
+  commands: ["list", "expand"],
+  vault: ["export", "import", "status"],
+  mcp: ["list", "review", "reapprove", "approve", "revoke", "test"],
+  memory: ["proposals"],
+  skills: Object.keys(usage.SKILL_COMMANDS),
+  team: [
+    "serve",
+    "enable",
+    "disable",
+    "stats",
+    "export",
+    "import",
+    "revoke",
+    "readmit",
+    "grant",
+    "rotate-tokens",
+  ],
+  evolution: [
+    "demo",
+    "live-smoke",
+    "status",
+    "lineage",
+    "metrics",
+    "verify",
+    "champion",
+    "history",
+    "rollback",
+  ],
+  datasets: ["build"],
+  specialists: ["evaluate"],
+  bench: ["edit-formats", "learning"],
+};
+
 const rootHelp = [
   "Usage: mars <command> [options]",
   "       bun apps/cli/src/main.ts <command> [options]",
@@ -49,6 +84,37 @@ export function isCommand(name: string | undefined): name is Command {
 
 function helpFlag(arg: string | undefined) {
   return arg === "--help" || arg === "-h";
+}
+
+function helpSubcommand(topic: Command, args: string[]) {
+  const names = subcommands[topic];
+  if (!names) return;
+  let index = 0;
+  // Skip group-level options, not arguments belonging to the subcommand.
+  while (index < args.length) {
+    const arg = args[index];
+    if (topic === "commands" && arg === "--source") index += 2;
+    else if (
+      (topic === "commands" && arg?.startsWith("--source=")) ||
+      (topic === "models" && arg === "--trust-project")
+    )
+      index++;
+    else break;
+  }
+  const name = args[index];
+  if (!name || name.startsWith("-") || name === "help") return;
+  if (!names.includes(name))
+    throw new CliUsageError(unknownCommand(name, topic));
+  if (topic === "memory") {
+    const action = args[index + 1];
+    if (
+      action &&
+      !action.startsWith("-") &&
+      !["list", "accept", "reject", "revert", "help"].includes(action)
+    )
+      throw new CliUsageError(unknownCommand(action, "memory proposals"));
+  }
+  return name;
 }
 
 /** Resolve informational requests before importing any runtime or opening project state. */
@@ -75,7 +141,8 @@ export function helpOutput(
     options.some(helpFlag) ||
     (options[0] === "help" && topic !== "render" && topic !== "session")
   ) {
-    if (topic === "bench" && options[0] === "learning")
+    const name = helpSubcommand(topic, options);
+    if (topic === "bench" && name === "learning")
       return usage.LEARNING_BENCH_USAGE;
     return commands[topic][1];
   }
