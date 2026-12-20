@@ -21,10 +21,8 @@ const pendingCredential = new RegExp(
 export function hasCredentialContext(prefix: string) {
   return pendingCredential.test(prefix);
 }
-// A credential may wrap to the next line, but not into another setting.
-const notNextSetting = String.raw`(?![ \t]*[\r\n]\s*(?:export[ \t]+)?[a-z_][\w.-]*[ \t]*(?:=[ \t]*[^=\s]|:[ \t]))`;
 const assignment = new RegExp(
-  String.raw`((?:(?:\b|_)(?!cookie:)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}${notNextSetting}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
+  String.raw`((?:(?:\b|_)(?!cookie:)${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
 const negatedStatus =
@@ -65,16 +63,32 @@ function maskAssignments(text: string) {
     if (boundary >= 0) return closing + between.slice(boundary);
     return closing || (end < text.length ? " " : "");
   }
-  for (const match of text.matchAll(assignment)) {
+  const fields = new RegExp(assignment);
+  for (let match = fields.exec(text); match; match = fields.exec(text)) {
     const [raw, prefix, value] = match;
     if (!prefix || !value) continue;
     out += gap(match.index);
     cursor = match.index + raw.length;
     tailBoundary = undefined;
+    // Recognize a new environment assignment or typed mapping entry.
+    // Free text after a label may itself be a wrapped password.
+    const next = match.index + prefix.length;
     if (
-      prefix.includes(":") &&
-      negatedStatus.test(text.slice(match.index + prefix.length))
+      (/=[ \t]*\r?\n$/.test(prefix) &&
+        /^(?:export[ \t]+)?[A-Z_][A-Z0-9_]*[ \t]*=[ \t]*[^=\s]/.test(
+          text.slice(next),
+        )) ||
+      (/:[ \t]*\r?\n[ \t]*$/.test(prefix) &&
+        /^[a-z_][\w.-]*:[ \t]+(?:\d+|true|false|null)[ \t]*(?:\r?\n|$)/i.test(
+          text.slice(next),
+        ))
     ) {
+      out += prefix;
+      fields.lastIndex = next;
+      cursor = next;
+      continue;
+    }
+    if (prefix.includes(":") && negatedStatus.test(text.slice(next))) {
       out += raw;
       continue;
     }
@@ -83,7 +97,7 @@ function maskAssignments(text: string) {
     if (
       !quote &&
       value !== MASK &&
-      /(?:password|passwd)[*_]{0,2}\s*:/i.test(prefix)
+      /(?:password|passwd)[*_]{0,2}\s*(?::|=[ \t]*[\r\n])/i.test(prefix)
     ) {
       // Punctuation alone cannot end a plain-text passphrase. A closing
       // delimiter is meaningful only within a mapping or quoted example.

@@ -551,6 +551,8 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("passphrase: multiple words with secret-canary"),
         ...turn("DB_PASSWORD=punctuation,part-canary"),
         ...turn("Password: <angle-canary>"),
+        ...turn("Password:\n  example=wrapped-canary"),
+        ...turn("PASSWORD=\nwrapped=fixture-canary"),
         ...turn("`Password: example} opaque-canary`"),
       ],
     };

@@ -83,6 +83,16 @@ test("an empty credential does not consume the next setting", () => {
     "PASSWORD=\nTOKEN=[redacted]\nMODE=debug",
   );
   expect(redactSecrets("Password:\n  fixture-canary")).not.toContain("canary");
+  for (const wrapped of [
+    "Password:\n  p4ss=wrapped-canary",
+    "Password:\n  example: wrapped-canary",
+    "Password:\nMODE=wrapped-canary",
+    "PASSWORD=\nwrapped=fixture-canary",
+    "PASSWORD=\n  MODE=wrapped-canary",
+    "PASSWORD=\nwrapped: fixture-canary",
+  ]) {
+    expect(redactSecrets(wrapped)).not.toContain("canary");
+  }
 });
 
 test("complete cookie headers and PEM blocks are scrubbed before field matching", () => {
