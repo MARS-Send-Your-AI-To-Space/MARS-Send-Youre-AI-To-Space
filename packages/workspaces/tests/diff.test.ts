@@ -66,7 +66,7 @@ test("separate local edits in large files don't inherit the whole-file patch's o
   const base = Array.from({ length: 2000 }, (_, i) => `row ${i}\n`).join("");
   const left = changes(
     base,
-    base.replace("row 1\n", "left\n").replace("row 8\n", "skip\n"),
+    base.replace("row 1\n", "left\n").replace("row 1900\n", "skip\n"),
   );
   const right = changes(base, base.replace("row 1800\n", "right\n"));
   expect(left).toHaveLength(2);

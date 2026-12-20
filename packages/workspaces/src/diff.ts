@@ -1,4 +1,5 @@
 import type { WorkspaceChange } from "@mars/contracts";
+import { diffLines } from "@oh-my-pi/pi-natives";
 import { compareStrings, type TreeFile } from "./tree";
 import type { WorkspaceDiff, WorkspaceDiffFile } from "./types";
 
@@ -102,13 +103,12 @@ function makePatch(
   const newLines = splitLines(newText);
   out.push(`--- ${status === "added" ? "/dev/null" : `a/${path}`}\n`);
   out.push(`+++ ${status === "deleted" ? "/dev/null" : `b/${path}`}\n`);
-  const wholeFile =
+  const edits =
     oldData.byteLength > 1024 * 1024 ||
     newData.byteLength > 1024 * 1024 ||
-    oldLines.length * newLines.length > 1_000_000;
-  const edits = wholeFile
-    ? wholeFileEdits(oldLines, newLines)
-    : lcsEdits(oldLines, newLines);
+    oldLines.length * newLines.length > 1_000_000
+      ? wholeFileEdits(oldLines, newLines)
+      : lcsEdits(oldLines, newLines);
   if (changes) {
     if (status !== "modified") {
       changes.push({
@@ -131,61 +131,38 @@ function makePatch(
           after: "",
           executable: newFile?.mode === 493,
         });
-      // The canonical patch replaces large files wholesale. Don't count the
-      // unchanged prefix/suffix as conflicts or change existing patch hashes.
-      const selection = wholeFile
-        ? trimmedEdits(oldLines, newLines)
-        : { edits, offset: 0 };
+      // Keep the canonical patch (including whole-file fallbacks) stable.
+      // Native line runs preserve terminators and split distant edits without
+      // allocating an LCS table for the entire file.
+      let offset = 0;
       let run: WorkspaceChange | undefined;
-      for (const edit of selection.edits) {
-        if (edit.kind === "equal") {
+      for (const edit of diffLines(oldText, newText)) {
+        if (!edit.removed && !edit.added) {
           run = undefined;
+          offset += edit.count;
           continue;
         }
         if (!run) {
           run = {
             path,
             kind: "modified",
-            start: selection.offset + edit.oldIndex,
-            end: selection.offset + edit.oldIndex,
+            start: offset,
+            end: offset,
             before: "",
             after: "",
           };
           changes.push(run);
         }
-        if (edit.kind === "delete") {
-          run.end++;
-          run.before += edit.oldLine;
-        } else run.after += edit.newLine;
+        if (edit.removed) {
+          offset += edit.count;
+          run.end = offset;
+          run.before += edit.value;
+        } else run.after += edit.value;
       }
     }
   }
   out.push(renderHunks(edits));
   return out.join("");
-}
-
-function trimmedEdits(before: TextLine[], after: TextLine[]) {
-  let offset = 0;
-  let end = before.length;
-  let nextEnd = after.length;
-  const equal = (a: TextLine | undefined, b: TextLine | undefined) =>
-    a && b && sameLine(a, b);
-  while (equal(before[offset], after[offset])) offset++;
-  while (
-    end > offset &&
-    nextEnd > offset &&
-    equal(before[end - 1], after[nextEnd - 1])
-  ) {
-    end--;
-    nextEnd--;
-  }
-  const oldLines = before.slice(offset, end);
-  const newLines = after.slice(offset, nextEnd);
-  const edits =
-    (oldLines.length + 1) * (newLines.length + 1) <= 1_000_000
-      ? lcsEdits(oldLines, newLines)
-      : wholeFileEdits(oldLines, newLines);
-  return { edits, offset };
 }
 
 // `ignoreBOM` keeps a leading U+FEFF in the decoded text, so adding or
