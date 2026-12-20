@@ -66,10 +66,10 @@ export class SeekBudgetExceededError extends Error {
 
 export class AmbiguousMatchError extends Error {}
 
-// Keep quoted strings and unquoted mapping values out of the spacing pass.
+// Stop before possible strings, regex literals or unquoted mapping values.
 function foldSpacing(text: string): string {
   const line = normalisePunctuation(text);
-  const boundary = line.search(/["'`:]/);
+  const boundary = line.search(line.startsWith("//") ? /["'`:]/ : /["'`:/]/);
   const end = boundary < 0 ? line.length : boundary;
   let prefix = line.slice(0, end).replace(/[ \t]+/g, " ");
   const declaration = /^(?:const|let|var) /.test(prefix);
