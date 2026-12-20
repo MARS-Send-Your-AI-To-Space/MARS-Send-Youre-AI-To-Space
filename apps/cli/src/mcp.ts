@@ -514,6 +514,7 @@ async function handleReapprove(
     if (!authorization)
       throw new CliUsageError(
         "No active old approval. Use mars mcp review to register this server again.",
+        1,
       );
     config.transport.launch = await migrationLayout(
       config.transport,
