@@ -26,13 +26,22 @@ export function renderLearningReport(report: LearningReport): string {
     "",
     `Suite: \`${report.suite.split_id}\` (\`${report.suite.sha256}\`). Run seed: \`${report.job_seed}\`.`,
     "",
-    `Planning target: ${power.minimum_complete_pairs} complete task pairs (80% power at a 16 percentage point lift under the assumed paired sign-test model). Planned tasks: ${report.tasks.length}. Complete pairs: ${paired.pairs}. **${paired.underpowered ? "Underpowered: exploratory only." : "Meets planned complete-pair count."}**`,
+    `Planning target: ${power.minimum_complete_pairs} complete task pairs (80% power at a 16 percentage point lift under the assumed paired sign-test model). Planned tasks: ${report.suite.tasks.length}. Repeats per task: ${report.policy.repeats}. Complete pairs: ${paired.pairs}. **${paired.underpowered ? "Underpowered: exploratory only." : "Meets planned complete-pair count."}**`,
     "",
-    "| Arm | Verified / eligible | Solve rate (Wilson 95% CI) | Metered USD / verified solve | Median / p90 ms to verified patch |",
-    "| --- | ---: | ---: | ---: | ---: |",
+    "A task passes on a strict majority of verified repeats. Mixed results are unstable. A terminal provider failure excludes the task for that arm and the pair from paired and routing analysis. Repeats never increase the independent task count.",
+    "",
+    "| Arm | Passed / complete tasks | Task pass rate (Wilson 95% CI) | Unstable tasks |",
+    "| --- | ---: | ---: | ---: |",
+    ...Object.entries(report.arms).map(
+      ([arm, { tasks }]) =>
+        `| ${arm} | ${tasks.passed} / ${tasks.complete} | ${pct(tasks.pass_rate)} ${ci(tasks.wilson_95)} | ${tasks.unstable} |`,
+    ),
+    "",
+    "| Arm | Verified / eligible attempts | Solve rate | Total metered USD | Metered USD / verified solve | Total ms | Median / p90 ms to verified patch |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...Object.entries(report.arms).map(
       ([arm, stats]) =>
-        `| ${arm} | ${stats.solved} / ${stats.eligible} | ${pct(stats.solve_rate)} ${ci(stats.wilson_95)} | ${value(stats.metered_cost_per_verified_solve_usd)} | ${value(stats.median_time_to_verified_patch_ms)} / ${value(stats.p90_time_to_verified_patch_ms)} |`,
+        `| ${arm} | ${stats.solved} / ${stats.eligible} | ${pct(stats.solve_rate)} | ${value(stats.metered_cost_usd)} | ${value(stats.metered_cost_per_verified_solve_usd)} | ${value(stats.total_wall_ms)} | ${value(stats.median_time_to_verified_patch_ms)} / ${value(stats.p90_time_to_verified_patch_ms)} |`,
     ),
     "",
     `Paired difference (specialist − baseline): ${pct(paired.difference)} (approx. 95% CI ${ci(paired.ci_95)}, exact sign-test p = ${value(paired.sign_test_p_two_sided)}); ${paired.wins} wins, ${paired.losses} losses, ${paired.ties} ties; ${paired.excluded_provider_pairs} pairs excluded for provider failures.`,
@@ -41,7 +50,7 @@ export function renderLearningReport(report: LearningReport): string {
     "",
     "An eligible trial is solved if the final tree verifies, even if the runtime fails or pauses afterward. The task table shows those runtime outcomes beside the verified patch.",
     "",
-    "The solve-rate denominator excludes terminal provider failures; paired analysis excludes either-arm provider failures. Transient HTTP errors (including recovered retries) are counted separately in JSON. Metered cost includes successful and unsuccessful attempts, based on recorded runtime token counts (which may include estimates). Charges missing from the runtime ledger and hosting costs are not included. Times cover inference through the exact-tree check for solves only.",
+    "The solve-rate denominator excludes terminal provider failures. Transient HTTP errors (including recovered retries) are counted separately in JSON. Total time and metered cost include successful and unsuccessful attempts. Costs use runtime token counts (which may include estimates), excluding charges missing from the ledger and hosting costs. Median and p90 cover inference through the exact-tree check for solves only.",
     "",
     "| Arm | Attempts | Timeout | Rate limit | Server | Other provider | Other failures |",
     "| --- | ---: | ---: | ---: | ---: | ---: | --- |",
@@ -56,7 +65,7 @@ export function renderLearningReport(report: LearningReport): string {
     "",
     "| Task | Baseline | Specialist |",
     "| --- | --- | --- |",
-    ...report.tasks.map(({ task_id, outcomes }) => {
+    ...report.tasks.map(({ task_id, repeat, outcomes }) => {
       const outcome = (result: typeof outcomes.baseline) => {
         if (result.solved)
           return result.status === "completed"
@@ -66,7 +75,11 @@ export function renderLearningReport(report: LearningReport): string {
           ? `provider: ${result.provider_failure}`
           : (result.category ?? "unsolved");
       };
-      return `| ${task_id} | ${outcome(outcomes.baseline)} | ${outcome(outcomes.specialist)} |`;
+      const label =
+        report.policy.repeats > 1
+          ? `${task_id} (repeat ${repeat + 1})`
+          : task_id;
+      return `| ${label} | ${outcome(outcomes.baseline)} | ${outcome(outcomes.specialist)} |`;
     }),
     "",
     "## Routing recommendations (not production routing decisions)",

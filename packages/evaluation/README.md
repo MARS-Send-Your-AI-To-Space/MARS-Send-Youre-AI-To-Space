@@ -104,11 +104,39 @@ Python, JavaScript, C, and Perl.
 tools; it is never a model score.** These are runtime replay results, not
 live model solve rates or evidence of an improvement in model reasoning.
 
-## Harbor adapter architecture
+## Repeated held-out learning benchmark
 
-The separate [learning-loop benchmark](../../documentation/EVALUATION.md#baseline-vs-specialist-learning-benchmark)
-compares two served checkpoints with the same MARS tools, checker and budget on
-pinned real-fix snapshots.
+From the repository root with the three pinned historical fixes available in
+local Git, run the scripted small-model and oracle arms on CPU:
+
+```sh
+out=$(mktemp -d)
+bun packages/evaluation/scripts/learning-offline.ts "$out/a" 3 demo
+bun packages/evaluation/scripts/learning-offline.ts "$out/b" 3 demo
+cmp "$out/a/report.json" "$out/b/report.json"
+```
+
+This writes JSON, Markdown and private transcripts to each new directory.
+**Simulation only:** both scripted arms know the fixes, time is 100 ms per
+turn and costs use mock token prices. No model calls, training, serving or
+quality evidence. The verifier checks exact file bytes, not behavior.
+
+For the [learning-loop benchmark](../../documentation/EVALUATION.md#baseline-vs-specialist-learning-benchmark)
+with two served checkpoints, set `"repeats": 3` in the pinned plan (1–100,
+default 1). Each task and zero-based repeat gets a seeded arm order and a
+shared sampling seed; endpoint determinism is best effort. Each attempt gets
+the full per-task budget, so the total cap must cover both arms × tasks ×
+repeats. Free resumable runs checkpoint each pair separately.
+
+JSON `tasks` contains one row per task and repeat. Arm solve rates use
+eligible attempts; totals include failures. Task pass rates, Wilson intervals,
+paired tests and routing count each distinct task once, using a strict majority
+(ties fail). A terminal provider failure in any repeat excludes that arm's
+task and the pair from task-level comparisons. Repeats measure stability, not
+more independent evidence. Live results still require held-out inputs, matched
+tool-capable endpoints and independently verified checkpoint provenance.
+
+## Harbor adapter architecture
 
 ```
 ComparisonManifest (mars.evaluation-comparison/v1, zod, immutable artifact)

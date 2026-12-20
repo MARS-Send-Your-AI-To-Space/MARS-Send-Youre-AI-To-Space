@@ -38,6 +38,7 @@ export const LearningPlanSchema = z
     schema: z.literal("mars.learning-plan/v1"),
     suite_sha256: Sha,
     seed: z.string().min(1),
+    repeats: PositiveInt.max(100).optional(),
     task_preamble: z.string().trim().min(1).max(2000).optional(),
     read_summary_threshold_bytes: PositiveInt.max(24 * 1024).optional(),
     retry_without_edit: z.boolean().optional(),
@@ -133,7 +134,21 @@ function nearestRank(sorted: number[], q: number) {
   return sorted[Math.ceil(q * sorted.length) - 1] ?? null;
 }
 
-function summarize(outcomes: Outcome[]) {
+function taskVote(rows: PairRow[], arm: Arm) {
+  const results = rows.map((row) => row.outcomes[arm]);
+  const passes = results.filter((result) => result.solved).length;
+  const provider_failure =
+    results.find((result) => result.provider_failure)?.provider_failure ?? null;
+  return {
+    provider_failure,
+    solved: !provider_failure && passes * 2 > results.length,
+    unstable: !provider_failure && passes > 0 && passes < results.length,
+  };
+}
+
+function summarize(outcomes: Outcome[], votes: ReturnType<typeof taskVote>[]) {
+  const complete = votes.filter((vote) => !vote.provider_failure);
+  const passed = complete.filter((vote) => vote.solved).length;
   const eligible = outcomes.filter((item) => item.provider_failure === null);
   const solved = eligible.filter((item) => item.solved);
   const provider_errors = {
@@ -161,13 +176,25 @@ function summarize(outcomes: Outcome[]) {
     eligible: eligible.length,
     solved: solved.length,
     solve_rate: eligible.length ? solved.length / eligible.length : null,
-    wilson_95: eligible.length
-      ? wilsonInterval(solved.length, eligible.length)
-      : null,
+    // Repeats of the same task are not independent samples.
+    wilson_95:
+      outcomes.length === votes.length && eligible.length
+        ? wilsonInterval(solved.length, eligible.length)
+        : null,
+    tasks: {
+      complete: complete.length,
+      passed,
+      pass_rate: complete.length ? passed / complete.length : null,
+      wilson_95: complete.length
+        ? wilsonInterval(passed, complete.length)
+        : null,
+      unstable: complete.filter((vote) => vote.unstable).length,
+    },
     provider_errors,
     http_errors,
     failures,
     metered_cost_usd,
+    total_wall_ms: outcomes.reduce((sum, item) => sum + item.wall_ms, 0),
     metered_cost_per_verified_solve_usd: solved.length
       ? metered_cost_usd / solved.length
       : null,
@@ -208,6 +235,7 @@ type PairedResult = Record<Arm, Pick<Outcome, "solved" | "provider_failure">>;
 
 type PairRow = {
   task_id: string;
+  repeat: number;
   route: string;
   seed: number;
   arm_order: readonly Arm[];
@@ -307,7 +335,8 @@ export async function runLearningBenchmark(
   const { suite } = options;
   if (plan.suite_sha256 !== suite.sha256)
     throw new Error("Held-out suite digest mismatch.");
-  const count = suite.tasks.length * 2;
+  const repeats = plan.repeats ?? 1;
+  const count = suite.tasks.length * Arms.length * repeats;
   if (count * plan.budget_per_task.max_usd > plan.max_total_usd + 1e-12)
     throw new Error("Matched trial budgets exceed the total USD cap.");
   if (options.mode === "live") {
@@ -445,15 +474,25 @@ export async function runLearningBenchmark(
     }
   }
   const jobSeed = sha256(canonicalJson([plan.schema, suite.sha256, plan.seed]));
-  const matches = [...suite.tasks]
-    .map(({ task, pin }) => ({
-      task,
-      pin,
-      order: sha256(canonicalJson([jobSeed, pin.task_id])),
-    }))
+  const matches = suite.tasks
+    .flatMap(({ task, pin }) =>
+      Array.from({ length: repeats }, (_, repeat) => ({
+        task,
+        pin,
+        repeat,
+        // Keep the original schedule and checkpoint keys for the first pass.
+        order: sha256(
+          canonicalJson(
+            repeat === 0
+              ? [jobSeed, pin.task_id]
+              : [jobSeed, pin.task_id, repeat],
+          ),
+        ),
+      })),
+    )
     .sort((left, right) => left.order.localeCompare(right.order));
   const rows: PairRow[] = [];
-  for (const { task, pin, order } of matches) {
+  for (const { task, pin, order, repeat } of matches) {
     const seed = servingSeed(order);
     const orderOfArms =
       Number.parseInt(order.slice(-1), 16) % 2 ? [...Arms].reverse() : Arms;
@@ -462,8 +501,11 @@ export async function runLearningBenchmark(
     const saved = resume ? await readCheckpoint(checkpoint) : undefined;
     if (saved !== undefined) {
       const row = JSON.parse(saved) as PairRow;
+      if (plan.repeats === undefined && row.repeat === undefined)
+        row.repeat = 0;
       if (
         row.task_id !== pin.task_id ||
+        row.repeat !== repeat ||
         row.route !== route ||
         row.seed !== seed ||
         canonicalJson(row.arm_order) !== canonicalJson(orderOfArms)
@@ -489,7 +531,7 @@ export async function runLearningBenchmark(
       const result = await runEditTrial({
         arm: plan.simple_edits ? "mars:replace" : "mars:apply_patch",
         task: { ...task, instruction },
-        repeat: 0,
+        repeat,
         registry: binding.registry,
         modelId: plan.arms[arm].model,
         seed,
@@ -546,6 +588,7 @@ export async function runLearningBenchmark(
     }
     const row = {
       task_id: pin.task_id,
+      repeat,
       route,
       seed,
       arm_order: orderOfArms,
@@ -554,11 +597,32 @@ export async function runLearningBenchmark(
     if (resume) await writeCheckpoint(checkpoint, JSON.stringify(row));
     rows.push(row);
   }
-  const routes = new Map<string, Pair[]>();
+  const byTask = new Map<string, PairRow[]>();
   for (const row of rows) {
-    const group = routes.get(row.route) ?? [];
-    group.push(row.outcomes);
-    routes.set(row.route, group);
+    const group = byTask.get(row.task_id) ?? [];
+    group.push(row);
+    byTask.set(row.task_id, group);
+  }
+  const routes = new Map<string, PairedResult[]>();
+  const votes = suite.tasks.map(({ pin }) => {
+    const trials = byTask.get(pin.task_id);
+    if (!trials?.[0] || trials.length !== repeats)
+      throw new Error(`Incomplete trials for ${pin.task_id}.`);
+    const vote = {
+      baseline: taskVote(trials, "baseline"),
+      specialist: taskVote(trials, "specialist"),
+    };
+    const route = trials[0].route;
+    const group = routes.get(route) ?? [];
+    group.push(vote);
+    routes.set(route, group);
+    return vote;
+  });
+  function summarizeArm(arm: Arm) {
+    return summarize(
+      rows.map(({ outcomes }) => outcomes[arm]),
+      votes.map((vote) => vote[arm]),
+    );
   }
   return {
     schema: "mars.learning-report/v1",
@@ -573,7 +637,7 @@ export async function runLearningBenchmark(
       edit_format: plan.simple_edits ? "replace" : "apply_patch",
       execute: false,
       check: "exact-pinned-tree",
-      repeats: 1,
+      repeats,
     },
     suite: {
       ...suite.manifest,
@@ -587,10 +651,10 @@ export async function runLearningBenchmark(
       planned_underpowered: suite.tasks.length < MIN_POWERED_TASKS,
     },
     arms: {
-      baseline: summarize(rows.map(({ outcomes }) => outcomes.baseline)),
-      specialist: summarize(rows.map(({ outcomes }) => outcomes.specialist)),
+      baseline: summarizeArm("baseline"),
+      specialist: summarizeArm("specialist"),
     },
-    paired: paired(rows.map(({ outcomes }) => outcomes)),
+    paired: paired(votes),
     routing: [...routes]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([route, group]) => ({
