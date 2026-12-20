@@ -250,6 +250,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     "bash -c 'echo hi # PASSWORD=inert-placeholder' && echo next",
     'echo "<<EOF"',
     "PASSWORD=inert-placeholder && echo last",
+    'echo "export PASSWORD="first"inert-placeholder" && echo done',
     "~~~",
     "Keep this instruction.",
   ].join("\n");
@@ -375,6 +376,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
         "bash -c 'echo hi # PASSWORD=[redacted]' && echo next",
         'echo "<<EOF"',
         "PASSWORD=[redacted] && echo last",
+        'echo "export PASSWORD=[redacted]" && echo done',
         "~~~",
         "Keep this instruction.",
       ].join("\n"),

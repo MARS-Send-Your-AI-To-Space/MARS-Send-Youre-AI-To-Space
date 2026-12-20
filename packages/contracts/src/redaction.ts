@@ -193,6 +193,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
   let script = "";
   let i = lineStart;
   let enclosing = false;
+  let closing = "";
   let depth = 0;
   for (; i < text.length; i++) {
     if (i === start) enclosing = !!quote;
@@ -205,14 +206,17 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
     // In bash -c "...", an escaped double quote is a real delimiter
     // for the nested script. Skip only the outer shell's escape.
     if (script === '"' && ch === "\\" && text.charAt(i + 1) === '"') {
-      if (enclosing && quote === '"') break;
       ch = text.charAt(++i);
     }
     if (ch === "\\" && quote !== "'") i++;
     else if (quote) {
       if (ch === quote) {
-        // Preserve the enclosing argument's closing quote.
-        if (enclosing) break;
+        // The label's enclosing quote must survive, but the shell word
+        // can continue in adjacent segments after that quote.
+        if (enclosing) {
+          closing = script === '"' && ch === '"' ? '\\"' : ch;
+          enclosing = false;
+        }
         quote = "";
       }
     } else if (
@@ -224,10 +228,10 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       for (let end = start; end < text.length; end++) {
         const current = text.charAt(end);
         if (current === script || current === "\r" || current === "\n")
-          return end;
+          return { end, closing };
         if (script && script !== "'" && current === "\\") end++;
       }
-      return text.length;
+      return { end: text.length, closing };
     } else if (ch === "'" || ch === '"' || ch === "`") {
       if (i < start && !script && startsScript(text.slice(lineStart, i)))
         script = ch;
@@ -238,7 +242,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       else if (!depth && /[\s;&|<>()]/.test(ch)) break;
     }
   }
-  return Math.min(i, text.length);
+  return { end: Math.min(i, text.length), closing };
 }
 
 function maskAssignments(text: string) {
@@ -383,9 +387,14 @@ function maskBlock(text: string) {
       !/\?[^\s'"]*&[\w-]*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
-      const end = shellWordEnd(text, match.index - line.length, next);
-      const wrapper = end === cursor && quote !== '\\"' ? quote : "";
-      out += prefix + wrapper + MASK + wrapper;
+      const { end, closing } = shellWordEnd(
+        text,
+        match.index - line.length,
+        next,
+      );
+      const wrapper =
+        !closing && end === cursor && quote !== '\\"' ? quote : "";
+      out += prefix + wrapper + MASK + wrapper + closing;
       fields.lastIndex = cursor = end;
       continue;
     }

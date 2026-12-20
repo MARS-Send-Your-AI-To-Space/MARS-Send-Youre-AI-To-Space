@@ -120,6 +120,18 @@ test("here-document bodies are literal data, not shell commands", () => {
   }
 });
 
+test("a quoted shell label can have a value in adjacent segments", () => {
+  for (const quote of ["'", '"']) {
+    for (const tail of ["inert-tail", '"inert tail"', "one' inert tail'"]) {
+      const label = quote + "export PASSWORD=";
+      const command = "$ echo " + label + quote + tail + " && echo done";
+      const safe = "$ echo " + label + "[redacted]" + quote + " && echo done";
+      expect(redactSecrets(command)).toBe(safe);
+      expect(redactSecrets(safe)).toBe(safe);
+    }
+  }
+});
+
 test("a shell argument's closing quote is not part of the password", () => {
   for (const quote of ["'", '"']) {
     for (const prefix of ["$ ", "```bash\n"]) {
