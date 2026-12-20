@@ -116,7 +116,8 @@ async function runModels(args: string[]): Promise<void> {
       );
     if (
       provider.apiKeyEnv !== undefined &&
-      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(provider.apiKeyEnv)
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(provider.apiKeyEnv) &&
+      !Object.hasOwn(process.env, provider.apiKeyEnv)
     )
       throw new CliUsageError(
         "--api-key-env must name an environment variable, not the key itself.",
