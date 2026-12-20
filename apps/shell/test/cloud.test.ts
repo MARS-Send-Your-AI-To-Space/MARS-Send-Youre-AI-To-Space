@@ -349,6 +349,73 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   }
 });
 
+test("a second legacy device without a provider key honors the first device's masks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mars-peer-mask-"));
+  try {
+    const first = join(dir, "first.sqlite");
+    const second = join(dir, "second.sqlite");
+    const key = "opaque-canary";
+    const prefix = "Try " + key + "\n";
+    const choiceKey = "id-canary";
+    const choice = {
+      messageIndex: 3,
+      action: {
+        componentId: "pick",
+        event: "choose" as const,
+        payload: { id: choiceKey },
+      },
+    };
+    const interaction = {
+      messageIndex: 1,
+      action: {
+        componentId: "card-" + prefix.length,
+        event: "submit" as const,
+        payload: { values: { input1: key } },
+      },
+    };
+    const legacy: AssistantSession = {
+      id: randomUUID(),
+      title: "Using " + key,
+      messages: [
+        { role: "user", content: "Use " + key + " and " + key + " here" },
+        {
+          role: "assistant",
+          content:
+            prefix +
+            '<gen-ui name="ParameterForm">{"fields":[{"id":"input1","type":"text","label":"Input"}]}</gen-ui>',
+        },
+        { role: "user", content: actionText(interaction), interaction },
+        { role: "assistant", content: "Result: " + key },
+        { role: "user", content: actionText(choice), interaction: choice },
+        { role: "assistant", content: "Done" },
+      ],
+    };
+    seedLegacyHistory(first, legacy);
+    seedLegacyHistory(second, legacy);
+    const { chats } = await mergeHistory(first, [], undefined, [
+      key,
+      choiceKey,
+    ]);
+    expect(JSON.stringify(chats)).not.toContain("canary");
+    expect(await mergeHistory(second, chats)).toEqual({ chats, forks: [] });
+    expect(await readHistory(second)).toEqual([legacy]);
+    expect(await mergeHistory(second, [])).toEqual({ chats, forks: [] });
+    const [shared] = chats;
+    if (!shared) throw new Error("Expected shared chat");
+    const left = { ...legacy, messages: [...legacy.messages, ...turn("Left")] };
+    const right = {
+      ...shared,
+      messages: [...shared.messages, ...turn("Right")],
+    };
+    await saveTurn(second, left, legacy.messages.length);
+    const forked = await mergeHistory(second, [right]);
+    expect(forked.forks).toHaveLength(1);
+    expect(JSON.stringify(forked)).not.toContain("canary");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("real offline branches sync once without leaking a clipped title or a rotated key", async () => {
   const dir = await mkdtemp(join(tmpdir(), "mars-redacted-fork-"));
   try {

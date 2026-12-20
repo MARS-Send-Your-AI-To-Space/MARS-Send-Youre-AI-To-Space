@@ -130,15 +130,19 @@ export function mergeHistory(
   return writeHistory(path, signal, (db, local) => {
     const forks: { from: string; to: string }[] = [];
     const mask = cloudMask(db, privateValues);
+    const peers = new Map(incoming.map((chat) => [chat.id, chat]));
     const merged = new Map(
-      local.map((chat) => [chat.id, { chat, wire: cloudChat(chat, mask) }]),
+      local.map((chat) => [
+        chat.id,
+        { chat, wire: cloudChat(chat, mask, peers.get(chat.id)) },
+      ]),
     );
     const put = (chat: AssistantSession, wire = cloudChat(chat, mask)) => {
       merged.set(chat.id, { chat: putChat(db, chat), wire });
     };
     for (const incomingChat of incoming) {
-      const remote = cloudChat(incomingChat, mask);
-      const entry = merged.get(remote.id);
+      const entry = merged.get(incomingChat.id);
+      const remote = cloudChat(incomingChat, mask, entry?.wire);
       if (entry) {
         const { chat: here, wire } = entry;
         const messages = mergeCloudMessages(wire.messages, remote.messages);

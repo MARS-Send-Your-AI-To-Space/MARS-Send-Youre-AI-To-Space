@@ -11,7 +11,7 @@ export function cloudText(text: string) {
   return text.replaceAll("\0", "�").replace(/[\uD800-\uDFFF]/gu, "�");
 }
 
-type Mask = (text: string) => string;
+type Mask = (text: string, peer?: string) => string;
 
 function credentialField(name: string) {
   const key = name
@@ -31,9 +31,10 @@ function cloudContent(
   index: number,
   hidden: Set<string>,
   mask: Mask,
+  peer?: string,
 ) {
-  const masked = mask(text);
-  if (!text.includes("<gen-ui")) return masked;
+  if (!text.includes("<gen-ui")) return mask(text, peer);
+  const priorHidden = hidden.size;
   const ids = new Set<string>();
   let safe = "";
   let cursor = 0;
@@ -53,11 +54,11 @@ function cloudContent(
     ) {
       hidden.add(`${index}:${parsed.id}`);
       replacement = "[redacted]";
-    } else if (masked !== text || cursor > 0) {
+    } else {
       // An implicit ID is the original Markdown offset. Pin it before an
       // earlier mask changes that offset, including for future submissions.
       replacement = raw.replace(
-        /^(<gen-ui\s+name="[\w]+")(?=\s*>)/,
+        /^(<gen-ui\s+name="\w+")(?=\s*>)/,
         '$1 id="' + parsed.id + '"',
       );
     }
@@ -65,7 +66,9 @@ function cloudContent(
     safe += text.slice(cursor, from) + replacement;
     cursor = to;
   }
-  return cursor ? mask(safe + text.slice(cursor)) : masked;
+  const prepared = safe + text.slice(cursor);
+  const masked = mask(prepared, peer);
+  return masked === prepared && priorHidden === hidden.size ? text : masked;
 }
 
 function redactField(text: string, known: readonly string[] = []) {
@@ -94,9 +97,32 @@ function redactField(text: string, known: readonly string[] = []) {
   return masked;
 }
 
+// Another device may be the only one that knows an opaque provider key.
+// Accept only replacements of key-shaped spans, never edits to the rest
+// of the field. Compare literal segments, not a regex built from peer text.
+function maskedCopy(text: string, peer: string) {
+  const [start = "", ...parts] = peer.split("[redacted]");
+  if (!parts.length || !text.startsWith(start)) return false;
+  let cursor = start.length;
+  for (const [i, part] of parts.entries()) {
+    const end =
+      i === parts.length - 1
+        ? text.length - part.length
+        : text.indexOf(part, cursor + 1);
+    if (
+      end <= cursor ||
+      !text.startsWith(part, end) ||
+      !/^[\x21-\x7e]{1,512}$/.test(text.slice(cursor, end))
+    )
+      return false;
+    cursor = end + part.length;
+  }
+  return true;
+}
+
 // An opaque provider key may be rotated or removed before the next sync.
 // Remember only the masked view of affected fields, never the key itself.
-export function cloudMask(db: DatabaseSync, known: readonly string[]): Mask {
+export function cloudMask(db: DatabaseSync, known: readonly string[]) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS chat_masks (digest TEXT PRIMARY KEY, masked TEXT NOT NULL)",
   );
@@ -104,11 +130,20 @@ export function cloudMask(db: DatabaseSync, known: readonly string[]): Mask {
   const save = db.prepare(
     "INSERT OR REPLACE INTO chat_masks (digest, masked) VALUES (?, ?)",
   );
-  return (text) => {
+  const mask: Mask = (text, peer) => {
     const digest = sha256(text);
     const stored = read.get(digest);
     const source = stored ? String(stored.masked) : text;
     const masked = redactField(source, known);
+    if (
+      peer &&
+      masked !== peer &&
+      peer.includes("[redacted]") &&
+      maskedCopy(masked, peer)
+    ) {
+      save.run(digest, cloudText(peer));
+      return peer;
+    }
     if (!known.length || masked === source) return masked;
     const generic = redactField(source);
     // A custom key can overlap a token pattern, label or even the marker.
@@ -123,11 +158,22 @@ export function cloudMask(db: DatabaseSync, known: readonly string[]): Mask {
     if (safe !== source && safe !== generic) save.run(digest, cloudText(safe));
     return safe;
   };
+  // When a peer had to drop a credential-bearing ID, remember the whole
+  // action instead of guessing which of its identifiers contained the key.
+  function omitted(action: Interaction, peer?: string) {
+    const digest = sha256(cloudActionText(action));
+    if (read.get(digest)?.masked === "[redacted]") return true;
+    if (peer !== "[redacted]") return false;
+    save.run(digest, "[redacted]");
+    return true;
+  }
+  return { mask, omitted };
 }
 
 function cloudInteraction(
   { action, messageIndex }: Interaction,
   mask: Mask,
+  peer?: Interaction,
 ): Interaction | undefined {
   // IDs have a restricted alphabet. Omit unusable controls rather than
   // sending a credential as an ID or an invalid redaction marker.
@@ -139,11 +185,23 @@ function cloudInteraction(
     return;
   if (action.event !== "submit") return { messageIndex, action };
   const values = { ...action.payload.values };
+  const previous =
+    peer?.messageIndex === messageIndex &&
+    peer.action.componentId === action.componentId &&
+    peer.action.event === "submit"
+      ? peer.action.payload.values
+      : undefined;
   for (const [key, value] of Object.entries(values)) {
+    const other = previous?.[key];
     if (mask(key) !== key) return;
     if (credentialField(key)) values[key] = "[redacted]";
     else if (typeof value === "string")
-      values[key] = cloudText(mask(value).slice(0, 256));
+      values[key] = cloudText(
+        mask(value, typeof other === "string" ? other : undefined).slice(
+          0,
+          256,
+        ),
+      );
   }
   return { messageIndex, action: { ...action, payload: { values } } };
 }
@@ -165,23 +223,27 @@ function cloudActionText(interaction: Interaction) {
 // Project a copy only. The raw prefix is still needed for saveTurn's stale-write check.
 export function cloudChat(
   { id, title, messages }: AssistantSession,
-  mask: Mask = redactField,
+  { mask, omitted }: ReturnType<typeof cloudMask>,
+  peer?: AssistantSession,
 ): AssistantSession {
   const hidden = new Set<string>();
   const projected = messages.map(({ role, content, interaction }, index) => {
+    const other = peer?.messages[index];
     if (
       interaction &&
-      hidden.has(
+      (hidden.has(
         `${interaction.messageIndex}:${interaction.action.componentId}`,
-      )
+      ) ||
+        omitted(interaction, other?.interaction ? undefined : other?.content))
     )
       return { role, content: "[redacted]" };
-    const safe = interaction && cloudInteraction(interaction, mask);
+    const safe =
+      interaction && cloudInteraction(interaction, mask, other?.interaction);
     const text = interaction
       ? safe
         ? cloudActionText(safe)
         : "[redacted]"
-      : cloudContent(content, index, hidden, mask);
+      : cloudContent(content, index, hidden, mask, other?.content);
     return {
       role,
       content: cloudText(text.slice(0, 32000)),
@@ -196,7 +258,7 @@ export function cloudChat(
   const safeTitle =
     first && first.length > excerpt.length && first.startsWith(excerpt)
       ? projected[0]?.content.slice(0, excerpt.length)
-      : mask(excerpt);
+      : mask(excerpt, peer?.title.slice(prefix.length));
   return {
     id,
     title: cloudText((prefix + safeTitle).slice(0, 100)),
