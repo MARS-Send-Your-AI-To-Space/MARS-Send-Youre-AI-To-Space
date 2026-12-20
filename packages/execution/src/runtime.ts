@@ -50,6 +50,7 @@ import {
   type SharedBudget,
   selectExecutionModel,
   toChatRequest,
+  WITHHELD_RESULT_STOP,
 } from "./model-bridge";
 import {
   type ReadSummaryOptions,
@@ -1475,6 +1476,9 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             .map((part) => part.text)
             .join("") ?? "";
         const stopReason = last?.stopReason;
+        // A one-shot Team Chat request posts the clarification as its answer.
+        const awaitingReply =
+          !teamContext && last?.stopDetails?.type === WITHHELD_RESULT_STOP;
         const status = userCancelled
           ? "cancelled"
           : controller.signal.aborted ||
@@ -1482,7 +1486,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
               stopReason === "error" ||
               stopReason === "aborted"
             ? "failed"
-            : stopReason === "length"
+            : stopReason === "length" || awaitingReply
               ? "paused"
               : "completed";
         // The bridge's own classification wins; the runtime deadline abort only surfaces
@@ -1984,7 +1988,10 @@ function readTool(
         content.byteLength >
           ReadSummaryOptionsSchema.parse(summary).thresholdBytes
       )
-        return toolResult(renderRead(path, content, {}, summary));
+        return {
+          ...toolResult(renderRead(path, content, {}, summary)),
+          details: { marsReadOutline: true },
+        };
       const text = new TextDecoder("utf-8", { fatal: true }).decode(content);
       if (
         format !== "hashline" &&
@@ -2039,7 +2046,7 @@ function readRows(
           : format === "apply_patch"
             ? "mars_apply_patch"
             : "mars_replace";
-        const truncated = `[line ${n} truncated; use ${editHint} or mars_execute to inspect; continue with offset=${n + 1}]`;
+        const truncated = `[line ${n} truncated; options: ${editHint} or mars_execute to inspect; continue with offset=${n + 1}]`;
         const encoded = Buffer.from(row, "utf8");
         let end = Math.max(
           0,

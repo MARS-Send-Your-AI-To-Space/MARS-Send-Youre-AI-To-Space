@@ -1,4 +1,4 @@
-import { secretShapeRegexes } from "@mars/contracts";
+import { hasPromptInjection, secretShapeRegexes } from "@mars/contracts";
 
 const SECRET_PATTERNS = secretShapeRegexes("g");
 
@@ -256,6 +256,41 @@ function redactSecretShapes(text: string): string {
     output = output.replace(pattern, "[redacted]");
   }
   return output;
+}
+
+function containsDirective(text: string): boolean {
+  return (
+    hasPromptInjection(text) ||
+    (/[&%]/.test(text) && hasPromptInjection(decodedView(text).text))
+  );
+}
+
+/** Filter only the model view. Preserve original artifacts and verbatim quotes. */
+export function fenceWebContent(text: string): string {
+  const withheld = "[Web content withheld: suspected prompt injection.]";
+  let content = text;
+  if (containsDirective(text)) {
+    const lines = text.split("\n");
+    // The longest directive has a verb, up to eight modifiers and a noun.
+    // Keep a bounded window and remove only the shortest matching suffix.
+    const window: number[] = [];
+    for (const [end, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      window.push(end);
+      if (window.length > 10) window.shift();
+      const matches = (start: number) =>
+        containsDirective(lines.slice(start, end + 1).join("\n"));
+      if (!matches(window[0] ?? end)) continue;
+      while (window.length > 1 && matches(window[1] ?? end)) window.shift();
+      lines.fill("", window[0], end);
+      lines[end] = withheld;
+      window.length = 0;
+    }
+    content = lines.join("\n");
+    // Fail closed for unusually long spans or future detector changes.
+    if (containsDirective(content)) content = withheld;
+  }
+  return `<<<UNTRUSTED_WEB_CONTENT\n${content.replace(/UNTRUSTED_WEB_CONTENT/gi, "UNTRUSTED-WEB-CONTENT")}\nUNTRUSTED_WEB_CONTENT>>>`;
 }
 
 export function redact(text: string, needles: readonly string[]): string {
