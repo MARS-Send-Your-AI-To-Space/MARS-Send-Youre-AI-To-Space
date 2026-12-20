@@ -21,8 +21,13 @@ const pendingCredential = new RegExp(
 export function hasCredentialContext(prefix: string) {
   return pendingCredential.test(prefix);
 }
+const assignedField = String.raw`${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}`;
+const followingCredential = new RegExp(
+  String.raw`^(?:--${field}\s|[+*_"'\x60-]{0,4}(?:[\w.-]+[_.-])?${assignedField})`,
+  "i",
+);
 const assignment = new RegExp(
-  String.raw`((?:(?:\b|_)(?!cookie:|authorization:[ \t]*["'\x60])${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
+  String.raw`((?:(?:\b|_)(?!cookie:|authorization:[ \t]*["'\x60])${assignedField}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
 const negatedStatus =
@@ -101,6 +106,9 @@ function maskHeaders(text: string): string {
 }
 
 function startsSetting(prefix: string, rest: string) {
+  // Re-scan the next credential from its label, regardless of how the
+  // previous empty field was written (e.g. TOKEN= followed by Password:).
+  if (followingCredential.test(rest)) return true;
   // Match the label's syntax and indentation first. An arbitrary lower-case
   // word followed by '=' can be part of a wrapped password, even after a gap.
   const env = /=\s*\n$/.test(prefix);
@@ -113,7 +121,6 @@ function startsSetting(prefix: string, rest: string) {
   const [, key, value] = setting;
   if (!key || !value) return false;
   if (env && /^[A-Z_][A-Z0-9_]*$/.test(key)) return true;
-  if (isCredentialField(key)) return true;
   const scalar = value.trimEnd();
   return (
     /^(?:\d+|true|false|null)$/i.test(scalar) ||

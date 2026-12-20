@@ -123,6 +123,29 @@ test("an empty credential does not consume the next setting", () => {
   }
 });
 
+test("blank settings never consume the next credential label", () => {
+  for (const blank of ["TOKEN=", "api_key:", "token:\n\n  client_secret="]) {
+    for (const gap of ["\n", "\n\n", "\r\n \r\n  "]) {
+      for (const field of [
+        "password: inert-placeholder",
+        "PASSWORD = inert-placeholder",
+        'DB_PASSWORD="inert-placeholder"',
+        "**Password:** inert-placeholder",
+        '"password": "inert-placeholder"',
+        "access token: inert-placeholder",
+        "API key = inert-placeholder",
+        "DB_PASSWORD: inert-placeholder",
+        "--password inert-placeholder",
+      ]) {
+        const input = blank + gap + field;
+        const safe = redactSecrets(input);
+        expect(safe).toBe(input.replace("inert-placeholder", "[redacted]"));
+        expect(redactSecrets(safe)).toBe(safe);
+      }
+    }
+  }
+});
+
 test("quoted authorization headers preserve shell arguments and surrounding JSON", () => {
   const empty = 'curl -H "Authorization:" --verbose';
   expect(redactSecrets(empty)).toBe(empty);

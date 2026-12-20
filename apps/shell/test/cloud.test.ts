@@ -226,6 +226,8 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
   const path = join(folder, workspace + ".sqlite");
   const user = { id: randomUUID(), email: "fixture@example.test" };
   const configured = "opaque-canary";
+  const mixed =
+    "API_TOKEN=\n\npassword: inert-placeholder\nTOKEN:\r\n\r\n  API key = inert-placeholder";
   let privateValues = [configured];
   const keep = "API key: not required";
   const interaction = {
@@ -240,7 +242,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     id: randomUUID(),
     title: "token=title-canary",
     messages: [
-      { role: "user", content: "Keep this\ntoken=old-canary" },
+      { role: "user", content: "Keep this\ntoken=old-canary\n" + mixed },
       { role: "assistant", content: "Authorization: Bearer reply-canary" },
       { role: "user", content: actionText(interaction), interaction },
       { role: "assistant", content: "Result: " + configured },
@@ -298,13 +300,17 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     const state = await cloud({ action: "verify", code: "123456", workspace });
     expect(state.message).toContain("Synced");
     expect(writes).toHaveLength(2);
-    for (const body of writes) expect(body).not.toContain("canary");
+    for (const body of writes) {
+      expect(body).not.toContain("canary");
+      expect(body).not.toContain("inert-placeholder");
+    }
     const [remote] = chats;
     if (!remote) throw new Error("Expected upload");
     expect(remote.id).toBe(local.id);
     expect(remote.title).toBe("token=[redacted]");
     expect(remote.messages.map((m) => m.content)).toEqual([
-      "Keep this\ntoken=[redacted]",
+      "Keep this\ntoken=[redacted]\n" +
+        mixed.replaceAll("inert-placeholder", "[redacted]"),
       "Authorization: [redacted]",
       actionText({
         ...interaction,
@@ -346,6 +352,7 @@ test("sync scrubs legacy SQLite chats on every save without forking or rewriting
     expect((await cloud({ action: "sync" })).forks).toEqual([]);
     expect(writes).toHaveLength(3);
     expect(writes[2]).not.toContain("canary");
+    expect(writes[2]).not.toContain("inert-placeholder");
     expect(chats[0]?.messages.at(-2)?.content).toBe("Follow up");
   } finally {
     gateway.stop(true);
@@ -562,6 +569,11 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("PASSWORD=\n\nwrapped=fixture-canary"),
         ...turn("Password:\r\n \r\n  p4ss=wrapped-canary"),
         ...turn("PASSWORD=\n\n  MODE=wrapped-canary"),
+        ...turn("TOKEN=\n\npassword: inert-placeholder"),
+        ...turn('api_key:\r\n \r\n  DB_PASSWORD="inert-placeholder"'),
+        ...turn(
+          "token:\n\n  client_secret=\n\n**Password:** inert-placeholder",
+        ),
         ...turn("`Password: example} opaque-canary`"),
         ...turn(
           'curl -H "Authorization: Bearer header-canary" --request GET https://api.test',
@@ -577,6 +589,7 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
     seedLegacyHistory(path, chat);
     const { chats } = await mergeHistory(path, []);
     expect(JSON.stringify(chats)).not.toContain("canary");
+    expect(JSON.stringify(chats)).not.toContain("inert-placeholder");
     expect(chats[0]?.messages[4]?.content).toContain("keep");
     expect(chats[0]?.messages[8]?.content).toBe(
       'curl -H "Authorization: [redacted]"',
