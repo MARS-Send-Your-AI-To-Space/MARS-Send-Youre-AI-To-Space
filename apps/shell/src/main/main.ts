@@ -436,6 +436,30 @@ app.on("ready", async () => {
     const managedDesktop = desktop;
     const config = launchCloudConfig(process.env, __MARS_CLOUD_DEFAULTS__);
     let cloud: ReturnType<typeof openCloud> | undefined;
+    async function confirmCloud(
+      message: string,
+      detail: string,
+      button: string,
+      warning = false,
+    ) {
+      if (!active || shuttingDown || window.isDestroyed()) return false;
+      if (window.isMinimized()) window.restore();
+      window.focus();
+      const result = await dialog.showMessageBox(window, {
+        type: warning ? "warning" : "question",
+        message,
+        detail,
+        buttons: ["Cancel", button],
+        cancelId: 0,
+        defaultId: 0,
+      });
+      return (
+        result.response === 1 &&
+        Boolean(active) &&
+        !shuttingDown &&
+        !window.isDestroyed()
+      );
+    }
     ipcMain.handle(CLOUD_CHANNEL, async (event, input) => {
       if (!trustedSender(event, senderPolicy) || !active || shuttingDown)
         return null;
@@ -448,30 +472,32 @@ app.on("ready", async () => {
         cloud ??= openCloud({
           origin: config.origin,
           publishableKey: config.publishableKey,
+          confirmHistory: (action, email, project) =>
+            action === "deleteHistory"
+              ? confirmCloud(
+                  "Remove the cloud copy for " + email + "?",
+                  project +
+                    "\n\nThis permanently removes all synced chats and personal task history from this cloud account. Local copies stay on each device. Sync pauses on every device until you resume it there.",
+                  "Remove cloud copy",
+                  true,
+                )
+              : confirmCloud(
+                  "Resume sync with " + email + "?",
+                  project +
+                    "\n\nMARS will upload this device’s local chats and personal task history, including any copies you previously removed from the cloud.",
+                  "Resume and upload",
+                  true,
+                ),
           oauth: {
             providers: config.providers,
             open: (url) => shell.openExternal(url),
-            async confirm(email, project) {
-              if (!active || shuttingDown || window.isDestroyed()) return false;
-              if (window.isMinimized()) window.restore();
-              window.focus();
-              const result = await dialog.showMessageBox(window, {
-                type: "question",
-                message: "Sync this project with " + email + "?",
-                detail:
-                  project +
+            confirm: (email, project) =>
+              confirmCloud(
+                "Sync this project with " + email + "?",
+                project +
                   "\n\nMARS will upload chats and personal task history to this cloud account.",
-                buttons: ["Cancel", "Link and sync"],
-                cancelId: 0,
-                defaultId: 0,
-              });
-              return (
-                result.response === 1 &&
-                Boolean(active) &&
-                !shuttingDown &&
-                !window.isDestroyed()
-              );
-            },
+                "Link and sync",
+              ),
           },
           directory,
           cipher: canStoreKey(safeStorage) ? safeStorage : undefined,
