@@ -42,7 +42,7 @@ function fixture(readHooks = false) {
         undefined,
         {} as Parameters<CustomTool["execute"]>[3],
       );
-  return { manager, open, abort, invoke, calls: () => calls };
+  return { manager, open, abort, invoke, tool, calls: () => calls };
 }
 
 test("receipts repair the pre-SDK-result gap once and survive a second crash", async () => {
@@ -157,6 +157,29 @@ test("new steering can restore a superseded write but cannot replay the current 
   restart.begin();
   await f.invoke(restart, "8", original, "mars_write");
   expect(f.calls()).toBe(4);
+});
+
+test("a successful retry supersedes a failed write receipt during restoration", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  const original = { path: "a", content: "original" };
+  const failure = spyOn(f.tool, "execute").mockRejectedValueOnce(
+    new Error("write failed"),
+  );
+  try {
+    await expect(f.invoke(first, "1", original, "mars_write")).rejects.toThrow(
+      "write failed",
+    );
+  } finally {
+    failure.mockRestore();
+  }
+  await f.invoke(first, "2", original, "mars_write");
+  await f.invoke(first, "3", { path: "a", content: "changed" }, "mars_write");
+  const restored = f.open(["restore"]);
+  restored.begin();
+  await f.invoke(restored, "4", original, "mars_write");
+  expect(f.calls()).toBe(3);
 });
 
 test("only successful changes to the same file invalidate a steered write receipt", async () => {

@@ -132,6 +132,8 @@ export function runCheckpoints(
       // successful write still describes the file; failed calls stay blocked.
       if (newSteering.length && step.file && step.text != null) {
         if (step.name === "mars_write") {
+          // A successful retry supersedes the same call's earlier failure.
+          replay.delete(step.key);
           replay.set(step.file, step);
           continue;
         }
