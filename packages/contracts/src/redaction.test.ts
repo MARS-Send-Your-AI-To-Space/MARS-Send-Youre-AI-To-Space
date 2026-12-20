@@ -187,6 +187,11 @@ test("a quoted shell label can have a value in adjacent segments", () => {
 test("a shell argument's closing quote is not part of the password", () => {
   for (const quote of ["'", '"']) {
     for (const prefix of ["$ ", "```bash\n"]) {
+      const printed =
+        prefix + "echo bash -ce " + quote + "PASSWORD=first inert-tail" + quote;
+      expect(redactSecrets(printed)).toBe(
+        printed.replace("first inert-tail", "[redacted]"),
+      );
       const example =
         prefix +
         "echo " +
