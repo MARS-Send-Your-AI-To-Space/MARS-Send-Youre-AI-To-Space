@@ -11,7 +11,6 @@ import {
   probeOmniRoute,
 } from "./health";
 import { importFreeTierCatalog } from "./importer";
-import { FIXTURE_SOURCES } from "./importer.test";
 import { OMNIROUTE_PIN } from "./pin";
 import {
   decideOmniRouteRoute,
@@ -25,6 +24,7 @@ import {
   omnirouteModels,
   omnirouteProvider,
 } from "./provider";
+import { FIXTURE_SOURCES } from "./testing/catalog-sources";
 import {
   type FakeOmniRoute,
   startFakeOmniRoute,
