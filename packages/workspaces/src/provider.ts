@@ -1221,14 +1221,11 @@ export async function createLocalWorkspaceProvider(
               reason: `Binary files have no text patch: ${binary.slice(0, 20).join(", ")}`,
             };
           const tree = join(scratch, "tree");
-          await mkdir(tree, { recursive: true });
-          for (const file of baseFiles) {
-            if (!file.data) continue;
-            const target = join(tree, file.path);
-            await mkdir(dirname(target), { recursive: true });
-            await writeFile(target, file.data, { mode: file.mode });
-            await chmod(target, file.mode);
-          }
+          // Empty subdirectories can prevent Git replacing a directory with a file.
+          await materializeSnapshot(tree, {
+            files: baseFiles,
+            directories: manifest.directories,
+          });
           if (patch.byteLength > 0) {
             const patchFile = join(scratch, "candidate.patch");
             await writeFile(patchFile, patch);

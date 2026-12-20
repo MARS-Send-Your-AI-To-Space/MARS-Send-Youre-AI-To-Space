@@ -2749,6 +2749,46 @@ test("combined file/directory replacements require every displaced file to be de
   }
 });
 
+test("the combined patch proof includes empty subdirectories that block a directory replacement [stub runner]", async () => {
+  const f = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      const folder = join(workspaceDir, "folder");
+      await rm(folder, { recursive: true });
+      await writeFile(folder, "replacement\n");
+      return {};
+    }),
+  });
+  try {
+    const folder = join(f.sourceRoot, "folder");
+    await mkdir(join(folder, "empty"), { recursive: true });
+    await writeFile(join(folder, "item"), "tracked\n");
+    const original = await f.provider.execute(
+      context,
+      await f.provider.prepare(context, "replace-folder"),
+      ["fixture-command"],
+      budget,
+    );
+    const { changes, baseline_sha256 } = await f.provider.reviewChanges(
+      context,
+      original.workspace,
+    );
+    const combined = await f.provider.prepare(context, "combined-folder", {
+      files: planChanges(changes).files,
+      baseline_sha256,
+    });
+    const exported = await f.provider.exportPatch(context, combined, {
+      compareSourceBaseline: true,
+    });
+    expect(exported.source_baseline).toBe("matches");
+    expect(exported.round_trip.status).toBe("failed");
+    expect(await readFile(join(folder, "item"), "utf8")).toBe("tracked\n");
+    expect(await readdir(join(folder, "empty"))).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
 test("a combined workspace preserves added, deleted, executable and binary boundaries [stub runner]", async () => {
   const fixture = await makeFixture({
     git: false,
