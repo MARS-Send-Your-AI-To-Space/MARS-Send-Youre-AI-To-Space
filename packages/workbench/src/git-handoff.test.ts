@@ -134,6 +134,72 @@ test("Git handoff refuses dirty, moved, or non-applying source without creating 
   });
 });
 
+for (const [change, args] of [
+  ["switching branches at the same commit", ["checkout", "-b", "other"]],
+  ["detaching at the same commit", ["checkout", "--detach"]],
+  [
+    "moving the branch tip",
+    ["commit", "--allow-empty", "--no-gpg-sign", "-m", "moved"],
+  ],
+] as const) {
+  test(`Git handoff blocks ${change} during verification`, async () => {
+    await repository(async (source, git) => {
+      const result = await createGitHandoff(source)(
+        "pull_request",
+        async () => {
+          git(...args);
+          return patch();
+        },
+      );
+      expect(result).toMatchObject({
+        status: "blocked",
+        reason: expect.stringContaining("changed during handoff"),
+      });
+      expect(git("branch", "--list", "mars/*")).toBe("");
+      expect(git("status", "--porcelain")).toBe("");
+    });
+  });
+}
+
+test("Git handoff cannot create a branch while another writer locks HEAD", async () => {
+  await repository(async (source, git) => {
+    const lock = join(source, ".git", "HEAD.lock");
+    const result = await createGitHandoff(source)("branch", async () => {
+      await writeFile(lock, "other writer", { flag: "wx" });
+      return patch();
+    });
+    expect(result.status).toBe("blocked");
+    expect(git("branch", "--list", "mars/*")).toBe("");
+    expect(await readFile(lock, "utf8")).toBe("other writer");
+  });
+});
+
+test("Git handoff keeps a detached checkout detached and offers manual publication", async () => {
+  await repository(async (source, git) => {
+    git("checkout", "--detach");
+    const base = git("rev-parse", "HEAD");
+    const result = await createGitHandoff(source)("pull_request", async () =>
+      patch(),
+    );
+    if (result.status !== "committed") throw new Error(result.reason);
+    expect(result.publication.status).toBe("manual");
+    expect(git("rev-parse", `${result.commit}^`)).toBe(base);
+    expect(git("branch", "--show-current")).toBe("");
+    expect(git("rev-parse", "HEAD")).toBe(base);
+  });
+});
+
+test("Git handoff ignores a new tag that makes the short branch name ambiguous", async () => {
+  await repository(async (source, git) => {
+    const result = await createGitHandoff(source)("branch", async () => {
+      git("tag", "main");
+      return patch();
+    });
+    expect(result.status).toBe("committed");
+    expect(git("symbolic-ref", "HEAD")).toBe("refs/heads/main");
+  });
+});
+
 test("requesting a PR without a suitable origin preserves the local commit and gives manual next steps", async () => {
   await repository(async (source, git) => {
     const result = await createGitHandoff(source)("pull_request", async () =>
