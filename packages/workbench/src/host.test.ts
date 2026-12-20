@@ -7671,12 +7671,31 @@ test("host checks are advertised by id only and refused without execute approval
   await noSandbox.close();
 });
 
+test("code referencing credentials is allowed in tasks and steering", async () => {
+  const f = await fixture();
+  const api = await f.makeHost();
+  const request = "Review this line: const token = await getToken();";
+  await api.create(context(), { ...task(), request });
+  expect((await api.inspect(context(), "task")).request).toBe(request);
+  await api.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: true, execute: false },
+  });
+  await api.steer(context(), "task", request);
+  expect(required(f.sessions[0]).steering).toEqual([request]);
+  required(f.sessions[0]).finish("completed");
+  await required(f.sessions[0]).disposed;
+  await api.close();
+});
+
 test("task requests never persist credentials or configured provider keys", async () => {
   const { host } = await hostCheckFixture();
   const api = await host();
   for (const request of [
     "echo dummy-not-live",
     "show token=synthetic-canary",
+    'const token = "synthetic-canary";',
   ]) {
     await expect(
       api.create(context(), { ...task(), request }),

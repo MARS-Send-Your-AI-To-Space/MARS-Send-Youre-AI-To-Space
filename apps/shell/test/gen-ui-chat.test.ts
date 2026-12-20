@@ -129,8 +129,9 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
       turnId: randomUUID(),
       consent: true,
     };
-    const result = await chat.call({ ...request, text: "question" }, (d) =>
-      chunks.push(d.text),
+    const result = await chat.call(
+      { ...request, text: "Review const token = await getToken();" },
+      (d) => chunks.push(d.text),
     );
     expect(result.ok).toBe(true);
     expect(chunks.join("")).toContain("ok");
@@ -145,6 +146,7 @@ test("split key echoes never reach chat deltas, persisted history or replay", as
     }
     for (const text of [
       "Bearer other-canary",
+      'const token = "other-canary";',
       "Password: not required other-canary",
     ]) {
       const rejected = await chat.call({ ...request, id: randomUUID(), text });

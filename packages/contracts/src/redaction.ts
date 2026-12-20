@@ -27,6 +27,10 @@ const assignment = new RegExp(
 );
 const negatedStatus =
   /^not[ \t]+(?:required|needed|configured|set|provided)\.?[ \t]*(?:\r?\n|$)/i;
+// A declaration reading a credential is not a literal credential. Only
+// exempt references and argument-free calls, never embedded string values.
+const credentialReference =
+  /^(?:(?:await\s+)?[\w$]+(?:\.[\w$]+)*\(\s*\)|process\.env\.[\w$]+)(?=\s*;|\s*$)/;
 
 function maskHeaders(text: string): string {
   if (!/\b(?:cookie|authorization):/i.test(text)) return text;
@@ -117,7 +121,12 @@ function maskAssignments(text: string) {
       cursor = next;
       continue;
     }
-    if (prefix.includes(":") && negatedStatus.test(text.slice(next))) {
+    if (
+      (prefix.includes(":") && negatedStatus.test(text.slice(next))) ||
+      (prefix.includes("=") &&
+        /\b(?:const|let|var)\b\s*$/.test(text.slice(0, match.index)) &&
+        credentialReference.test(text.slice(next)))
+    ) {
       out += raw;
       continue;
     }
