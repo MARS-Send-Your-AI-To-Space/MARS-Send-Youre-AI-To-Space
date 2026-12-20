@@ -193,6 +193,18 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
         if (enclosing) break;
         quote = "";
       }
+    } else if (
+      i < start &&
+      ch === "#" &&
+      (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
+    ) {
+      // Quotes in shell comments are prose, not multiline strings.
+      const end = text.indexOf("\n", start);
+      return end < 0
+        ? text.length
+        : text.charAt(end - 1) === "\r"
+          ? end - 1
+          : end;
     } else if (ch === "'" || ch === '"' || ch === "`") quote = ch;
     else if (i >= start) {
       if (ch === "(") depth++;

@@ -116,6 +116,14 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("shell comment punctuation never consumes the following command", () => {
+  for (const comment of ["# don't share", 'echo done # avoid "printing']) {
+    const script =
+      "```sh\r\n" + comment + " PASSWORD=inert\r\necho next\r\n```";
+    expect(redactSecrets(script)).toBe(script.replace("inert", "[redacted]"));
+  }
+});
+
 test("compact shell arrays preserve the closing parenthesis", () => {
   for (const word of ["inert", "'inert'", '"inert"']) {
     const command = "$ vars=(PASSWORD=" + word + ") && echo done";
