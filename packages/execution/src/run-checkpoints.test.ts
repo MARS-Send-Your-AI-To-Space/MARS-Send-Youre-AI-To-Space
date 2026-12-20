@@ -31,9 +31,10 @@ function fixture() {
     session: ReturnType<typeof open>,
     id: string,
     params: Record<string, unknown>,
+    name = tool.name,
   ) =>
     session
-      .wrap(tool)
+      .wrap({ ...tool, name })
       .execute(
         id,
         params,
@@ -55,7 +56,7 @@ test("receipts repair the pre-SDK-result gap once and survive a second crash", a
     argv: ["publish"],
   });
   expect(replay.content).toEqual([
-    { type: "text", text: expect.stringContaining("Saved output") },
+    { type: "text", text: expect.stringContaining("before interruption") },
   ]);
   const third = f.open([]);
   third.begin();
@@ -113,6 +114,21 @@ test("a failed intent flush aborts before dispatch; stale steering cannot unlock
   } finally {
     flush.mockRestore();
   }
+});
+
+test("a resumed edit cannot make an old test run look like fresh evidence", async () => {
+  const f = fixture();
+  const first = f.open();
+  first.begin();
+  const command = { argv: ["bun", "test"] };
+  await f.invoke(first, "test", command);
+  const resumed = f.open([]);
+  resumed.begin();
+  await f.invoke(resumed, "edit", { path: "lib.ts" }, "mars_edit");
+  const replay = await f.invoke(resumed, "again", command);
+  expect(replay.isError).toBe(true);
+  expect(JSON.stringify(replay.content)).not.toContain("Saved output");
+  expect(f.calls()).toBe(2);
 });
 
 test("ordinary pause with a new instruction can repeat an earlier command", async () => {

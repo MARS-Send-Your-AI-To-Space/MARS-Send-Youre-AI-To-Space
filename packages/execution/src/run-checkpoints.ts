@@ -179,11 +179,15 @@ export function runCheckpoints(
           const prior = replay.get(key);
           if (prior) {
             if (prior.text == null) throw new Error(uncertain);
+            // The original result belongs in history, not as fresh evidence
+            // about a workspace that may have changed since the interruption.
             return {
+              isError:
+                tool.name === "mars_execute" || tool.name === "mars_verify",
               content: [
                 {
                   type: "text",
-                  text: `Already completed before interruption: ${prior.text}`,
+                  text: "Already completed before interruption. Not run again; the current state has not been verified.",
                 },
               ],
             };
