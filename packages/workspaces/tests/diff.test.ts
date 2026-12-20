@@ -77,6 +77,22 @@ test("separate local edits in large files don't inherit the whole-file patch's o
   );
 });
 
+test("an insertion before a replaced line doesn't consume that line", () => {
+  const base = "first\nlast\n";
+  const insert = changes(base, "first\ninserted\nlast\n");
+  const replace = changes(base, "first\nupdated\n");
+  for (const edits of [
+    [...insert, ...replace],
+    [...replace, ...insert],
+  ]) {
+    const plan = planChanges(edits);
+    expect(plan.conflicts.size).toBe(0);
+    expect(applyChanges(base, plan.files.get("a.ts") ?? [])).toBe(
+      "first\ninserted\nupdated\n",
+    );
+  }
+});
+
 test("overlaps, competing insertions, deletes and conflicting creations block a combination", () => {
   const base = "a\nb\n";
   for (const [a, b] of [

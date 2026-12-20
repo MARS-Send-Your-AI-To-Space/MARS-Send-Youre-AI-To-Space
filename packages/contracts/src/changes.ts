@@ -70,7 +70,9 @@ function overlaps(a: WorkspaceChange, b: WorkspaceChange) {
     return a.kind !== "modified" && b.kind !== "modified";
   if (a.kind !== "modified" || b.kind !== "modified") return true;
   const [left, right] = a.start < b.start ? [a, b] : [b, a];
-  if (left.start === right.start || left.end > right.start) return true;
+  if (left.start === right.start)
+    return (left.start === left.end) === (right.start === right.end);
+  if (left.end > right.start) return true;
   // An append cannot follow an edit removing the final line break.
   return (
     left.end === right.start && left.after !== "" && !left.after.endsWith("\n")
