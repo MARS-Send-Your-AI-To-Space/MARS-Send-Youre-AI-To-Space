@@ -51,9 +51,10 @@ function maskHeaders(text: string): string {
     }
     return out + line.slice(cursor);
   }
-  // A +/- diff line ends before the next context line, even if indented.
+  // In a diff, a folded value is a line whose content after the marker is
+  // indented. Unindented context after a +/- header is unrelated.
   return text.replace(
-    /^[+-][ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):[^\r\n]*|(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:(?:set-)?cookie|(?:proxy-)?authorization):))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\b(?:cookie|authorization):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gimu,
+    /^[+-][ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):[^\r\n]*(?:\r?\n[+\- ][ \t]+\S[^\r\n]*)*|(?:(?<![\p{L}\p{N}_])|(?=["'\x60](?:(?:set-)?cookie|(?:proxy-)?authorization):))(["'\x60])(?:\\.|(?!\1)[^\\\r\n])*\1(?![\p{L}\p{N}_])|\b(?:cookie|authorization):[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gimu,
     (match, quote: string | undefined) => {
       if (!quote) return header(match);
       if (quote === '"' && /\\[rn]/.test(match)) {
