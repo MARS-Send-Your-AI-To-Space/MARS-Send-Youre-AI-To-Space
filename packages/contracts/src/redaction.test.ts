@@ -333,9 +333,11 @@ test("compact shell arrays preserve the closing parenthesis", () => {
     const command = "$ vars=(PASSWORD=" + word + ") && echo done";
     expect(redactSecrets(command)).toBe(command.replace("inert", "[redacted]"));
   }
-  expect(redactSecrets("$ PASSWORD=$(echo inert) && echo done")).toBe(
-    "$ PASSWORD=[redacted] && echo done",
-  );
+  for (const word of ["$(echo inert)", "$(echo inert # ok\n)"]) {
+    expect(redactSecrets("$ PASSWORD=" + word + " && echo done")).toBe(
+      "$ PASSWORD=[redacted] && echo done",
+    );
+  }
 });
 
 test("compact shell commands preserve adjacent command boundaries", () => {

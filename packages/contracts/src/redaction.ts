@@ -243,7 +243,8 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
     ch = text.charAt(i);
     if (ch === "#" && !quote && wordStart) {
       const end = commentEnd(text, i, script);
-      if (end >= start) return { end, closing };
+      // A comment ends its line, not an unfinished substitution.
+      if (end >= start && !depth) return { end, closing };
       i = end - 1;
       continue;
     }
