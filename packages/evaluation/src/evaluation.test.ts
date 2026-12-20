@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   chmod,
   cp,
@@ -619,6 +619,34 @@ test("runner honours cancellation from the spawn callback", async () => {
   }
 }, 20_000);
 
+test("a throwing spawn observer cannot leave Harbor running", async () => {
+  const f = await runnerFixture(GOOD_PROBE, { FAKE_HARBOR_MODE: "hang" });
+  let spawned = 0;
+  try {
+    await expect(
+      f.runner.run({
+        manifest: await sampleManifest(),
+        arm: "baseline",
+        tasks: ["regex-log"],
+        repeats: 1,
+        jobName: "observer-error",
+        deadlineMs: Date.now() + 60_000,
+        maxConcurrency: 1,
+        onSpawn(pid) {
+          spawned = pid;
+          throw new Error("observer failed");
+        },
+      }),
+    ).rejects.toThrow("observer failed");
+    expect(spawned).toBeGreaterThan(0);
+    expect(() => process.kill(spawned, 0)).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
 // ----------------------------------------------------------------- service
 
 test("evaluation service runs both arms, stores report + trajectories durably and parses real-shaped results", async () => {
@@ -713,6 +741,31 @@ test("evaluation service runs both arms, stores report + trajectories durably an
         job.job_id,
       ),
     ).rejects.toThrow(/Unknown evaluation job/);
+
+    // Delay cancellation's read until a second job has finished. The stale
+    // snapshot must not be treated as an orphan left over from a restart.
+    const other = await service.submitComparison(
+      context,
+      manifestRef,
+      manifest.budget,
+    );
+    const read = service.store.read.bind(service.store);
+    const delayed = spyOn(service.store, "read").mockImplementationOnce(
+      async (id) => {
+        const snapshot = await read(id);
+        expect(snapshot?.status).toMatch(/pending|running/);
+        await service.settled(id);
+        return snapshot;
+      },
+    );
+    try {
+      await service.cancel(context, other.job_id);
+    } finally {
+      delayed.mockRestore();
+    }
+    const finished = await reopened.inspect(context, other.job_id);
+    expect(finished.status).toBe("completed");
+    expect(finished.artifacts).toHaveLength(1 + 12);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

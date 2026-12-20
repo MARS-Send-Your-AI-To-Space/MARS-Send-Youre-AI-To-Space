@@ -460,14 +460,15 @@ export function createSpecialistComparisonService(
   async function update(jobId: string, patch: Partial<JobRecord>) {
     const record = await read(jobId);
     if (!record) throw new SpecialistComparisonError("not_found");
+    // Recovery can start with a stale running snapshot. The persisted
+    // terminal result always wins, including for the reader that raced it.
+    if (record.status !== "pending" && record.status !== "running")
+      return record;
     const next = { ...record, ...patch, updated_at: now().toISOString() };
     await write(next);
     return next;
   }
   async function visible(context: RequestContext, jobId: string) {
-    // A read can return a running snapshot after the final rename and
-    // active.delete(). That job was not orphaned by a restart.
-    const wasActive = active.has(jobId);
     let record = await read(jobId);
     if (
       !record ||
@@ -480,7 +481,6 @@ export function createSpecialistComparisonService(
     }
     if (
       (record.status === "pending" || record.status === "running") &&
-      !wasActive &&
       !active.has(jobId)
     ) {
       record = await update(jobId, {

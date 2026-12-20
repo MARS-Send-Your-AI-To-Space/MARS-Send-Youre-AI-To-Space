@@ -471,6 +471,10 @@ export function createHarborRunner(options: HarborRunnerOptions) {
         stdout_tail: stdout,
         stderr_tail: stderr,
       };
+    } catch (error) {
+      killTree("cancelled");
+      await proc.exited;
+      throw error;
     } finally {
       clearTimeout(deadline);
       request.signal?.removeEventListener("abort", onAbort);

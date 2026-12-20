@@ -386,13 +386,18 @@ export function createEvaluationService(
       } satisfies JobResult;
     },
     async cancel(context, jobId) {
+      const wasActive = controllers.has(jobId);
       const record = await load(context, jobId);
       const controller = controllers.get(jobId);
       if (controller) {
         controller.abort();
         return;
       }
-      if (record.status === "pending" || record.status === "running") {
+      // The job can finish and drop its controller while load is in flight.
+      if (
+        !wasActive &&
+        (record.status === "pending" || record.status === "running")
+      ) {
         // No in-memory controller: this instance did not start the job (the
         // service restarted). Kill the persisted Harbor process groups
         // directly before recording the cancellation.

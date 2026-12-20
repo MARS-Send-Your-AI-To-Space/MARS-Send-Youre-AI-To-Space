@@ -652,7 +652,7 @@ test("a stale running snapshot cannot mark a completed job as interrupted", asyn
       "completed",
     );
     release.resolve();
-    await stale;
+    expect((await stale).status).toBe("completed");
     expect((await service.inspect(context, running.job_id)).status).toBe(
       "completed",
     );
