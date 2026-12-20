@@ -281,6 +281,30 @@ const previewLocator = {
   line_end: z.number().int().positive().nullable(),
 };
 
+/** Ephemeral comparison, never part of a reference's identity or stored message. */
+const head = { head_sha: previewLocator.commit_sha };
+export const ReferenceComparisonSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("unavailable") }).strict(),
+  z.object({ state: z.literal("missing"), ...head }).strict(),
+  z
+    .object({
+      state: z.enum(["changed", "ambiguous"]),
+      ...head,
+      path: previewLocator.path,
+    })
+    .strict(),
+  z
+    .object({
+      state: z.enum(["unchanged", "moved"]),
+      ...head,
+      path: previewLocator.path,
+      line_start: previewLocator.line_start,
+      line_end: previewLocator.line_end,
+    })
+    .strict(),
+]);
+export type ReferenceComparison = z.infer<typeof ReferenceComparisonSchema>;
+
 /**
  * `references.resolve` result. A viewer without repo access receives exactly
  * `{ state: "restricted" }`; a nonmember receives `not_found` instead.
@@ -294,6 +318,7 @@ export const ReferencePreviewSchema = z.discriminatedUnion("state", [
       text: z.string(),
       total_lines: z.number().int().nonnegative(),
       truncated: z.boolean(),
+      comparison: ReferenceComparisonSchema.optional(),
     })
     .strict(),
   ...ReferencePreviewStateSchema.options

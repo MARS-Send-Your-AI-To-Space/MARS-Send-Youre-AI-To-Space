@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { planChanges } from "@mars/contracts";
 import {
   type ArtifactRef,
   buildDockerRunArgs,
@@ -2685,6 +2686,166 @@ test("runCheck refuses a stale candidate revision and reports a missing sandbox"
         timeoutMs: 1_000,
       }),
     ).rejects.toBeInstanceOf(SandboxUnavailableError);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("combined file/directory replacements require every displaced file to be deleted [stub runner]", async () => {
+  const f = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      const file = join(workspaceDir, "tracked.txt");
+      await rm(file);
+      await mkdir(file);
+      await writeFile(join(file, "item"), "new child\n");
+      const dir = join(workspaceDir, "folder");
+      await rm(dir, { recursive: true });
+      await writeFile(dir, "new file\n");
+      return {};
+    }),
+  });
+  try {
+    await mkdir(join(f.sourceRoot, "folder/sub"), { recursive: true });
+    await writeFile(join(f.sourceRoot, "folder/item"), "old child\n");
+    await writeFile(join(f.sourceRoot, "folder/sub/other"), "another\n");
+    const workspace = await f.provider.prepare(context, "replacements");
+    const original = await f.provider.execute(
+      context,
+      workspace,
+      ["fixture-command"],
+      budget,
+    );
+    const { changes, baseline_sha256 } = await f.provider.reviewChanges(
+      context,
+      original.workspace,
+    );
+    const plan = planChanges(changes);
+    expect(plan.conflicts.size).toBe(0);
+    for (const path of ["tracked.txt", "folder/sub/other"]) {
+      const partial = new Map(plan.files);
+      partial.delete(path);
+      await expect(
+        f.provider.prepare(context, "incomplete", {
+          files: partial,
+          baseline_sha256,
+        }),
+      ).rejects.toBeInstanceOf(RevisionConflictError);
+    }
+    const combined = await f.provider.prepare(context, "complete", {
+      files: plan.files,
+      baseline_sha256,
+    });
+    const tree = await f.provider.workspacePath(context, combined);
+    expect(await readFile(join(tree, "tracked.txt/item"), "utf8")).toBe(
+      "new child\n",
+    );
+    expect(await readFile(join(tree, "folder"), "utf8")).toBe("new file\n");
+    expect(
+      (await f.provider.exportPatch(context, combined)).round_trip,
+    ).toEqual({ status: "passed", reason: null });
+  } finally {
+    await f.close();
+  }
+});
+
+test("the combined patch proof includes empty subdirectories that block a directory replacement [stub runner]", async () => {
+  const f = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      const folder = join(workspaceDir, "folder");
+      await rm(folder, { recursive: true });
+      await writeFile(folder, "replacement\n");
+      return {};
+    }),
+  });
+  try {
+    const folder = join(f.sourceRoot, "folder");
+    await mkdir(join(folder, "empty"), { recursive: true });
+    await writeFile(join(folder, "item"), "tracked\n");
+    const original = await f.provider.execute(
+      context,
+      await f.provider.prepare(context, "replace-folder"),
+      ["fixture-command"],
+      budget,
+    );
+    const { changes, baseline_sha256 } = await f.provider.reviewChanges(
+      context,
+      original.workspace,
+    );
+    const combined = await f.provider.prepare(context, "combined-folder", {
+      files: planChanges(changes).files,
+      baseline_sha256,
+    });
+    const exported = await f.provider.exportPatch(context, combined, {
+      compareSourceBaseline: true,
+    });
+    expect(exported.source_baseline).toBe("matches");
+    expect(exported.round_trip.status).toBe("failed");
+    expect(await readFile(join(folder, "item"), "utf8")).toBe("tracked\n");
+    expect(await readdir(join(folder, "empty"))).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a combined workspace preserves added, deleted, executable and binary boundaries [stub runner]", async () => {
+  const fixture = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      await mkdir(join(workspaceDir, "src"));
+      await writeFile(
+        join(workspaceDir, "src/new.sh"),
+        "#!/bin/sh\r\necho hi",
+        { mode: 0o755 },
+      );
+      await chmod(join(workspaceDir, "run.sh"), 0o644);
+      await rm(join(workspaceDir, "tracked.txt"));
+      await writeFile(join(workspaceDir, "new.bin"), new Uint8Array([0, 255]));
+      return {};
+    }),
+  });
+  try {
+    const { provider, workspace } = fixture;
+    const original = await provider.execute(
+      context,
+      workspace,
+      ["fixture-command"],
+      budget,
+    );
+    const review = await provider.reviewChanges(context, original.workspace);
+    expect(review.changes.map((edit) => edit.kind)).toEqual([
+      "binary",
+      "mode",
+      "added",
+      "deleted",
+    ]);
+    const { files, conflicts } = planChanges(
+      review.changes.filter((edit) => edit.kind !== "binary"),
+    );
+    expect(conflicts.size).toBe(0);
+    const combination = { baseline_sha256: review.baseline_sha256, files };
+    const combined = await provider.prepare(context, "combined", combination);
+    expect(combined.workspace_id).not.toBe(workspace.workspace_id);
+    const tree = await provider.workspacePath(context, combined);
+    expect(await readFile(join(tree, "src/new.sh"), "utf8")).toBe(
+      "#!/bin/sh\r\necho hi",
+    );
+    expect((await lstat(join(tree, "src/new.sh"))).mode & 0o111).not.toBe(0);
+    expect((await lstat(join(tree, "run.sh"))).mode & 0o111).toBe(0);
+    expect(existsSync(join(tree, "tracked.txt"))).toBe(false);
+    expect(existsSync(join(tree, "new.bin"))).toBe(false);
+    const patch = await provider.exportPatch(context, combined, {
+      compareSourceBaseline: true,
+    });
+    expect(patch.round_trip.status).toBe("passed");
+    expect(patch.files).toBe(3);
+    await expect(
+      provider.prepare(context, "combined", combination),
+    ).rejects.toBeInstanceOf(RevisionConflictError);
+    expect(await hashDirectory(fixture.sourceRoot)).toBe(
+      fixture.initialSourceHash,
+    );
   } finally {
     await fixture.close();
   }

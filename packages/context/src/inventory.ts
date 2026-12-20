@@ -45,8 +45,8 @@ export interface InventoryResult {
 
 export interface InventoryOptions {
   root: string;
-  /** The call graph binds all files in one program instead of parsing each twice. */
-  typeScriptSourcesOnly?: boolean;
+  /** Display indexes bind their own syntax trees; leave the repository map unchanged. */
+  sourcesOnly?: "typescript" | "calls";
   confinement?: ConfinementMode;
   limits: RepositoryMapLimits;
   previous: ReadonlyMap<string, ParseCacheEntry>;
@@ -92,13 +92,22 @@ export async function inventoryTypeScriptSources(
   limits: RepositoryMapLimits,
   check: () => void,
 ) {
+  return inventoryCallSources(root, limits, check, "typescript");
+}
+
+export async function inventoryCallSources(
+  root: string,
+  limits: RepositoryMapLimits,
+  check: () => void,
+  sourcesOnly: "typescript" | "calls" = "calls",
+) {
   const { files, complete, skipped } = await inventoryInternal({
     root,
     limits,
     check,
     confinement: "anchored",
     previous: new Map(),
-    typeScriptSourcesOnly: true,
+    sourcesOnly,
   });
   return {
     files: files.map(({ path, text }) => ({ path, text })),
@@ -299,12 +308,13 @@ async function inventoryInternal(
         if (!complete) return;
         continue;
       }
-      if (name === ".gitignore" || !isSupportedLanguage(relative)) continue;
-      if (
-        options.typeScriptSourcesOnly &&
-        (!/\.(?:tsx?|[mc]ts)$/.test(name) || /\.d\.[mc]?ts$/.test(name))
-      )
-        continue;
+      if (options.sourcesOnly) {
+        const supported =
+          options.sourcesOnly === "typescript"
+            ? /\.(?:tsx?|[mc]ts)$/
+            : /\.(?:[tj]sx?|[mc][tj]s|py|go)$/;
+        if (!supported.test(name) || /\.d\.[mc]?ts$/.test(name)) continue;
+      } else if (!isSupportedLanguage(relative)) continue;
       if (isGeneratedName(relative)) {
         skip("generated");
         continue;
@@ -346,7 +356,7 @@ async function inventoryInternal(
       }
       const { text } = content;
       const sha256 = createHash("sha256").update(bytes).digest("hex");
-      if (options.typeScriptSourcesOnly) {
+      if (options.sourcesOnly) {
         files.push({
           path: relative,
           sha256,

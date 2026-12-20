@@ -10,6 +10,7 @@ import {
 } from "./core";
 import { TaskSessionMetadataFields } from "./session-folders";
 
+export * from "./changes";
 export * from "./core";
 export * from "./event-operations";
 export * from "./invisible";

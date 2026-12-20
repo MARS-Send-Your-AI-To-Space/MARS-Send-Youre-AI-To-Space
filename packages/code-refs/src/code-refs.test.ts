@@ -418,6 +418,125 @@ describe.skipIf(!GIT)("@mars/code-refs", () => {
   });
 
   describe("resolution pins to the commit", () => {
+    test("comparison tracks committed lines, not edits in the index or working tree", async () => {
+      const dir = join(root, "tracking");
+      mkdirSync(dir);
+      const git = (...args: string[]) => fixtureGit(dir, homeDir, ...args);
+      git("init", "-q");
+      const tracked = createRepoRegistry();
+      await tracked.register({ repo_id: "main-repo", dir, label: "Tracking" });
+      const path = "notes.txt";
+      const commit = (contents: string) => {
+        writeFileSync(join(dir, path), contents);
+        git("add", "-A");
+        git("commit", "-qm", "revision");
+        return git("rev-parse", "HEAD");
+      };
+      const sha = commit("first\nquote\nlast\n");
+      const range = locate(path, sha, [2, 2]);
+      const pinned = await resolveReference(tracked, range);
+      if (pinned.state !== "ok") throw new Error(pinned.state);
+      const compare = async (input = range, max_blob_bytes = 4096) => {
+        const result = await resolveReference(
+          tracked,
+          input,
+          { max_range_lines: 1, max_blob_bytes },
+          { compareHead: true },
+        );
+        ResolvedReferenceSchema.parse(result);
+        if (result.state !== "ok") throw new Error(result.state);
+        const { comparison, ...excerpt } = result;
+        if (input === range) expect(excerpt).toEqual(pinned);
+        return comparison;
+      };
+      expect(pinned).not.toHaveProperty("comparison");
+      expect(await compare()).toMatchObject({
+        state: "unchanged",
+        head_sha: sha,
+      });
+      const same = commit("first\nquote\nchanged outside the quote");
+      writeFileSync(join(dir, path), "staged");
+      git("add", path);
+      writeFileSync(join(dir, path), "dirty");
+      expect(await compare()).toMatchObject({
+        state: "unchanged",
+        head_sha: same,
+      });
+      expect(await compare(locate(path, sha))).toEqual({
+        state: "changed",
+        head_sha: same,
+        path,
+      });
+      const moved = commit("intro\r\nfirst\r\nquote\r\nlast");
+      expect(await compare()).toEqual({
+        state: "moved",
+        head_sha: moved,
+        path,
+        line_start: 3,
+        line_end: 3,
+      });
+      const changed = commit("first\nquote edited\nlast\n");
+      expect(await compare()).toEqual({
+        state: "changed",
+        head_sha: changed,
+        path,
+      });
+      const repeated = commit("quote\nother\nquote\n");
+      expect(await compare()).toEqual({
+        state: "ambiguous",
+        head_sha: repeated,
+        path,
+      });
+      commit("quote\nnew\nfirst\nquote\nlast\n");
+      expect(await compare()).toMatchObject({
+        state: "moved",
+        line_start: 4,
+        line_end: 4,
+      });
+      expect(await compare(range, 18)).toEqual({ state: "unavailable" });
+      const block = commit("prior\nstart\nbefore\nquote\nafter\nend\nnext\n");
+      commit(
+        "intro\nrevised\nstart\nbefore\nquote\nafter\nend\nnext\nbefore\nquote\nafter\n",
+      );
+      expect(await compare(locate(path, block, [4, 4]))).toMatchObject({
+        state: "moved",
+        line_start: 5,
+        line_end: 5,
+      });
+      commit("binary\0data");
+      expect(await compare()).toEqual({ state: "unavailable" });
+      git("rm", "-q", path);
+      git("commit", "-qm", "remove");
+      expect(await compare()).toEqual({
+        state: "missing",
+        head_sha: git("rev-parse", "HEAD"),
+      });
+      git("symbolic-ref", "HEAD", "refs/heads/unborn");
+      expect(await compare()).toEqual({ state: "unavailable" });
+    });
+
+    test("a bare repository can report a file rename without replacing the pin", async () => {
+      const result = await resolveReference(
+        registry,
+        { ...locate("renamed-old.txt", c1), repo_id: "bare-repo" },
+        {},
+        { compareHead: true },
+      );
+      expect(result).toMatchObject({
+        state: "ok",
+        commit_sha: c1,
+        path: "renamed-old.txt",
+        text: "renamed",
+        comparison: {
+          state: "moved",
+          path: "renamed-new.txt",
+          head_sha: c3,
+          line_start: null,
+          line_end: null,
+        },
+      });
+    });
+
     test("range at c1 survives the branch moving on", async () => {
       const result = await resolve(locate("src/app.ts", c1, [3, 4]));
       expect(result).toMatchObject({
@@ -692,6 +811,15 @@ describe.skipIf(!GIT)("@mars/code-refs", () => {
         const fixed = 1 + GIT_GLOBAL_FLAGS.length;
         expect(call.argv.slice(1, fixed)).toEqual([...GIT_GLOBAL_FLAGS]);
         for (const kv of GIT_CONFIG_OVERRIDES) expect(call.argv).toContain(kv);
+        if (call.argv.includes("HEAD^{commit}")) {
+          expect(call.argv.slice(fixed)).toEqual([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "HEAD^{commit}",
+          ]);
+          continue;
+        }
         const dash = call.argv.indexOf("--");
         const positional = call.argv.slice(fixed).filter((arg, i, all) => {
           if (dash >= 0 && i + fixed > dash) return false;

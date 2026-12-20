@@ -9,29 +9,39 @@ holdout tasks or accounting; every verdict is derived from Harbor's on-disk
 
 ## Real-bug agent replay and live evaluation
 
-The [real-bug suite](fixtures/real-bugs.json) pins 13 upstream fixes and their
-exact parents from [boltons](https://github.com/mahmoud/boltons) and
-[Toolz](https://github.com/pytoolz/toolz). It projects the tracked Python
-package sources, not repository history, tests, or checkout configuration,
-into a fresh agent workspace. The independent stdlib Python oracle uses
-behavioral assertions, mostly adapted from the upstream regression tests.
-The runner verifies red on the parent and green after applying the actual
-upstream source diff before running any model.
+The [real-bug suite](fixtures/real-bugs.json) (`mars-real-bug-v2`) pins 30
+upstream fixes and their exact parents across Python, JavaScript, C, and Perl
+from five repositories: [boltons](https://github.com/mahmoud/boltons) (12
+Python), [Toolz](https://github.com/pytoolz/toolz) (1 Python),
+[Underscore](https://github.com/jashkenas/underscore) (8 JavaScript),
+[cJSON](https://github.com/DaveGamble/cJSON) (5 C), and
+[YAML-Tiny](https://github.com/Perl-Toolchain-Gang/YAML-Tiny) (4 Perl). It
+projects only the tracked package sources — not repository history, tests,
+build scripts, or checkout configuration — into a fresh agent workspace. The
+independent stdlib Python oracle runs behavioral assertions for each language,
+mostly adapted from the upstream regression tests. The runner verifies red on
+the parent and green after applying the actual upstream source diff (30 oracle
+controls) before running any model.
 
 Requires Linux with working Bubblewrap user namespaces, Git, tar, Python 3,
-and Bun. Whole-trial resource limits are enforced with a cgroup v2 cgroup per
-command (aggregate memory.max and pids.max across every descendant), so the
-runner must be able to create child cgroups: either run as root, or run inside
-a delegated cgroup v2 subtree (e.g. a systemd unit with `Delegate=yes`) and
-point `MARS_EVAL_CGROUP` at it. On hosts where neither holds — including
-service containers whose cgroup is not delegated — every sandboxed command
-fails closed with a named prerequisite instead of running unbounded, and the
-report's oracle controls stay unvalidated. Clone both repos into the named
-subdirectories yourself; the runner uses local Git objects only:
+Node.js (on `PATH`), GCC (`/usr/bin/gcc` with libc headers), Perl
+(`/usr/bin/perl`), and Bun. Whole-trial resource limits are enforced with a
+cgroup v2 cgroup per command (aggregate memory.max and pids.max across every
+descendant), so the runner must be able to create child cgroups: either run as
+root, or run inside a delegated cgroup v2 subtree (e.g. a systemd unit with
+`Delegate=yes`) and point `MARS_EVAL_CGROUP` at it. On hosts where neither
+holds — including service containers whose cgroup is not delegated — every
+sandboxed command fails closed with a named prerequisite instead of running
+unbounded, and the report's oracle controls stay unvalidated. Clone all five
+repos into the named subdirectories yourself; the runner uses local Git objects
+only:
 
 ```sh
 git clone https://github.com/mahmoud/boltons.git "$EVAL_REPOS/boltons"
 git clone https://github.com/pytoolz/toolz.git "$EVAL_REPOS/toolz"
+git clone https://github.com/jashkenas/underscore.git "$EVAL_REPOS/underscore"
+git clone https://github.com/DaveGamble/cJSON.git "$EVAL_REPOS/cJSON"
+git clone https://github.com/Perl-Toolchain-Gang/YAML-Tiny.git "$EVAL_REPOS/YAML-Tiny"
 bun packages/evaluation/scripts/real-bugs.ts --dry-run --repos "$EVAL_REPOS" --out dry.json
 bun packages/evaluation/scripts/real-bugs.ts --replay --repos "$EVAL_REPOS" --out replay.json
 # With OPENROUTER_API_KEY provisioned and a tool-capable no-cost model:
@@ -39,7 +49,7 @@ bun packages/evaluation/scripts/real-bugs.ts --live --model vendor/model:free --
   --repos "$EVAL_REPOS" --out live.json
 # Or provision your named key and use --base-url https://host/v1 --key-env EVAL_KEY.
 # Pilot of 12 preselected tasks (first 12 ids lexicographically, chosen before
-# scoring; the omitted id is printed):
+# scoring; omitted ids are printed):
 bun packages/evaluation/scripts/real-bugs.ts --live --pilot --model vendor/model:free --free \
   --repos "$EVAL_REPOS" --out live.json
 ```
@@ -62,15 +72,17 @@ is spent only on unanswered cases.
 `--replay` supplies a deterministic script, not an LLM. It already knows
 the upstream edit, but must find the path via MARS search, read the edit
 range (including actual hashline anchors), apply it with the selected MARS
-tool, and run an import smoke through the sandboxed command tool. Each task
-runs in all three edit formats. Alternating tasks search with an explicit
-`path: "."` or omit the path as a control. Candidate behavior is then graded
-by the same private oracle regardless of the agent's final text. Reports
+tool, and run a per-language smoke check (Python module import, Node CommonJS
+`require`, `gcc -std=c99 -fsyntax-only`, or Perl module load) through the
+sandboxed command tool. Each task runs in all three edit formats (90 scripted
+replays across the full 30-task suite). Alternating tasks search with an
+explicit `path: "."` or omit the path as a control. Candidate behavior is then
+graded by the same private oracle regardless of the agent's final text. Reports
 include per-stage evidence and distinguish failed checks from unavailable
 verification. Candidate code runs in a no-network, read-only source mount
 with a clean environment; the oracle is absent from agent-command mounts.
 This local benchmark is for cooperative agents, not adversarial score
-integrity against Python code that attempts to tamper with its own verifier.
+integrity against candidate code that attempts to tamper with its own verifier.
 
 For a live paid model, pass `--input-rate` and `--output-rate` (USD per
 million tokens) and `--max-usd-per-task` instead of `--free`. In live mode
@@ -79,13 +91,15 @@ budget fixed for before/after runs. The optional `--training-lineage FILE
 --lineage-sha256 SHA256` rejects known MARS task/request/dataset overlaps;
 public upstream bugs cannot be assumed absent from provider pretraining.
 
-In the [measured offline run](fixtures/real-bug-replay-results.json), explicit-root
-searches failed in all 21 trials before root normalization, versus none afterward.
-Behavioral solves improved
-from 17/39 to 38/39; all 13 oracle controls passed in both runs. The remaining
-replace miss was an ambiguous substring in the scripted edit for
+In the [measured v1 Python offline run](fixtures/real-bug-replay-results.json)
+(the original 13-task Python set), explicit-root searches failed in all 21
+trials before root normalization, versus none afterward. Behavioral solves
+improved from 17/39 to 38/39; all 13 oracle controls passed in both runs. The
+remaining replace miss was an ambiguous substring in the scripted edit for
 `multidict-copy` — replay construction now expands pure-insertion regions
-until they are unique as raw substrings, and the pilot replay is 36/36.
+until they are unique as raw substrings, and the pilot replay is 36/36. The
+expanded v2 suite covers 30 oracle controls and 90 scripted replays across
+Python, JavaScript, C, and Perl.
 **Replay applies the known upstream patches to exercise the harness and edit
 tools; it is never a model score.** These are runtime replay results, not
 live model solve rates or evidence of an improvement in model reasoning.
