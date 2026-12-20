@@ -31,6 +31,21 @@ test("ordinary punctuation does not stall a streaming answer", () => {
   expect(deltas.join("")).toBe("Review: x = 3. ");
 });
 
+test("closed shell examples and subsequent prose stream before finalization", () => {
+  for (const example of [
+    "```bash\necho done\n```\n",
+    "$ echo done\n",
+    "~~~ sh\npwd\n~~~\n",
+  ]) {
+    const chunks: string[] = [];
+    const emit = chatDeltaFilter([], (text) => chunks.push(text));
+    for (const ch of example) emit(ch);
+    expect(chunks.join("")).toBe(example);
+    emit("Next sentence. ");
+    expect(chunks.at(-1)).toBe("Next sentence. ");
+  }
+});
+
 test("an introduction and complete card in one delta do not stall the stream", () => {
   for (const intro of ["Here is the diff:\n", "Review this: "]) {
     const chunks: string[] = [];

@@ -24,8 +24,8 @@ const shellFence =
 export function hasCredentialContext(prefix: string) {
   return (
     pendingCredential.test(prefix) ||
-    shellFence.test(prefix) ||
-    /^[ \t]*\$[ \t]+/m.test(prefix) ||
+    inShellFence(prefix, prefix.length) ||
+    /(?:^|\n)[ \t]*\$[ \t]+[^\n]*$/.test(prefix) ||
     /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]+$/.test(prefix)
   );
 }
@@ -159,9 +159,10 @@ function inShellFence(text: string, offset: number) {
     text.lastIndexOf("~~~", offset),
   );
   if (start < 0) return false;
+  const end = text.indexOf("\n", start);
   const line = text.slice(
     text.lastIndexOf("\n", start) + 1,
-    text.indexOf("\n", start),
+    end < 0 ? undefined : end,
   );
   return shellFence.test(line);
 }
