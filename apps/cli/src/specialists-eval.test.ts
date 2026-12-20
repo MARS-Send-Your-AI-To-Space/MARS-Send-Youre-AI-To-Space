@@ -102,9 +102,11 @@ test("refuses cleanly without a model key or serving, before touching anything",
       )
     ).code,
   ).toBe("heldout_invalid");
-  expect((await refusal(runSpecialistsEvaluate(args(), deps))).code).toBe(
-    "model_key_missing",
-  );
+  for (const extra of [[], ["--model-key-env", "not valid"]]) {
+    const invalid = await refusal(runSpecialistsEvaluate(args(extra), deps));
+    expect(invalid.code).toBe("model_key_missing");
+    expect(invalid.exitCode).toBe(2);
+  }
   const unset = await refusal(
     runSpecialistsEvaluate(args(["--model-key-env", "MARS_EVAL_KEY"]), {
       ...deps,
@@ -112,6 +114,7 @@ test("refuses cleanly without a model key or serving, before touching anything",
     }),
   );
   expect(unset.code).toBe("model_key_missing");
+  expect(unset.exitCode).toBe(1);
   expect(unset.message).toContain("MARS_EVAL_KEY is not set");
   const withKey = { ...deps, env: { MARS_EVAL_KEY: KEY } };
   expect(

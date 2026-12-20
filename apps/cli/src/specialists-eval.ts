@@ -42,6 +42,7 @@ export type SpecialistsEvalRefusalCode =
   | "live_evaluation_unavailable"
   | "trust_invalid"
   | "expectations_invalid"
+  | "prompt_unreadable"
   | "candidate_not_served"
   | "profile_mismatch"
   | "evaluation_refused";
@@ -51,11 +52,9 @@ export class SpecialistsEvalRefusal extends CliUsageError {
   constructor(
     readonly code: SpecialistsEvalRefusalCode,
     message: string,
+    exitCode: 1 | 2 = code === "usage" || code === "serving_missing" ? 2 : 1,
   ) {
-    super(
-      `mars specialists evaluate refused (${code}): ${message}`,
-      code === "usage" || code === "serving_missing" ? 2 : 1,
-    );
+    super(`mars specialists evaluate refused (${code}): ${message}`, exitCode);
   }
 }
 
@@ -203,6 +202,7 @@ export async function runSpecialistsEvaluate(
     throw new SpecialistsEvalRefusal(
       "model_key_missing",
       "pass --model-key-env NAME naming the environment variable that holds the model key",
+      2,
     );
   }
   if (!env[keyEnv]) {
@@ -390,7 +390,7 @@ async function openServingEvaluation(
       optimized = await readFile(values["prompt-optimized"], "utf8");
     } catch {
       throw new SpecialistsEvalRefusal(
-        "usage",
+        "prompt_unreadable",
         "--prompt-optimized must be readable",
       );
     }
