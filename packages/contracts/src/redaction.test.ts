@@ -107,6 +107,8 @@ test("an empty credential does not consume the next setting", () => {
   for (const text of [
     "PASSWORD=\nMODE=debug",
     "password: \r\n  port: 443",
+    "password:\nmax_connections: 100",
+    "db:\n  password:\n  pool-size: 10",
     "PASSWORD=\n\nMODE=debug",
     "PASSWORD=\n\nmode=debug",
     "password=\r\n \r\nexport service_url=https://example.test",
@@ -134,6 +136,7 @@ test("an empty credential does not consume the next setting", () => {
     "PASSWORD=\nabc=123",
     "PASSWORD=\n\np4ss=123",
     "Password:\n  p4ss: 123",
+    "password:\np4ss: 123",
   ]) {
     expect(redactSecrets(text)).not.toContain("123");
   }

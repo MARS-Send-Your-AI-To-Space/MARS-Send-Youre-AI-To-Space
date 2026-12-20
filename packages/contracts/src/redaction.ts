@@ -136,7 +136,8 @@ function startsSetting(prefix: string, rest: string) {
   return (
     (/^endpoint$/i.test(key) &&
       /^(?:https?:\/\/)?[\w.-]+(?::\d+)?(?:\/\S*)?$/i.test(scalar)) ||
-    (/(?:^|[_-])(?:port|count|timeout|limit|retries)$/i.test(key) &&
+    ((/(?:^|[_-])(?:port|count|timeout|limit|retries)$/i.test(key) ||
+      (!env && /^[a-z]+(?:[_.-][a-z]+)+$/i.test(key))) &&
       /^\d+$/.test(scalar)) ||
     ((!env || /(?:^|[_-])(?:enabled|disabled|debug)$/i.test(key)) &&
       /^(?:true|false)$/i.test(scalar)) ||
