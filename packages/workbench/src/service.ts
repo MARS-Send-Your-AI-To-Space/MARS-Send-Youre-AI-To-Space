@@ -30,6 +30,7 @@ import {
 import {
   type Scope,
   ScopeSchema,
+  type Task,
   VERIFICATION_SANDBOX_SETUP,
 } from "@mars/contracts";
 import { ensurePrivateStateDirectory } from "@mars/contracts/private-state";
@@ -705,8 +706,24 @@ export async function createWorkbenchService(
         rootDir: await privateSubdirectory(root, "collaboration"),
         hostPrivateRoots: [root, source],
       });
+      // Keep absolute checkout paths out of room instructions without
+      // weakening the publication gate for messages or delegated requests.
+      const roomHost = rooms.host;
+      const roomTask = (task: Task) => ({
+        ...task,
+        request: task.request.replaceAll(source, "."),
+      });
       collaboration = {
-        host: rooms.host,
+        host: {
+          ...roomHost,
+          openRoom: (context, input) =>
+            roomHost.openRoom(context, {
+              ...input,
+              task: roomTask(input.task),
+            }),
+          reviseTask: (context, roomId, task) =>
+            roomHost.reviseTask(context, roomId, roomTask(task)),
+        },
         agents: rooms.agents,
         delegation: options.managedDelegation,
       };

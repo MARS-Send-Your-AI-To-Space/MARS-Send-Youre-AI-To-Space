@@ -984,6 +984,7 @@ test("managed desktop delegation projects only this task's agents across cancell
     }
     async function start() {
       const pending = task();
+      pending.request = `Review ${join(f.source, "baseline.txt")}.`;
       Object.assign(pending.budget, {
         max_tokens: 120_000,
         max_depth: 3,
