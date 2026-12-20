@@ -112,6 +112,8 @@ test("an empty credential does not consume the next setting", () => {
     "password=\r\n \r\nexport service_url=https://example.test",
     "password=\n\nworker_count=4",
     "password:\n\n  username: alice",
+    "password:\n  verify_ssl: false",
+    "password:\n\n  cache: true",
     "password:\n\n  endpoint: https://example.test",
     "password:\n\n  endpoint: example.test",
     "password:\n\n  user: alice\n  enabled: true",
@@ -141,6 +143,7 @@ test("an empty credential does not consume the next setting", () => {
     "Password:\n\n  wrapped-canary",
     "Password:\nMODE=wrapped-canary",
     "PASSWORD=\nwrapped=fixture-canary",
+    "PASSWORD=\nwrapped=false-canary",
     "PASSWORD=\n  MODE=wrapped-canary",
     "PASSWORD=\nwrapped: fixture-canary",
   ]) {
@@ -242,6 +245,8 @@ test("diff context is not a folded header continuation", () => {
   for (const patch of [
     "-Cookie: old=1;\n+Cookie: new=2;\n  session=folded-canary\n unchanged",
     "+Cookie:\r\n \tsession=folded-canary\r\n unchanged",
+    "+Cookie: id=1;\n+  \n+  session=folded-canary\n unchanged",
+    "-Cookie: id=1;\r\n \t\r\n  session=folded-canary\n unchanged",
     "-Set-Cookie: id=1;\n-\tmore=folded-canary\n unchanged",
     "-  Cookie: id=1;\n-    more=folded-canary\n unchanged",
     " Cookie: id=1;\n-\told=folded-canary\n+\tnew=folded-canary\n unchanged",

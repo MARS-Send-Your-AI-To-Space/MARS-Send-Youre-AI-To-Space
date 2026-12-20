@@ -52,6 +52,8 @@ function maskDiffFolds(text: string) {
         return line;
       }
       const content = line.slice(1);
+      // Whitespace-only folds add no value but the header is still open.
+      if (/^[ \t]+\r?$/.test(content)) return line;
       const header =
         /^[ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):/i.test(content);
       // A sibling YAML key or Markdown bullet is not a continuation.
@@ -134,7 +136,7 @@ function startsSetting(prefix: string, rest: string) {
       /^(?:https?:\/\/)?[\w.-]+(?::\d+)?(?:\/\S*)?$/i.test(scalar)) ||
     (/(?:^|[_-])(?:port|count|timeout|limit|retries)$/i.test(key) &&
       /^\d+$/.test(scalar)) ||
-    (/(?:^|[_-])(?:enabled|disabled|debug)$/i.test(key) &&
+    ((!env || /(?:^|[_-])(?:enabled|disabled|debug)$/i.test(key)) &&
       /^(?:true|false)$/i.test(scalar)) ||
     (/^(?:(?:host|user)(?:name)?|mode)$/i.test(key) && /^[\w.-]+$/.test(scalar))
   );
