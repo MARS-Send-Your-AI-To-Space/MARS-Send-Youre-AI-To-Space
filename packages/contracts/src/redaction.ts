@@ -123,7 +123,12 @@ function startsSetting(prefix: string, rest: string) {
   if (env && /^[A-Z_][A-Z0-9_]*$/.test(key)) return true;
   const scalar = value.trimEnd();
   return (
-    /^(?:\d+|true|false|null)$/i.test(scalar) ||
+    (/^endpoint$/i.test(key) &&
+      /^(?:https?:\/\/)?[\w.-]+(?::\d+)?(?:\/\S*)?$/i.test(scalar)) ||
+    (/(?:^|[_-])(?:port|count|timeout|limit|retries)$/i.test(key) &&
+      /^\d+$/.test(scalar)) ||
+    (/(?:^|[_-])(?:enabled|disabled|debug)$/i.test(key) &&
+      /^(?:true|false)$/i.test(scalar)) ||
     (/^(?:(?:host|user)(?:name)?|mode)$/i.test(key) && /^[\w.-]+$/.test(scalar))
   );
 }

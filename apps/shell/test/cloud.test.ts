@@ -569,6 +569,7 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("PASSWORD=\n\nwrapped=fixture-canary"),
         ...turn("Password:\r\n \r\n  p4ss=wrapped-canary"),
         ...turn("PASSWORD=\n\n  MODE=wrapped-canary"),
+        ...turn("PASSWORD=\n\nabc=31415926"),
         ...turn("TOKEN=\n\npassword: inert-placeholder"),
         ...turn('api_key:\r\n \r\n  DB_PASSWORD="inert-placeholder"'),
         ...turn(
@@ -590,6 +591,7 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
     const { chats } = await mergeHistory(path, []);
     expect(JSON.stringify(chats)).not.toContain("canary");
     expect(JSON.stringify(chats)).not.toContain("inert-placeholder");
+    expect(JSON.stringify(chats)).not.toContain("31415926");
     expect(chats[0]?.messages[4]?.content).toContain("keep");
     expect(chats[0]?.messages[8]?.content).toBe(
       'curl -H "Authorization: [redacted]"',

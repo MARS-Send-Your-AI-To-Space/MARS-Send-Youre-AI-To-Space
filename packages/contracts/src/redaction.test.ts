@@ -93,6 +93,8 @@ test("an empty credential does not consume the next setting", () => {
     "password=\r\n \r\nexport service_url=https://example.test",
     "password=\n\nworker_count=4",
     "password:\n\n  username: alice",
+    "password:\n\n  endpoint: https://example.test",
+    "password:\n\n  endpoint: example.test",
     "password:\n\n  user: alice\n  enabled: true",
     "token=\n  \nexport MODE=debug",
     "password:\r\n  \r\n  host: example.test",
@@ -107,6 +109,13 @@ test("an empty credential does not consume the next setting", () => {
     "TOKEN=\n\nPASSWORD=[redacted]\nMODE=debug",
   );
   expect(redactSecrets("Password:\n  fixture-canary")).not.toContain("canary");
+  for (const text of [
+    "PASSWORD=\nabc=123",
+    "PASSWORD=\n\np4ss=123",
+    "Password:\n  p4ss: 123",
+  ]) {
+    expect(redactSecrets(text)).not.toContain("123");
+  }
   for (const wrapped of [
     "Password:\n  p4ss=wrapped-canary",
     "Password:\n  example: wrapped-canary",
