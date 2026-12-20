@@ -570,6 +570,7 @@ test("legacy header values, multiline keys and escaped JSON are scrubbed as comp
         ...turn("Password:\r\n \r\n  p4ss=wrapped-canary"),
         ...turn("PASSWORD=\n\n  MODE=wrapped-canary"),
         ...turn("PASSWORD=\n\nabc=31415926"),
+        ...turn("+Cookie: id=1;\n+  \n+  session=folded-canary"),
         ...turn("TOKEN=\n\npassword: inert-placeholder"),
         ...turn('api_key:\r\n \r\n  DB_PASSWORD="inert-placeholder"'),
         ...turn(

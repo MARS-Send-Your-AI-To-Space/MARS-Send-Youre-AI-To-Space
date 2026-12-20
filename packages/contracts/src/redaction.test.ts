@@ -223,6 +223,8 @@ test("diff context is not a folded header continuation", () => {
   for (const patch of [
     "-Cookie: old=1;\n+Cookie: new=2;\n  session=folded-canary\n unchanged",
     "+Cookie:\r\n \tsession=folded-canary\r\n unchanged",
+    "+Cookie: id=1;\n+  \n+  session=folded-canary\n unchanged",
+    "-Cookie: id=1;\r\n \t\r\n  session=folded-canary\n unchanged",
     "-Set-Cookie: id=1;\n-\tmore=folded-canary\n unchanged",
     "-  Cookie: id=1;\n-    more=folded-canary\n unchanged",
     " Cookie: id=1;\n-\told=folded-canary\n+\tnew=folded-canary\n unchanged",
