@@ -4540,7 +4540,7 @@ test("path-scoped writable children write only inside their claim and never exec
   const bindings: Awaited<ReturnType<ChildWorkspaceBinder>>[] = [];
   const finishers: ((outcome: ChildOutcome) => void)[] = [];
   let binder: ChildWorkspaceBinder | undefined;
-  const api = await f.makeHost(undefined, undefined, undefined, undefined, {
+  const roomOptions: WorkbenchCollaboration = {
     host: collaboration.host,
     agents: collaboration.agents,
     delegation: {
@@ -4563,16 +4563,25 @@ test("path-scoped writable children write only inside their claim and never exec
         },
       }),
     },
-  });
+  };
+  const api = await f.makeHost(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    roomOptions,
+    undefined,
+    { canExecute: true },
+  );
   const base = task();
   await api.create(context(), {
     ...base,
-    budget: { ...base.budget, max_duration_ms: 60_000, max_concurrency: 3 },
+    budget: { ...base.budget, max_duration_ms: 60_000, max_concurrency: 4 },
   });
   await api.start(context(), {
     task_id: "task",
     expected_revision: 0,
-    approvals: { read: true, write: true, execute: false },
+    approvals: { read: true, write: true, execute: true },
   });
   const session = required(f.sessions[0]);
   const delegation = required(
@@ -4592,19 +4601,43 @@ test("path-scoped writable children write only inside their claim and never exec
     role_label: "editor",
     instruction: "Edit the docs.",
     write: true,
+    execute: true,
     write_paths: ["docs"],
     max_tokens: 50,
     max_duration_ms: 30_000,
     max_steps: 2,
     max_messages: 2,
   });
+  await delegation.delegate({
+    role_label: "verifier",
+    instruction: "Check the baseline.",
+    workspace: "private",
+    execute: true,
+    max_tokens: 50,
+    max_duration_ms: 30_000,
+    max_steps: 2,
+    max_messages: 2,
+  });
   const deadline = Date.now() + 5_000;
-  while (bindings.length < 2 && Date.now() < deadline)
+  while (bindings.length < 3 && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 20));
   expect(launches.map((launch) => launch.approvals)).toEqual([
     { read: true, write: false, execute: false },
-    { read: true, write: true, execute: false },
+    { read: true, write: true, execute: true },
+    { read: true, write: false, execute: true },
   ]);
+  expect(f.prepareIds.map((id) => api.commandOwner(id))).toEqual([
+    "task",
+    undefined,
+    undefined,
+    "task",
+  ]);
+  expect(api.commandOwner("task.child.unregistered")).toBe(
+    "task.child.unregistered",
+  );
+  expect((await required(bindings[2]).tools.execute(["true"])).exit_code).toBe(
+    0,
+  );
   expect(required(launches[1]).workspace_mode).toBe("private");
   const editor = required(bindings[1]).tools;
   const bytes = new TextEncoder().encode("x");
@@ -4647,7 +4680,7 @@ test("path-scoped writable children write only inside their claim and never exec
     const listed = JSON.parse(await delegation.children()) as {
       state: string;
     }[];
-    if (listed.length === 2 && listed.every((c) => c.state === "completed"))
+    if (listed.length === 3 && listed.every((c) => c.state === "completed"))
       break;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }

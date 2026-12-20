@@ -647,10 +647,14 @@ export async function createWorkbenchService(
     }
     const remote = options.remoteWorkspace;
     const canExecute = Boolean(sandbox) || Boolean(remote);
-    const approveCommand = async (request: CommandApprovalRequest) =>
-      canExecute &&
-      (await store.inspect(request.context, request.task_id)).status ===
-        "running";
+    const approveCommand = async (request: CommandApprovalRequest) => {
+      const owner = host?.commandOwner(request.task_id);
+      return (
+        canExecute &&
+        owner !== undefined &&
+        (await store.inspect(request.context, owner)).status === "running"
+      );
+    };
     const remoteProvider = remote
       ? await createRemoteWorkspaceProvider({
           rootDir: join(root, "remote-workspaces"),

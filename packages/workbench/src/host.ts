@@ -373,6 +373,7 @@ export type WorkbenchHostApi = WorkbenchOperations &
       | "assignTaskFolder"
     >
   > & {
+    commandOwner(workspaceTaskId: string): string | undefined;
     close(): Promise<void>;
   };
 
@@ -4423,6 +4424,20 @@ export async function createWorkbenchHost(
   const startSession = serialize((_, params) => params.task_id, api.start);
   return {
     scope: api.scope,
+    commandOwner(workspaceTaskId) {
+      // A child has a private workspace but no task-store row. Only bind
+      // registered launches, never infer authority from an ID prefix.
+      for (const child of childLaunches.values()) {
+        if (childWorkspaceTaskId(child.child_task_id) !== workspaceTaskId)
+          continue;
+        return child.workspace_mode === "private" &&
+          child.approvals.execute &&
+          !child.write_paths.length
+          ? child.task_id
+          : undefined;
+      }
+      return workspaceTaskId;
+    },
     describe: track(api.describe),
     create: track(api.create),
     list: track(api.list),
