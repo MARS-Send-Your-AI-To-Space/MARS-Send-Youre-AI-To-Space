@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { type ExecException, execFile } from "node:child_process";
 import type { Stats } from "node:fs";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -72,7 +72,8 @@ async function windowsAcl(path: string, create: boolean) {
         MARS_PRIVATE_STATE_PATH: path,
         MARS_PRIVATE_STATE_CREATE: create ? "1" : "0",
       },
-      timeout: 10_000,
+      // A cold Windows PowerShell launch can take more than 10 seconds.
+      timeout: 30_000,
       windowsHide: true,
     },
   );
@@ -120,9 +121,11 @@ export async function ensurePrivateStateDirectory(
       onFailure?.(stage);
       return false;
     } catch (error) {
-      const failure = error as NodeJS.ErrnoException & { stdout?: string };
-      const detail = failure.stdout?.trim();
-      onFailure?.(`${stage}: ${detail || failure.code || failure.name}`);
+      const failure = error as ExecException;
+      const detail = failure.stdout?.toString().trim();
+      onFailure?.(
+        `${stage}: ${detail || failure.signal || failure.code || failure.name}`,
+      );
       return false;
     }
   }

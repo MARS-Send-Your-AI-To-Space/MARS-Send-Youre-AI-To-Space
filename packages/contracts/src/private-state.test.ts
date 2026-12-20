@@ -20,9 +20,10 @@ test.skipIf(process.platform !== "win32")(
     };
     try {
       let diagnosis: string | undefined;
-      const created = await ensurePrivateStateDirectory(root, (failure) => {
+      const recordFailure = (failure: string) => {
         diagnosis = failure;
-      });
+      };
+      const created = await ensurePrivateStateDirectory(root, recordFailure);
       expect(created, diagnosis).toBe(true);
       await writeFile(file, "{}");
       expect(await hasPrivateStateAccess(root, await stat(root))).toBe(true);
@@ -34,10 +35,14 @@ test.skipIf(process.platform !== "win32")(
       });
       grantEveryone(root);
       expect(await hasPrivateStateAccess(root, await stat(root))).toBe(false);
-      expect(await ensurePrivateStateDirectory(root)).toBe(false);
+      expect(await ensurePrivateStateDirectory(root, recordFailure)).toBe(
+        false,
+      );
+      expect(diagnosis).toBe("powershell: untrusted-allow-rule");
     } finally {
       await rm(scratch, { recursive: true, force: true });
     }
   },
-  20_000,
+  // Six sequential ACL checks, including the first PowerShell launch.
+  60_000,
 );
