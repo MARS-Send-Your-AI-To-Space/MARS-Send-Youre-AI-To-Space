@@ -3933,6 +3933,7 @@ test("coordinators delegate bounded children that run in private workspaces and 
   // revision at seeding time rather than the one frozen when the runtime began.
   f.revision = "r2";
   f.diffFiles = [
+    { path: "src/obsolete.ts", status: "deleted", patch: "" },
     {
       path: "src/feature.ts",
       status: "modified",
@@ -3961,6 +3962,7 @@ test("coordinators delegate bounded children that run in private workspaces and 
   expect(child.approvals).toEqual({ read: true, write: false, execute: false });
   expect(child.paid_models).toBe(false);
   expect(child.model_id).toEqual(expect.any(String));
+  expect(f.removes).toEqual(["src/obsolete.ts"]);
   expect(f.writes).toContain("src/feature.ts");
   expect(f.writeModes.get("src/feature.ts")).toBe(true);
   expect(required(bindings[0]).base_revision).toBe("r2");

@@ -86,7 +86,10 @@ import {
   type WatchEvidenceRecord,
   WatchEvidenceRecordSchema,
 } from "@mars/watch";
-import type { LocalWorkspaceProvider } from "@mars/workspaces";
+import {
+  type LocalWorkspaceProvider,
+  WorkspaceNotFoundError,
+} from "@mars/workspaces";
 import { z } from "zod";
 import { botSessionTools } from "./bot-sessions";
 import {
@@ -2141,7 +2144,15 @@ export async function createWorkbenchHost(
       const parent = await options.workspace.reopen(context, launch.task_id);
       const changes = await options.workspace.diff(context, parent);
       for (const file of changes.files) {
-        if (file.status === "deleted") throw new WorkbenchError("unavailable");
+        if (file.status === "deleted") {
+          // A retry may have already removed this file before recording the seed.
+          await options.workspace
+            .remove(context, workspace, file.path)
+            .catch((error) => {
+              if (!(error instanceof WorkspaceNotFoundError)) throw error;
+            });
+          continue;
+        }
         const executable = seededExecutable(file.patch);
         await options.workspace.write(
           context,
