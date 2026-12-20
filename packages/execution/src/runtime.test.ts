@@ -1710,6 +1710,94 @@ test("compaction cannot spend freed input space on an unaffordable paid reply", 
   }
 });
 
+test("restoring a parallel read cannot spend the paid reply allowance", async () => {
+  const f = await fixture(4096);
+  const model = { api: "fixture", provider: "fixture", id: "stub" } as Model;
+  const ledger: BudgetLedger = {
+    deadline: Date.now() + 60_000,
+    reserved_tokens: 0,
+    reserved_usd: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+  };
+  const budget = { ...f.task.budget, max_usd: 0.0026 };
+  const results = [
+    { name: "mars_read", args: { path: "invoice.ts" }, text: "x".repeat(1500) },
+    {
+      name: "mars_execute",
+      args: { argv: ["bun", "test"] },
+      text: JSON.stringify({
+        exit_code: 1,
+        stdout: `FAIL invoice\n${"x".repeat(8000)}`,
+        stderr: "",
+      }),
+    },
+  ];
+  const requests: Record<string, unknown>[] = [];
+  const holds: number[] = [];
+  try {
+    const bridge = createModelBridge({
+      registry: f.registry,
+      env: f.env,
+      selected: selectExecutionModel(f.registry, "fixture/paid"),
+      ledger,
+      budget,
+      signal: new AbortController().signal,
+      persistLedger: async (entry) => {
+        holds.push(entry.reserved_usd);
+      },
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)));
+        if (requests.length > 1) return sse({ content: "Tests failed." });
+        return sse(
+          {
+            tool_calls: results.map(({ name, args }, index) => ({
+              index,
+              id: name,
+              type: "function",
+              function: { name, arguments: JSON.stringify(args) },
+            })),
+          },
+          "tool_calls",
+        );
+      },
+    });
+    const user = {
+      role: "user" as const,
+      content: "Check invoice.",
+      timestamp: 1,
+    };
+    const calls = await bridge(
+      model,
+      { messages: [user] },
+      { maxTokens: 128 },
+    ).result();
+    expect(calls.stopReason).toBe("toolUse");
+    const next = await bridge(model, {
+      messages: [
+        user,
+        calls,
+        ...results.map(({ name, text }) => ({
+          role: "toolResult" as const,
+          toolCallId: name,
+          toolName: name,
+          content: [{ type: "text" as const, text }],
+          isError: false,
+          timestamp: 3,
+        })),
+      ],
+    }).result();
+    expect(next.stopReason).toBe("stop");
+    expect(requests).toHaveLength(2);
+    expect(JSON.stringify(requests[1])).toContain("FAIL invoice");
+    expect(JSON.stringify(requests[1])).toContain("re-read before editing");
+    expect(requests[1]?.max_tokens).toBeGreaterThan(12);
+    expect(Math.max(...holds)).toBeLessThanOrEqual(budget.max_usd);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("pre-dispatch reservation and persistence failure fail closed without provider calls", async () => {
   const f = await fixture();
   let calls = 0;

@@ -284,32 +284,6 @@ export function createModelBridge(options: ModelBridgeOptions) {
             ? { workspaceRoots: options.workspaceRoots }
             : {},
         );
-        const remaining = budget.max_tokens - ledger.reserved_tokens;
-        const outputCap = maxOutputTokens(selected);
-        const capacity =
-          Math.min(remaining, selected.capabilities.contextWindow) - 512;
-        const reserve = Math.min(
-          outputCap,
-          streamOptions?.maxTokens ?? outputCap,
-          Math.floor(capacity / 4),
-        );
-        const fullBytes = jsonBytes(fullRequest);
-        const request = compactRequest(
-          fullRequest,
-          capacity - 1,
-          fullBytes,
-          capacity - reserve,
-        );
-        if (!request) throw new ExecutionLimitError();
-        // Reserve conservatively before dispatch; retain reservations after ambiguous failures.
-        const inputAllowance =
-          (request === fullRequest ? fullBytes : jsonBytes(request)) + 512;
-        let maxTokens = Math.min(
-          outputCap,
-          streamOptions?.maxTokens ?? outputCap,
-          remaining - inputAllowance,
-          selected.capabilities.contextWindow - inputAllowance,
-        );
         const inputRate = selected.pricing.free
           ? 0
           : selected.pricing.inputPerMTokUsd;
@@ -318,17 +292,46 @@ export function createModelBridge(options: ModelBridgeOptions) {
           : selected.pricing.outputPerMTokUsd;
         if (inputRate === undefined || outputRate === undefined)
           throw new ExecutionLimitError();
-        // Freed input space can buy fewer tokens when output costs more.
-        if (request !== fullRequest && outputRate > 0) {
-          const replyUsd = remainingUsd(
+        const capacity = Math.min(
+          budget.max_tokens - ledger.reserved_tokens,
+          selected.capabilities.contextWindow,
+        );
+        const outputCap = Math.min(
+          maxOutputTokens(selected),
+          streamOptions?.maxTokens ?? Infinity,
+        );
+        const reserve = Math.min(outputCap, Math.floor((capacity - 512) / 4));
+        // Limit optional history by dollars as well as tokens, then price
+        // the reply against the actual projection at its own rate.
+        function affordableTokens(rate: number, otherCostMicroUsd: number) {
+          if (rate === 0) return Infinity;
+          const available = remainingUsd(
             budget.max_usd,
-            ledger.reserved_usd + (inputAllowance * inputRate) / 1_000_000,
+            ledger.reserved_usd + otherCostMicroUsd / 1_000_000,
           );
-          maxTokens = Math.min(
-            maxTokens,
-            Math.floor((replyUsd * 1_000_000) / outputRate),
-          );
+          return Math.floor((available * 1_000_000) / rate);
         }
+        const inputLimit = (reply: number) =>
+          Math.min(
+            capacity - reply,
+            affordableTokens(inputRate, reply * outputRate),
+          ) - 512;
+        const fullBytes = jsonBytes(fullRequest);
+        const request = compactRequest(
+          fullRequest,
+          inputLimit(1),
+          fullBytes,
+          inputLimit(reserve),
+        );
+        if (!request) throw new ExecutionLimitError();
+        // Reserve conservatively before dispatch; retain reservations after ambiguous failures.
+        const inputAllowance =
+          (request === fullRequest ? fullBytes : jsonBytes(request)) + 512;
+        const maxTokens = Math.min(
+          outputCap,
+          capacity - inputAllowance,
+          affordableTokens(outputRate, inputAllowance * inputRate),
+        );
         if (maxTokens <= 0) throw new ExecutionLimitError();
         const reservedCost =
           (inputAllowance * inputRate + maxTokens * outputRate) / 1_000_000;
