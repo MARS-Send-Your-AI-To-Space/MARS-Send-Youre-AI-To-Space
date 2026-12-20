@@ -1712,25 +1712,13 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
     expect(out.content[0]?.text).toBe("authed-ok");
   });
 
-  it("releases idle HTTP sessions as the same credential rotates", async () => {
-    const started = Promise.withResolvers<void>();
-    const resume = Promise.withResolvers<void>();
-    let generation = 0;
-    const fixture = startStatefulMcpServer(undefined, undefined, async () => {
-      if (generation === 0) {
-        started.resolve();
-        await resume.promise;
-      }
-    });
+  async function rotatingClient(
+    fixture: ReturnType<typeof startStatefulMcpServer>,
+    credentialResolver: McpCredentialResolver,
+  ) {
     activeServers.push(fixture.server);
     const origin = fixture.server.url.origin;
-    const cp = await createControlPlane({
-      credentialResolver: {
-        async resolve() {
-          return `fixture-${generation}`;
-        },
-      },
-    });
+    const cp = await createControlPlane({ credentialResolver });
     const ctx = makeCtx();
     const config = makeConfig({
       id: "rotating",
@@ -1750,6 +1738,73 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
         input: {},
         credential_ref: "primary",
       });
+    const admit = (signal?: AbortSignal) =>
+      cp.loader.admitServer(ctx, config.id, "load", signal);
+    return { invoke, admit, loader: cp.loader };
+  }
+
+  it("keeps the working session when a pending credential rotation is cancelled", async () => {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const initializing = Promise.withResolvers<void>();
+    const sendHeaders = Promise.withResolvers<void>();
+    let rotating = false;
+    let pauseInitialization = false;
+    const fixture = startStatefulMcpServer(
+      undefined,
+      undefined,
+      async () => {
+        started.resolve();
+        await resume.promise;
+      },
+      async () => {
+        if (!pauseInitialization) return;
+        initializing.resolve();
+        await sendHeaders.promise;
+      },
+    );
+    const { invoke, admit } = await rotatingClient(fixture, {
+      async resolve({ grant_id }) {
+        pauseInitialization = rotating && grant_id !== "probe";
+        return rotating ? "replacement" : "original";
+      },
+    });
+    const controller = new AbortController();
+    const first = invoke();
+    try {
+      await started.promise;
+      rotating = true;
+      const replacement = admit(controller.signal);
+      await initializing.promise;
+      resume.resolve();
+      expect((await first).content[0]?.text).toBe("pong");
+      controller.abort();
+      await expect(replacement).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      resume.resolve();
+      sendHeaders.resolve();
+    }
+    rotating = false;
+    await invoke();
+    expect(fixture.calls[1]?.id).toBe(fixture.calls[0]?.id);
+    expect(fixture.invalidSessionRequests).toBe(0);
+  });
+
+  it("releases idle HTTP sessions as the same credential rotates", async () => {
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let generation = 0;
+    const fixture = startStatefulMcpServer(undefined, undefined, async () => {
+      if (generation === 0) {
+        started.resolve();
+        await resume.promise;
+      }
+    });
+    const { invoke, admit, loader } = await rotatingClient(fixture, {
+      async resolve() {
+        return `fixture-${generation}`;
+      },
+    });
     const first = invoke();
     try {
       await started.promise;
@@ -1762,7 +1817,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
       expect(fixture.sessions.size).toBe(2);
       // Roll back while the original call still holds its stateful session.
       generation = 0;
-      await cp.loader.admitServer(ctx, config.id);
+      await admit();
     } finally {
       resume.resolve();
     }
@@ -1770,7 +1825,7 @@ writeFileSync(${JSON.stringify(markerPath)}, "ran");
     expect(fixture.sessions.size).toBe(1);
     await invoke();
     expect(fixture.calls.at(-1)?.id).toBe(fixture.calls[0]?.id);
-    await cp.loader.closeAll();
+    await loader.closeAll();
     expect(fixture.sessions.size).toBe(0);
     expect(fixture.invalidSessionRequests).toBe(0);
   });

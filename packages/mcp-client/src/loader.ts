@@ -260,9 +260,12 @@ export function createTrustedMcpLoader(
         throw error;
       }
     })();
-    const slot = { ready: pending, ref: authentication?.ref, users: 1 };
+    const slot: ConnectionSlot = { ready: pending, ref: undefined, users: 1 };
     contexts.set(key, slot);
-    return pending;
+    const active = await pending;
+    // Only a validated replacement can retire a working session.
+    slot.ref = authentication?.ref;
+    return active;
   }
 
   function assertOriginMatch(
