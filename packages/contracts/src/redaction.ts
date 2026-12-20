@@ -21,8 +21,13 @@ const pendingCredential = new RegExp(
 export function hasCredentialContext(prefix: string) {
   return pendingCredential.test(prefix);
 }
+const assignedField = String.raw`${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}`;
+const followingCredential = new RegExp(
+  String.raw`^(?:--${field}\s|[+*_"'\x60-]{0,4}(?:[\w.-]+[_.-])?${assignedField})`,
+  "i",
+);
 const assignment = new RegExp(
-  String.raw`((?:(?:\b|_)(?!cookie:|authorization:[ \t]*["'\x60])${field}["']?[*_]{0,2}\s*[:=][*_]{0,2}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
+  String.raw`((?:(?:\b|_)(?!cookie:|authorization:[ \t]*["'\x60])${assignedField}|[?&](?:key|sig|signature)=|--${field}\s)\s*)(\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|(?:(?:Bearer|Basic|Token)\s+)?(?:\[redacted\]|[^\s"'&,;<>}]+))`,
   "gi",
 );
 const negatedStatus =
@@ -36,25 +41,28 @@ const credentialReference =
 // the new one. Context lines can continue a header on either side.
 function maskDiffFolds(text: string) {
   if (!/^[+-]/m.test(text)) return text;
-  let oldHeader = false;
-  let newHeader = false;
+  let oldIndent: number | undefined;
+  let newIndent: number | undefined;
   return text
     .split("\n")
     .map((line) => {
       const marker = line[0];
       if (marker !== "+" && marker !== "-" && marker !== " ") {
-        oldHeader = newHeader = false;
+        oldIndent = newIndent = undefined;
         return line;
       }
       const content = line.slice(1);
       const header =
         /^[ \t]*(?:(?:set-)?cookie|(?:proxy-)?authorization):/i.test(content);
-      const indented = /^[ \t]/.test(content);
-      const folded =
-        indented &&
-        ((marker !== "+" && oldHeader) || (marker !== "-" && newHeader));
-      if (marker !== "+") oldHeader = header || (indented && oldHeader);
-      if (marker !== "-") newHeader = header || (indented && newHeader);
+      // A sibling YAML key or Markdown bullet is not a continuation.
+      const indent = content.search(/[^ \t]/);
+      const oldFold =
+        marker !== "+" && oldIndent !== undefined && indent > oldIndent;
+      const newFold =
+        marker !== "-" && newIndent !== undefined && indent > newIndent;
+      if (marker !== "+" && !oldFold) oldIndent = header ? indent : undefined;
+      if (marker !== "-" && !newFold) newIndent = header ? indent : undefined;
+      const folded = oldFold || newFold;
       return folded ? marker + content.replace(/\S[^\r\n]*/, MASK) : line;
     })
     .join("\n");
@@ -105,6 +113,9 @@ function maskHeaders(text: string): string {
 }
 
 function startsSetting(prefix: string, rest: string) {
+  // Re-scan the next credential from its label, regardless of how the
+  // previous empty field was written (e.g. TOKEN= followed by Password:).
+  if (followingCredential.test(rest)) return true;
   // Match the label's syntax and indentation first. An arbitrary lower-case
   // word followed by '=' can be part of a wrapped password, even after a gap.
   const env = /=\s*\n$/.test(prefix);
@@ -117,10 +128,14 @@ function startsSetting(prefix: string, rest: string) {
   const [, key, value] = setting;
   if (!key || !value) return false;
   if (env && /^[A-Z_][A-Z0-9_]*$/.test(key)) return true;
-  if (isCredentialField(key)) return true;
   const scalar = value.trimEnd();
   return (
-    /^(?:\d+|true|false|null)$/i.test(scalar) ||
+    (/^endpoint$/i.test(key) &&
+      /^(?:https?:\/\/)?[\w.-]+(?::\d+)?(?:\/\S*)?$/i.test(scalar)) ||
+    (/(?:^|[_-])(?:port|count|timeout|limit|retries)$/i.test(key) &&
+      /^\d+$/.test(scalar)) ||
+    (/(?:^|[_-])(?:enabled|disabled|debug)$/i.test(key) &&
+      /^(?:true|false)$/i.test(scalar)) ||
     (/^(?:(?:host|user)(?:name)?|mode)$/i.test(key) && /^[\w.-]+$/.test(scalar))
   );
 }
