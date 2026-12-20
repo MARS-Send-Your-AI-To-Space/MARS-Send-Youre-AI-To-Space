@@ -84,6 +84,21 @@ test("display redaction covers provider tokens, headers, assignments and opaque 
   }
 });
 
+test("quoted, commented and arithmetic shifts do not open here-documents", () => {
+  for (const marker of [
+    '"<<EOF"',
+    "'<<EOF'",
+    '"foo <<EOF bar"',
+    "\\<\\<EOF",
+    "ok # <<EOF",
+    "$((1 << 2))",
+    "$((1<<2))",
+  ]) {
+    const input = `~~~bash\necho ${marker}\nPASSWORD=inert && echo done\n~~~`;
+    expect(redactSecrets(input)).toBe(input.replace("inert", "[redacted]"));
+  }
+});
+
 test("here-document bodies are literal data, not shell commands", () => {
   for (const marker of ["EOF", "'EOF'", '"EOF"', "\\EOF", "-EOF"]) {
     const example = [

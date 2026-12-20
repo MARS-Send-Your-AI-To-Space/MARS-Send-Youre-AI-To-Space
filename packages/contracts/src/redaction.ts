@@ -271,8 +271,9 @@ function hereDocLines(text: string) {
       else literal.add(line.index);
       continue;
     }
+    // Ignore << inside quotes, comments and arithmetic shifts.
     for (const match of line[0].matchAll(
-      /(?<!<)<<-?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([^\s<>&;|()]+))/g,
+      /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|(?:^|(?<=[\s;&|()]))#.*|\(\(.*?\)\)|(?<!<)<<-?[ \t]*(?:"([^"]+)"|'([^']+)'|\\?([^\s<>&;|()]+))/g,
     )) {
       const marker = match[1] ?? match[2] ?? match[3];
       if (marker)
