@@ -613,10 +613,16 @@ function standaloneService(
   });
 }
 
-test("a stale running snapshot cannot mark a completed job as interrupted", async () => {
-  const { memory, registry, service: original } = await setup();
+async function standaloneFixture() {
+  const { memory, registry, service } = await setup();
   const job = await registry.requestEvaluation(context, "specialist-1", "1");
-  await original.settled(context, job.job_id);
+  // The registry job must finish before teardown can remove its state directory.
+  expect((await service.settled(context, job.job_id)).status).toBe("completed");
+  return { memory, registry, job };
+}
+
+test("a stale running snapshot cannot mark a completed job as interrupted", async () => {
+  const { memory, registry, job } = await standaloneFixture();
   const recording = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   const service = standaloneService(memory, registry, {
@@ -664,8 +670,7 @@ test("a stale running snapshot cannot mark a completed job as interrupted", asyn
 });
 
 test("a verdict the registry sink did not record is never returned", async () => {
-  const { memory, registry } = await setup();
-  const job = await registry.requestEvaluation(context, "specialist-1", "1");
+  const { memory, registry, job } = await standaloneFixture();
   const service = standaloneService(memory, registry, {
     verdicts: {
       record: async () => {
@@ -685,27 +690,25 @@ test("a verdict the registry sink did not record is never returned", async () =>
 });
 
 test("cancelling during the last arm records no verdict", async () => {
-  const { memory, registry } = await setup();
-  const job = await registry.requestEvaluation(context, "specialist-1", "1");
+  const { memory, registry, job } = await standaloneFixture();
   const fixture = createFixtureArmEvaluator({ evaluator_id: "eval-1" });
-  let reached!: () => void;
-  const atCandidate = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const atCandidate = Promise.withResolvers<void>();
   const recorded: string[] = [];
   const service = standaloneService(memory, registry, {
     evaluator: {
       ...fixture,
       async evaluate(input) {
+        const outcome = await fixture.evaluate(input);
         if (input.target.arm === "candidate") {
-          reached();
-          await gate;
+          atCandidate.resolve();
+          if (!input.signal.aborted)
+            await new Promise<void>((resolve) =>
+              input.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              }),
+            );
         }
-        return fixture.evaluate(input);
+        return outcome;
       },
     },
     verdicts: {
@@ -719,10 +722,8 @@ test("cancelling during the last arm records no verdict", async () => {
     job.input_manifest,
     budget,
   );
-  await atCandidate;
-  const cancelled = service.cancel(context, running.job_id);
-  release();
-  await cancelled;
+  await atCandidate.promise;
+  await service.cancel(context, running.job_id);
   expect((await service.inspect(context, running.job_id)).status).toBe(
     "cancelled",
   );
