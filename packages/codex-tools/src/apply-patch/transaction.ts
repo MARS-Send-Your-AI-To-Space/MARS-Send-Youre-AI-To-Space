@@ -62,8 +62,18 @@ export class PatchTransaction implements PatchFileSystem {
     this.stage(path, text);
   }
 
+  private async existedBeforePatch(path: string) {
+    // A deleted (even if later recreated) file cannot have had children.
+    // Probing through it on the live tree would fail with ENOTDIR.
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1)) {
+      const parent = this.changes.get(path.slice(0, i));
+      if (parent?.text === null || parent?.recreated) return false;
+    }
+    return (await this.fs.exists(path)) !== null;
+  }
+
   async remove(path: string) {
-    if (this.changes.has(path) && (await this.fs.exists(path)) === null) {
+    if (this.changes.has(path) && !(await this.existedBeforePatch(path))) {
       this.stage(path, null);
       this.changes.delete(path);
       return;

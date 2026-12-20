@@ -331,6 +331,33 @@ describe("patch transactions", () => {
     expect(fs.snapshot()).toEqual({ b: "after\n" });
   });
 
+  test.each(["parent/final", "parent"])(
+    "moves a staged child to %s without probing through a live file",
+    async (destination) => {
+      const fs = Object.assign(new MemoryFs({ parent: "old\n" }), {
+        async exists(path: string) {
+          if (path.startsWith("parent/")) throw new Error("Not a directory");
+          return "file" as const;
+        },
+        async commitPatch(changes: readonly unknown[]) {
+          expect(changes).toMatchObject(
+            destination === "parent"
+              ? [{ path: "parent", text: "two\n", recreated: true }]
+              : [
+                  { path: "parent", text: null },
+                  { path: destination, text: "two\n" },
+                ],
+          );
+        },
+      });
+      const result = await applyPatch(
+        `*** Begin Patch\n*** Delete File: parent\n*** Add File: parent/sub/first\n+one\n*** Update File: parent/sub/first\n*** Move to: ${destination}\n@@\n-one\n+two\n*** End Patch`,
+        fs,
+      );
+      expect(result.ok).toBe(true);
+    },
+  );
+
   test("rolls back overwritten destinations, deletes and a write that throws after persisting", async () => {
     const original = { a: "old\n", b: "overwritten\n", c: "deleted\n" };
     const fs = new MemoryFs(original);
