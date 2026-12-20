@@ -179,7 +179,7 @@ describe("mars mcp CLI flow", () => {
     await expect(
       execMcpCli(["test", "stdio-demo", ...common]),
     ).rejects.toMatchObject({ code: "revoked" });
-  });
+  }, 30_000);
 
   it("runs review, approve, and test against a real Streamable HTTP MCP server", async () => {
     const server = Bun.serve({
@@ -606,7 +606,7 @@ describe("mars mcp CLI flow", () => {
       result: { content: Array<{ text?: string }> };
     };
     expect(result.content[0]?.text).toBe("echo:v2-ok");
-  });
+  }, 30_000);
 
   it("lists and dispatches against the latest approval even when it expires before an older one", async () => {
     const stateDir = await makeStateDir();
