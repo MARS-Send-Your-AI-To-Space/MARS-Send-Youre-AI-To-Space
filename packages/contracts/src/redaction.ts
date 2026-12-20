@@ -217,6 +217,7 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
   let quote = "";
   let script = "";
   let commandStart = lineStart;
+  let wordStart = true;
   let assignment = false;
   let i = lineStart;
   let enclosing = false;
@@ -235,10 +236,18 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
     if (ch === script) {
       if (i >= start) break;
       script = "";
+      wordStart = false;
       continue;
     }
     i = scriptIndex(text, i, script);
     ch = text.charAt(i);
+    if (ch === "#" && !quote && wordStart) {
+      const end = commentEnd(text, i, script);
+      if (end >= start) return { end, closing };
+      i = end - 1;
+      continue;
+    }
+    wordStart = !quote && /[\s;&|()]/.test(ch);
     if (ch === "\\" && quote !== "'") {
       i = scriptIndex(text, i + 1, script);
     } else if (quote) {
@@ -251,18 +260,11 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
         }
         quote = "";
       }
-    } else if (
-      i < start &&
-      ch === "#" &&
-      (i === lineStart || /[\s;&|()]/.test(text.charAt(i - 1)))
-    ) {
-      const end = commentEnd(text, i, script);
-      if (end >= start) return { end, closing };
-      i = end - 1;
     } else if (ch === "'" || ch === '"' || ch === "`") {
       if (i < start && !script && startsShellScript(text.slice(lineStart, i))) {
         script = ch;
         commandStart = i + 1;
+        wordStart = true;
       } else quote = ch;
     } else if (i < start && /[;&|(]/.test(ch)) {
       commandStart = i + 1;

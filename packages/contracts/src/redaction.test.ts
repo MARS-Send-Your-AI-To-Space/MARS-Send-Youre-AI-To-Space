@@ -322,6 +322,10 @@ test("shell comment punctuation never consumes the following command", () => {
       "```sh\r\n" + comment + " PASSWORD=inert\r\necho next\r\n```";
     expect(redactSecrets(script)).toBe(script.replace("inert", "[redacted]"));
   }
+  const printed = "~~~sh\necho PASSWORD=inert # don't share\necho next\n~~~";
+  expect(redactSecrets(printed)).toBe(
+    "~~~sh\necho PASSWORD=[redacted]\necho next\n~~~",
+  );
 });
 
 test("compact shell arrays preserve the closing parenthesis", () => {
