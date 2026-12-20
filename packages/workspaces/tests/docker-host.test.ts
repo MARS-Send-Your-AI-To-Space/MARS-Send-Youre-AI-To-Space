@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDockerSandbox, DockerSandboxPrerequisiteError } from "../src";
+import {
+  buildDockerRunArgs,
+  createDockerSandbox,
+  DockerSandboxPrerequisiteError,
+  type SandboxRunRequest,
+} from "../src";
 import {
   defaultDockerPath,
   isDockerDaemonUnavailable,
@@ -80,27 +85,62 @@ test("a missing or inaccessible Docker CLI is a prerequisite failure", async () 
   }
 });
 
+const invalidWindowsMounts = [
+  "C:relative",
+  "\\\\server\\share\\work",
+  "\\\\?\\C:\\work",
+  "C:\\work\\..\\elsewhere",
+  "C:/work/.. /elsewhere",
+  "C:/work,readonly",
+  'C:/work"',
+  "C:/work:stream",
+  "C:/NUL.txt",
+];
+
 test("Windows mount paths allow local drive roots and spaces, not aliases or mount option syntax", () => {
   for (const path of ["C:\\Users\\User Name\\work", "D:/work", "C:\\"]) {
     expect(isSafeDockerWorkspacePath(path, "win32")).toBe(true);
     expect(isSafeDockerWorkspacePath(path, "linux")).toBe(false);
   }
-  for (const path of [
-    "C:relative",
-    "\\\\server\\share\\work",
-    "\\\\?\\C:\\work",
-    "C:\\work\\..\\elsewhere",
-    "C:/work/.. /elsewhere",
-    "C:/work,readonly",
-    'C:/work"',
-    "C:/work:stream",
-    "C:/NUL.txt",
-  ]) {
+  for (const path of invalidWindowsMounts) {
     expect(isSafeDockerWorkspacePath(path, "win32")).toBe(false);
   }
   expect(isSafeDockerWorkspacePath("/safe workspace", "linux")).toBe(true);
   expect(isSafeDockerWorkspacePath("/workspace,readonly", "linux")).toBe(false);
 });
+
+test.skipIf(process.platform !== "win32")(
+  "Windows Docker arguments validate workspace and readonly mounts",
+  () => {
+    const config = resolveDockerConfig({ image, user });
+    const request = {
+      workspaceDir: "C:\\Users\\ADMINI~1\\Temp\\work",
+      argv: ["test"],
+      timeoutMs: 1000,
+      maxOutputBytes: 1000,
+      signal: new AbortController().signal,
+      runId: "mount",
+      labels: {},
+    };
+    const mount = { source: "D:\\Project Files\\deps", target: "vendor" };
+    const args = (overrides: Partial<SandboxRunRequest>) =>
+      buildDockerRunArgs(config, { ...request, ...overrides }, "mars-ws-mount");
+    expect(args({ readonlyMounts: [mount] })).toContain(
+      "type=bind,src=D:\\Project Files\\deps,dst=/workspace/vendor,readonly",
+    );
+    for (const source of invalidWindowsMounts) {
+      expect(() => args({ workspaceDir: source })).toThrow(
+        "Unsafe Docker workspace mount path",
+      );
+      expect(() => args({ readonlyMounts: [{ ...mount, source }] })).toThrow(
+        "Unsafe Docker readonly mount source path",
+      );
+    }
+    expect(() =>
+      args({ readonlyMounts: [mount, { ...mount, target: "VENDOR/sub" }] }),
+    ).toThrow("Overlapping Docker readonly mount target paths");
+  },
+);
 
 test.each([
   "unix:///var/run/docker.sock",

@@ -166,6 +166,54 @@ test.skipIf(process.platform !== "win32")(
   30000,
 );
 
+test("workspace operations refuse drive, UNC, device and traversal paths", async () => {
+  const base = await mkdtemp(join(tmpdir(), "mars-paths-"));
+  const sourceRoot = join(base, "source");
+  const artifacts = createInMemoryArtifactStore();
+  try {
+    await mkdir(sourceRoot);
+    const provider = await createLocalWorkspaceProvider({
+      sourceRoot,
+      rootDir: join(base, "state"),
+      artifacts,
+    });
+    try {
+      const workspace = await provider.prepare(context, "task-paths");
+      const file = await artifacts.put(
+        context,
+        new Uint8Array([1]),
+        "text/plain",
+      );
+      for (const path of [
+        "C:/src",
+        "D:readme",
+        "\\src",
+        "\\\\server\\share\\file",
+        "\\\\?\\C:\\src",
+        "src\\..\\file",
+        "src/../file",
+        ...(process.platform === "win32"
+          ? ["dir/D:readme", "src/file:stream", "src/NUL.log", "src/file."]
+          : []),
+      ]) {
+        await expect(
+          provider.read(context, workspace, path),
+        ).rejects.toBeInstanceOf(WorkspacePolicyError);
+        await expect(
+          provider.write(context, workspace, path, file),
+        ).rejects.toBeInstanceOf(WorkspacePolicyError);
+        await expect(
+          provider.search(context, workspace, { path, pattern: "needle" }),
+        ).rejects.toBeInstanceOf(WorkspacePolicyError);
+      }
+    } finally {
+      await provider.close();
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+}, 30000);
+
 test("private provider roots support nested search and reject public Windows ACLs", async () => {
   const base = await mkdtemp(join(await realpath(tmpdir()), "mars workspace-"));
   const sourceRoot = join(base, "source");
@@ -199,9 +247,9 @@ test("private provider roots support nested search and reject public Windows ACL
         true,
       );
       const workspace = await provider.prepare(context, "task-nested");
-      for (const path of ["src", "src/one.ts"]) {
+      for (const path of [undefined, "src", "src/one.ts"]) {
         const result = await provider.search(context, workspace, {
-          path,
+          ...(path ? { path } : {}),
           pattern: "needle",
         });
         expect(result.matches.map((match) => match.path)).toEqual([
