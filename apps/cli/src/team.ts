@@ -73,10 +73,14 @@ const DevTokensFileSchema = z
   .strict();
 export type DevTokensFile = z.infer<typeof DevTokensFileSchema>;
 
-function stateDir(value: unknown): string {
+function statePath(value: unknown): string {
   if (typeof value !== "string" || value.length === 0)
     throw new TeamUsageError("Missing required option --state.");
-  const dir = resolve(value);
+  return resolve(value);
+}
+
+function stateDir(value: unknown): string {
+  const dir = statePath(value);
   if (existsSync(dir)) {
     const stat = lstatSync(dir);
     if (stat.isSymbolicLink() || !stat.isDirectory())
@@ -140,6 +144,7 @@ async function readDevTokens(state: string): Promise<DevTokensFile | null> {
   if (!parsed.success)
     throw new TeamUsageError(
       `${DEV_TOKENS_FILE} in the state directory is not a valid dev token file; remove it to start over.`,
+      1,
     );
   return parsed.data;
 }
@@ -191,12 +196,16 @@ async function ensureDevTokens(
 }
 
 /** `--team` must name the team the dev token file was issued for. */
-async function assertTokenTeam(state: string, team: string): Promise<void> {
+async function membershipState(stateValue: unknown, teamValue: unknown) {
+  const requested = teamValue === undefined ? undefined : teamId(teamValue);
+  const state = stateDir(stateValue);
   const tokens = await readDevTokens(state);
+  const team = requested ?? tokens?.team_id ?? DEFAULT_TEAM_ID;
   if (tokens && tokens.team_id !== team)
     throw new TeamUsageError(
       `${DEV_TOKENS_FILE} belongs to another team id; remove it or pass --team ${tokens.team_id}.`,
     );
+  return { state, team, tokens };
 }
 
 /** `@MARS` is the agent's mention in every casing, with or without `--agent-model`. */
@@ -873,6 +882,7 @@ export async function runTeam(
     if (values.help) return out(TEAM_USAGE);
     if (typeof values.in !== "string" || values.in.length === 0)
       throw new TeamUsageError("import needs --in FILE.");
+    const state = statePath(values.state);
     const source = Bun.file(resolve(values.in));
     if (!(await source.exists()))
       throw new TeamUsageError("import: snapshot file not found.", 1);
@@ -885,7 +895,7 @@ export async function runTeam(
     const parsed = TeamStoreSnapshotSchema.safeParse(raw);
     if (!parsed.success)
       throw new TeamUsageError("import: not a team store snapshot.", 1);
-    const store = openStore(stateDir(values.state));
+    const store = openStore(stateDir(state));
     try {
       const report = store.importSnapshot(parsed.data);
       out(
@@ -910,17 +920,11 @@ export async function runTeam(
     const userId = values.user;
     if (typeof userId !== "string" || !ID_PATTERN.test(userId))
       throw new TeamUsageError(`${subcommand} needs --user ID.`);
-    const state = stateDir(values.state);
-    const team = teamId(
-      typeof values.team === "string"
-        ? values.team
-        : (await readDevTokens(state))?.team_id,
-    );
-    await assertTokenTeam(state, team);
     if (subcommand === "grant") {
       const repo = values.repo;
       if (typeof repo !== "string" || !ID_PATTERN.test(repo))
         throw new TeamUsageError("grant needs --repo ID.");
+      const { state, team } = await membershipState(values.state, values.team);
       const store = openStore(state);
       try {
         store.setRepoAccess({ team_id: team, repo_id: repo, user_id: userId });
@@ -931,7 +935,12 @@ export async function runTeam(
       return;
     }
     // Membership and a fresh dev token come back on the next `serve` with the user listed in --dev-users.
-    const tokens = await readDevTokens(state);
+    if (values.repo !== undefined)
+      throw new TeamUsageError("readmit does not take --repo.");
+    const { state, team, tokens } = await membershipState(
+      values.state,
+      values.team,
+    );
     if (!tokens)
       throw new TeamUsageError(
         "readmit: no dev token file in this state dir.",
@@ -961,20 +970,17 @@ export async function runTeam(
     const userId = values.user;
     if (typeof userId !== "string" || !ID_PATTERN.test(userId))
       throw new TeamUsageError("revoke needs --user ID.");
-    const state = stateDir(values.state);
-    const team = teamId(
-      typeof values.team === "string"
-        ? values.team
-        : (await readDevTokens(state))?.team_id,
-    );
-    await assertTokenTeam(state, team);
+    const repo = values.repo;
+    if (
+      repo !== undefined &&
+      (typeof repo !== "string" || !ID_PATTERN.test(repo))
+    )
+      throw new TeamUsageError("--repo must be a repo id.");
+    const { state, team } = await membershipState(values.state, values.team);
     const store = openStore(state);
     try {
       const user = userId;
-      const repo = values.repo;
       if (repo !== undefined) {
-        if (typeof repo !== "string" || !ID_PATTERN.test(repo))
-          throw new TeamUsageError("--repo must be a repo id.");
         store.revokeRepoAccess({ team_id: team, repo_id: repo, user_id: user });
         out(JSON.stringify({ revoked: "repo_access", team_id: team }));
       } else {

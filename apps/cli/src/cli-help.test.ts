@@ -180,6 +180,21 @@ test("usage failures are actionable on stderr only, with no private values", () 
   expect(errors.join("\n\n")).toMatchSnapshot();
 }, 30000);
 
+test("invalid team options fail before opening or creating state", () => {
+  for (const args of [
+    "grant --state new --user ada",
+    "revoke --state new --user ada --repo invalid/id",
+    "readmit --state new --user ada --team invalid/id",
+    "readmit --state new --user ada --repo repo",
+    "import --in missing",
+  ]) {
+    const result = cli("team", ...args.split(" "));
+    expect(result.exit, args).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("mars team --help");
+  }
+}, 30000);
+
 test("invalid MCP review inputs fail before a probe and omit raw values", () => {
   for (const [args, hint] of [
     ["demo --url PRIVATE", "--url"],
