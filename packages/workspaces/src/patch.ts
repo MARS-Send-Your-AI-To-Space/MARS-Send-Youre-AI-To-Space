@@ -40,7 +40,13 @@ export async function planWorkspacePatch(
   const writes: TreeFile[] = [];
   const deletes: string[] = [];
   let bytes = 0;
-  for (const change of changes) {
+  // Moves stage the destination first. Plan in the providers' actual mutation
+  // order so a source file can become the destination's parent directory.
+  const ordered = [
+    ...changes.filter((change) => change.artifact === null),
+    ...changes.filter((change) => change.artifact !== null),
+  ];
+  for (const change of ordered) {
     const path = validateRelativePath(change.path, limits, extraIgnores);
     // A name that cannot be created cannot be removed during recovery either.
     if (path.split("/").some((part) => Buffer.byteLength(part) > 255))

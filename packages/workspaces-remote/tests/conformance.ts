@@ -162,6 +162,27 @@ export function defineProviderConformance(
       T,
     );
     test(
+      "patch moves can stage a child before removing its former parent file",
+      withFixture(async (fx) => {
+        const ws = await fx.provider.prepare(context, "patch-move");
+        const artifact = await fx.provider.read(context, ws, "README.md");
+        const destination = { path: "README.md/index.md", artifact };
+        expect(
+          await code(fx.provider.commitPatch(context, ws, [destination])),
+        ).toBe("policy");
+        await fx.provider.commitPatch(context, ws, [
+          destination,
+          { path: "README.md", artifact: null },
+        ]);
+        const current = await fx.provider.inspect(context, ws.workspace_id);
+        expect(current.revision).toMatch(/^1\./);
+        expect(await readText(fx, current, destination.path)).toBe(
+          SOURCE_FILES["README.md"] ?? "",
+        );
+      }),
+      T,
+    );
+    test(
       "patches preserve executable updates but reset recreated file permissions",
       withFixture(async (fx) => {
         const ws = await fx.provider.prepare(context, "patch-mode");
