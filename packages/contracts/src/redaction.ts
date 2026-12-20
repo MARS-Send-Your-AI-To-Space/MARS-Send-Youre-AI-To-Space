@@ -276,7 +276,7 @@ function maskBlock(text: string) {
     if (
       value !== MASK &&
       /^[\w -]+=$/i.test(prefix) &&
-      /(?:^|[\s'"])\w*$/.test(line) &&
+      /(?:^|[\s'";&|()])\w*$/.test(line) &&
       (/^\s*\$[ \t]+/.test(line) || inShellFence(text, match.index))
     ) {
       const end = shellWordEnd(text, match.index - line.length, next);

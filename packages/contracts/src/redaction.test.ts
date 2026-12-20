@@ -116,6 +116,18 @@ test("shell password words include concatenated and escaped segments", () => {
   }
 });
 
+test("compact shell commands preserve adjacent command boundaries", () => {
+  for (const separator of [";", "&&", "||", "|", "&"]) {
+    const command =
+      "true" + separator + "PASSWORD=inert-value" + separator + "echo done";
+    for (const example of ["$ " + command, "```sh\n" + command + "\n```"]) {
+      expect(redactSecrets(example)).toBe(
+        example.replace("inert-value", "[redacted]"),
+      );
+    }
+  }
+});
+
 test("shell operators after a password preserve commands but not later credentials", () => {
   for (const separator of ["; ", " && ", " || ", " | ", " & "]) {
     const command =
