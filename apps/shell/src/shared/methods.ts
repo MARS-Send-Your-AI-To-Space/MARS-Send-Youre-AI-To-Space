@@ -12,6 +12,7 @@ export const READ_METHODS = [
   "tasks.events",
   "tasks.artifact",
   "tasks.diff",
+  "tasks.changes",
   "tasks.verification",
   "tasks.evidence",
   "tasks.journal",
@@ -22,6 +23,7 @@ export const READ_METHODS = [
 
 export const WRITE_METHODS = [
   "tasks.create",
+  "tasks.combine",
   "tasks.start",
   "tasks.resume",
   "tasks.steer",
@@ -141,6 +143,8 @@ type ShellMethods = {
 };
 
 type CatalogMethod =
+  | "tasks.changes"
+  | "tasks.combine"
   | "models.list"
   | "skills.list"
   | "folders.list"

@@ -119,6 +119,7 @@ import {
 } from "./graph-context";
 import { type HostCheckDefinition, summarizeHostChecks } from "./host-checks";
 import { childWorkspaceTaskId, createChildRecords } from "./host-children";
+import { taskCombiner } from "./host-combine";
 import {
   type Launch,
   type LaunchLocation,
@@ -221,6 +222,8 @@ const artifactResponseFits = (bytes: number, mediaType: string) =>
 export { WORKBENCH_PACKAGE_VERSION } from "./host-shared";
 
 export interface WorkspaceHost extends ExecutionProvider {
+  reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
+  prepareCombined?: LocalWorkspaceProvider["prepare"];
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -340,6 +343,8 @@ export type WorkbenchHostApi = WorkbenchOperations &
     Pick<
       WorkbenchOperations,
       | "gitHandoff"
+      | "changes"
+      | "combine"
       | "memoryProposals"
       | "acceptMemoryProposal"
       | "rejectMemoryProposal"
@@ -3066,11 +3071,23 @@ export async function createWorkbenchHost(
     return { candidate, exported, sha256, presentation, verdict };
   }
 
+  const combiner = taskCombiner({
+    options,
+    launchLocation,
+    verificationHost,
+    exclusiveCandidate,
+    jobs,
+    settleFailedRun,
+    assertPublic: async (context, taskId, bytes) =>
+      assertPublicBytes(bytes, await privatePatterns(context, taskId)),
+  });
   const api: WorkbenchOperations &
     Required<
       Pick<
         WorkbenchOperations,
         | "gitHandoff"
+        | "changes"
+        | "combine"
         | "journal"
         | "memoryProposals"
         | "acceptMemoryProposal"
@@ -3091,6 +3108,8 @@ export async function createWorkbenchHost(
       >
     > = {
     scope: options.scope,
+    changes: checked(combiner.changes),
+    combine: checked(combiner.combine),
     listModels: checked(async () => modelCatalog()),
     listFolders: checked((context, botId) =>
       options.store.listFolders(context, botId),
@@ -3175,6 +3194,9 @@ export async function createWorkbenchHost(
         capabilities: {
           execute: options.canExecute,
           checkpoint: true,
+          ...(describeOptions?.include_combine && combiner.enabled
+            ? { combine: true as const }
+            : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
             ? { git_handoff: true as const }
             : {}),
@@ -4200,6 +4222,8 @@ export async function createWorkbenchHost(
     journal: track(api.journal),
     artifact: track(api.artifact),
     diff: track(api.diff),
+    changes: track(api.changes),
+    combine: track(api.combine),
     evidence: track(api.evidence),
     checkpoint: track(api.checkpoint),
     verification: track(api.verification),

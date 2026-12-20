@@ -339,7 +339,10 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
-async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
+async function fixture(
+  editFormat?: "hashline" | "replace" | "apply_patch",
+  hostScope: RequestContext["scope"] = scope,
+) {
   const root = await mkdtemp(join(tmpdir(), "mars-host-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const openStore = () =>
@@ -504,7 +507,7 @@ async function fixture(editFormat?: "hashline" | "replace" | "apply_patch") {
     createWorkbenchHost({
       ...recovery,
       ...extras,
-      scope,
+      scope: hostScope,
       workspaceLabel: "fixture",
       stateRoot: root,
       store,
@@ -7185,8 +7188,8 @@ test("a child whose specialist routing fails records the fallback as task eviden
   await api.close();
 });
 
-async function hostCheckFixture() {
-  const f = await fixture();
+async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
+  const f = await fixture(undefined, hostScope);
   const dir = await mkdtemp(join(tmpdir(), "mars-host-checks-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const testFile = join(dir, "sum.test.ts");
@@ -7260,8 +7263,9 @@ const runHostCheckTask = async (
   taskId: string,
   sessionIndex: number,
 ) => {
-  await api.create(context(), task(taskId));
-  await api.start(context(), {
+  const ctx = { ...context(), scope: api.scope };
+  await api.create(ctx, { ...task(taskId), scope: api.scope });
+  await api.start(ctx, {
     task_id: taskId,
     expected_revision: 0,
     approvals: { read: true, write: true, execute: true },
@@ -7269,8 +7273,102 @@ const runHostCheckTask = async (
   });
   required(f.sessions[sessionIndex]).finish("completed");
   await required(f.sessions[sessionIndex]).disposed;
-  return api.verification(context(), taskId);
+  return api.verification(ctx, taskId);
 };
+
+test("combining verified candidates requires new approval and reruns their shared check exactly once", async () => {
+  const ctx = {
+    ...context(),
+    scope: { owner_id: scope.owner_id, project_id: scope.project_id },
+  };
+  const { f, host, runs, setExit } = await hostCheckFixture(ctx.scope);
+  const baseline = "c".repeat(64);
+  const path = "src/sum.ts";
+  const patch = "-a - b\n+a + b\n";
+  f.diffFiles = [{ path, status: "modified", patch }];
+  let binary = false;
+  let drift = false;
+  const api = await host({
+    async reviewChanges() {
+      return {
+        baseline_sha256: baseline,
+        diff: { files: f.diffFiles },
+        changes: [
+          {
+            path,
+            kind: binary ? "binary" : "modified",
+            start: 0,
+            end: 1,
+            before: "a - b\n",
+            after: "a + b\n",
+          },
+        ],
+      };
+    },
+    async prepareCombined(ctx, id, combination) {
+      expect(combination?.files.get(path)).toHaveLength(1);
+      return f.workspace.prepare(ctx, id);
+    },
+    async exportPatch(_ctx, workspace) {
+      return {
+        workspace,
+        patch: new TextEncoder().encode(drift ? "other bytes" : patch),
+        files: 1,
+        round_trip: { status: "passed", reason: null },
+        unsupported: [],
+      };
+    },
+  });
+  const sources = [];
+  for (const [index, task_id] of ["one", "two"].entries()) {
+    expect((await runHostCheckTask(f, api, task_id, index)).state).toBe(
+      "verified",
+    );
+    const review = await api.changes(ctx, task_id);
+    expect(review.check_ids).toEqual(["sum-test"]);
+    sources.push({
+      task_id,
+      expected_revision: review.revision,
+      expected_patch_sha256: review.patch_sha256,
+      indexes: [0],
+    });
+  }
+  const params = {
+    expected_baseline_sha256: baseline,
+    sources,
+    check_ids: [],
+    approvals: { read: true, write: true, execute: false },
+  };
+  await expect(api.combine(ctx, params)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  params.approvals.execute = true;
+  binary = true;
+  await expect(api.combine(ctx, params)).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  binary = false;
+  setExit(1);
+  const combine = async () => {
+    const combined = await api.combine(ctx, params);
+    expect(combined.status).toBe("running");
+    const deadline = Date.now() + 5000;
+    while (
+      (await f.store.inspect(ctx, combined.task_id)).status === "running" &&
+      Date.now() < deadline
+    )
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return api.verification(ctx, combined.task_id);
+  };
+  const view = await combine();
+  expect(view.state).toBe("failed");
+  expect(view.record?.checks).toHaveLength(1);
+  drift = true;
+  expect((await combine()).state).toBe("inconclusive");
+  expect(runs).toHaveLength(3);
+  expect(f.sessions).toHaveLength(2);
+  await api.close();
+});
 
 test("host checks are advertised by id only and refused without execute approval, a sandbox, or a known id", async () => {
   const { f, host } = await hostCheckFixture();

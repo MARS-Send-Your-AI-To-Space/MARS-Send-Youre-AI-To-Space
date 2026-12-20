@@ -182,6 +182,7 @@ export async function verifyCandidate(
   runtime: Pick<RuntimeSession, "sessionId">,
   requiredChecks: readonly RequiredCheck[],
   content: string,
+  expected?: { workspace: WorkspaceRef; patch_sha256: string },
 ): Promise<VerificationEvidenceRecord | null> {
   const context = internalContext(host.scope);
   const textual = textualToolCallDiagnostic(content);
@@ -231,18 +232,9 @@ export async function verifyCandidate(
         .catch(() => undefined);
     return record;
   };
-  let candidate: WorkspaceRef;
-  try {
-    candidate = WorkspaceRefSchema.parse(
-      await withTimeout(
-        host.workspace.reopen(context, task.task_id),
-        REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
-      ),
-    );
-  } catch {
-    // No candidate can be named, so no check can run; the failure is still
-    // evidence (inconclusive), never silence that reads as "unverified".
-    return persist(
+  // A check that cannot acquire its target still leaves evidence.
+  const missingCandidate = (reason: string) =>
+    persist(
       VerificationEvidenceRecordSchema.parse({
         schema_version: 1,
         operation: VERIFICATION_EVIDENCE_OPERATION,
@@ -253,13 +245,23 @@ export async function verifyCandidate(
         verdict: "inconclusive",
         verified: false,
         checks: [],
-        reasons: [
-          "Candidate revision could not be acquired; required checks did not run",
-        ],
+        reasons: [reason],
         diagnostics,
         duration_ms: Math.max(0, Date.now() - startedAt),
         recorded_at: new Date().toISOString(),
       } satisfies VerificationEvidenceRecord),
+    );
+  let candidate: WorkspaceRef;
+  try {
+    candidate = WorkspaceRefSchema.parse(
+      await withTimeout(
+        host.workspace.reopen(context, task.task_id),
+        REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
+      ),
+    );
+  } catch {
+    return missingCandidate(
+      "Candidate revision could not be acquired; required checks did not run",
     );
   }
   const checks: VerificationCheckResult[] = [];
@@ -279,6 +281,16 @@ export async function verifyCandidate(
   } catch {
     patch = null;
   }
+  if (
+    expected &&
+    (candidate.provider !== expected.workspace.provider ||
+      candidate.workspace_id !== expected.workspace.workspace_id ||
+      candidate.revision !== expected.workspace.revision ||
+      patch?.sha256 !== expected.patch_sha256)
+  )
+    return missingCandidate(
+      "Candidate no longer matches the combined patch; required checks did not run",
+    );
   for (const [checkIndex, check] of requiredChecks.entries()) {
     const result =
       check.kind === "file_content"

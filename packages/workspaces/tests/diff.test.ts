@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { planChanges, type WorkspaceChange } from "@mars/contracts";
 import { sha256 } from "@mars/contracts/canonical";
-import { createWorkspaceDiff } from "../src/diff";
+import { applyChanges, createWorkspaceDiff } from "../src/diff";
 import type { TreeFile } from "../src/tree";
 
 const file = (
@@ -39,6 +40,73 @@ test("binary patches record both content hashes so different bytes never render 
 
 const BOM = [0xef, 0xbb, 0xbf];
 const text = (value: string) => [...new TextEncoder().encode(value)];
+
+function changes(before: string | null, after: string | null, path = "a.ts") {
+  const result: WorkspaceChange[] = [];
+  const files = (value: string | null) =>
+    value === null ? [] : [file(path, text(value))];
+  createWorkspaceDiff(files(before), files(after), result);
+  return result;
+}
+
+test("pick separate edits inside a single diff hunk in baseline order, preserving exact lines", () => {
+  const base = "\uFEFFa\r\nb\r\nc\r\nd";
+  const left = changes(base, "\uFEFFA\r\nb\r\nc\r\nD");
+  const right = changes(base, "\uFEFFa\r\nb\r\nC\r\nd");
+  expect(left).toHaveLength(2);
+  const plan = planChanges([...right, ...left.slice(0, 1), ...right]);
+  expect(plan.conflicts.size).toBe(0);
+  expect(applyChanges(base, plan.files.get("a.ts") ?? [])).toBe(
+    "\uFEFFA\r\nb\r\nC\r\nd",
+  );
+  expect(applyChanges(base, left)).toBe("\uFEFFA\r\nb\r\nc\r\nD");
+});
+
+test("separate local edits in large files don't inherit the whole-file patch's overlap", () => {
+  const base = Array.from({ length: 2000 }, (_, i) => `row ${i}\n`).join("");
+  const left = changes(
+    base,
+    base.replace("row 1\n", "left\n").replace("row 8\n", "skip\n"),
+  );
+  const right = changes(base, base.replace("row 1800\n", "right\n"));
+  expect(left).toHaveLength(2);
+  const plan = planChanges([...right, ...left.slice(0, 1)]);
+  expect(plan.conflicts.size).toBe(0);
+  expect(applyChanges(base, plan.files.get("a.ts") ?? [])).toBe(
+    base.replace("row 1\n", "left\n").replace("row 1800\n", "right\n"),
+  );
+});
+
+test("overlaps, competing insertions, deletes and conflicting creations block a combination", () => {
+  const base = "a\nb\n";
+  for (const [a, b] of [
+    [changes(base, "one\nb\n"), changes(base, "two\nb\n")],
+    [changes(base, "x\n" + base), changes(base, "y\n" + base)],
+    [changes(base, null), changes(base, "a\n")],
+    [changes(base, "a\nb"), changes(base, base + "more\n")],
+    [changes(null, "one"), changes(null, "two")],
+  ] as const) {
+    expect([...planChanges([...a, ...b]).conflicts]).toEqual(["a.ts"]);
+    expect(planChanges([...a, ...a]).conflicts.size).toBe(0);
+  }
+  expect(
+    planChanges([...changes(null, "x"), ...changes(null, "y", "a.ts/b")])
+      .conflicts.size,
+  ).toBe(2);
+});
+
+test("mode changes are independent of content, binary bytes cannot be selected", () => {
+  const edits: WorkspaceChange[] = [];
+  createWorkspaceDiff(
+    [file("a.ts", text("a"))],
+    [file("a.ts", text("a"), 493), file("bin", [0, 255])],
+    edits,
+  );
+  const plan = planChanges([...edits, ...changes("a", "b")]);
+  expect([...plan.conflicts]).toEqual(["bin"]);
+  expect(plan.files.get("a.ts")?.[0]?.executable).toBe(true);
+  expect(applyChanges("a", plan.files.get("a.ts") ?? [])).toBe("b");
+});
 
 async function gitApplyRoundTrip(
   before: number[],

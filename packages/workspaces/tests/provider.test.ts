@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { planChanges } from "@mars/contracts";
 import {
   type ArtifactRef,
   buildDockerRunArgs,
@@ -2685,6 +2686,68 @@ test("runCheck refuses a stale candidate revision and reports a missing sandbox"
         timeoutMs: 1_000,
       }),
     ).rejects.toBeInstanceOf(SandboxUnavailableError);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a combined workspace preserves added, deleted, executable and binary boundaries [stub runner]", async () => {
+  const fixture = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      await mkdir(join(workspaceDir, "src"));
+      await writeFile(
+        join(workspaceDir, "src/new.sh"),
+        "#!/bin/sh\r\necho hi",
+        { mode: 0o755 },
+      );
+      await chmod(join(workspaceDir, "run.sh"), 0o644);
+      await rm(join(workspaceDir, "tracked.txt"));
+      await writeFile(join(workspaceDir, "new.bin"), new Uint8Array([0, 255]));
+      return {};
+    }),
+  });
+  try {
+    const { provider, workspace } = fixture;
+    const original = await provider.execute(
+      context,
+      workspace,
+      ["fixture-command"],
+      budget,
+    );
+    const review = await provider.reviewChanges(context, original.workspace);
+    expect(review.changes.map((edit) => edit.kind)).toEqual([
+      "binary",
+      "mode",
+      "added",
+      "deleted",
+    ]);
+    const { files, conflicts } = planChanges(
+      review.changes.filter((edit) => edit.kind !== "binary"),
+    );
+    expect(conflicts.size).toBe(0);
+    const combination = { baseline_sha256: review.baseline_sha256, files };
+    const combined = await provider.prepare(context, "combined", combination);
+    expect(combined.workspace_id).not.toBe(workspace.workspace_id);
+    const tree = await provider.workspacePath(context, combined);
+    expect(await readFile(join(tree, "src/new.sh"), "utf8")).toBe(
+      "#!/bin/sh\r\necho hi",
+    );
+    expect((await lstat(join(tree, "src/new.sh"))).mode & 0o111).not.toBe(0);
+    expect((await lstat(join(tree, "run.sh"))).mode & 0o111).toBe(0);
+    expect(existsSync(join(tree, "tracked.txt"))).toBe(false);
+    expect(existsSync(join(tree, "new.bin"))).toBe(false);
+    const patch = await provider.exportPatch(context, combined, {
+      compareSourceBaseline: true,
+    });
+    expect(patch.round_trip.status).toBe("passed");
+    expect(patch.files).toBe(3);
+    await expect(
+      provider.prepare(context, "combined", combination),
+    ).rejects.toBeInstanceOf(RevisionConflictError);
+    expect(await hashDirectory(fixture.sourceRoot)).toBe(
+      fixture.initialSourceHash,
+    );
   } finally {
     await fixture.close();
   }

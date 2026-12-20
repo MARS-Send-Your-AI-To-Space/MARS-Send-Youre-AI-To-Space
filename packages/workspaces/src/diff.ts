@@ -1,3 +1,4 @@
+import type { WorkspaceChange } from "@mars/contracts";
 import { compareStrings, type TreeFile } from "./tree";
 import type { WorkspaceDiff, WorkspaceDiffFile } from "./types";
 
@@ -20,6 +21,7 @@ interface TextLine {
 export function createWorkspaceDiff(
   baseFiles: readonly TreeFile[],
   currentFiles: readonly TreeFile[],
+  changes?: WorkspaceChange[],
 ): WorkspaceDiff {
   const before = new Map(baseFiles.map((file) => [file.path, file]));
   const after = new Map(currentFiles.map((file) => [file.path, file]));
@@ -41,7 +43,7 @@ export function createWorkspaceDiff(
     files.push({
       path,
       status,
-      patch: makePatch(path, status, oldFile, newFile),
+      patch: makePatch(path, status, oldFile, newFile, changes),
     });
   }
   return { files };
@@ -54,6 +56,7 @@ function makePatch(
   status: WorkspaceDiffFile["status"],
   oldFile: TreeFile | undefined,
   newFile: TreeFile | undefined,
+  changes?: WorkspaceChange[],
 ): string {
   const out = [`diff --git a/${path} b/${path}\n`];
   if (status === "added") {
@@ -74,6 +77,14 @@ function makePatch(
   const oldData = oldFile?.data ?? new Uint8Array();
   const newData = newFile?.data ?? new Uint8Array();
   if (isBinary(oldData) || isBinary(newData)) {
+    changes?.push({
+      path,
+      kind: "binary",
+      start: 0,
+      end: 0,
+      before: "",
+      after: "",
+    });
     const oldName = status === "added" ? "/dev/null" : `a/${path}`;
     const newName = status === "deleted" ? "/dev/null" : `b/${path}`;
     // Binary patches carry no bytes, so record both content hashes (git's
@@ -91,14 +102,90 @@ function makePatch(
   const newLines = splitLines(newText);
   out.push(`--- ${status === "added" ? "/dev/null" : `a/${path}`}\n`);
   out.push(`+++ ${status === "deleted" ? "/dev/null" : `b/${path}`}\n`);
-  const edits =
+  const wholeFile =
     oldData.byteLength > 1024 * 1024 ||
     newData.byteLength > 1024 * 1024 ||
-    oldLines.length * newLines.length > 1_000_000
-      ? wholeFileEdits(oldLines, newLines)
-      : lcsEdits(oldLines, newLines);
+    oldLines.length * newLines.length > 1_000_000;
+  const edits = wholeFile
+    ? wholeFileEdits(oldLines, newLines)
+    : lcsEdits(oldLines, newLines);
+  if (changes) {
+    if (status !== "modified") {
+      changes.push({
+        path,
+        kind: status,
+        start: 0,
+        end: oldLines.length,
+        before: oldText,
+        after: newText,
+        ...(newFile ? { executable: newFile.mode === 493 } : {}),
+      });
+    } else {
+      if (oldFile?.mode !== newFile?.mode)
+        changes.push({
+          path,
+          kind: "mode",
+          start: 0,
+          end: 0,
+          before: "",
+          after: "",
+          executable: newFile?.mode === 493,
+        });
+      // The canonical patch replaces large files wholesale. Don't count the
+      // unchanged prefix/suffix as conflicts or change existing patch hashes.
+      const selection = wholeFile
+        ? trimmedEdits(oldLines, newLines)
+        : { edits, offset: 0 };
+      let run: WorkspaceChange | undefined;
+      for (const edit of selection.edits) {
+        if (edit.kind === "equal") {
+          run = undefined;
+          continue;
+        }
+        if (!run) {
+          run = {
+            path,
+            kind: "modified",
+            start: selection.offset + edit.oldIndex,
+            end: selection.offset + edit.oldIndex,
+            before: "",
+            after: "",
+          };
+          changes.push(run);
+        }
+        if (edit.kind === "delete") {
+          run.end++;
+          run.before += edit.oldLine;
+        } else run.after += edit.newLine;
+      }
+    }
+  }
   out.push(renderHunks(edits));
   return out.join("");
+}
+
+function trimmedEdits(before: TextLine[], after: TextLine[]) {
+  let offset = 0;
+  let end = before.length;
+  let nextEnd = after.length;
+  const equal = (a: TextLine | undefined, b: TextLine | undefined) =>
+    a && b && sameLine(a, b);
+  while (equal(before[offset], after[offset])) offset++;
+  while (
+    end > offset &&
+    nextEnd > offset &&
+    equal(before[end - 1], after[nextEnd - 1])
+  ) {
+    end--;
+    nextEnd--;
+  }
+  const oldLines = before.slice(offset, end);
+  const newLines = after.slice(offset, nextEnd);
+  const edits =
+    (oldLines.length + 1) * (newLines.length + 1) <= 1_000_000
+      ? lcsEdits(oldLines, newLines)
+      : wholeFileEdits(oldLines, newLines);
+  return { edits, offset };
 }
 
 // `ignoreBOM` keeps a leading U+FEFF in the decoded text, so adding or
@@ -126,6 +213,28 @@ function splitLines(text: string): TextLine[] {
     value: chunk.endsWith("\n") ? chunk.slice(0, -1) : chunk,
     newline: chunk.endsWith("\n"),
   }));
+}
+
+export function applyChanges(
+  original: string,
+  edits: readonly WorkspaceChange[],
+) {
+  const lines = splitLines(original).map(renderLine);
+  const output: string[] = [];
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.kind === "mode") continue;
+    if (
+      edit.start < cursor ||
+      edit.end > lines.length ||
+      lines.slice(edit.start, edit.end).join("") !== edit.before
+    )
+      throw new Error("Selected change does not match the baseline");
+    output.push(lines.slice(cursor, edit.start).join(""), edit.after);
+    cursor = edit.end;
+  }
+  output.push(lines.slice(cursor).join(""));
+  return output.join("");
 }
 
 function lcsEdits(oldLines: TextLine[], newLines: TextLine[]): Edit[] {

@@ -1462,6 +1462,90 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.querySelector('.diff-file')?.textContent.includes('README.md') && document.querySelector('.verification-state')?.textContent === 'verified'",
         "verified patch shown with its diff",
       );
+      const botScreenshots = process.env.MARS_BOT_SESSION_SCREENSHOTS;
+      const captureBotView = async (name: string) => {
+        if (!botScreenshots || !cdp) return;
+        const screenshot = (await cdp.send("Page.captureScreenshot", {
+          format: "png",
+        })) as { data: string };
+        await writeFile(
+          join(botScreenshots, `${name}.png`),
+          Buffer.from(screenshot.data, "base64"),
+        );
+      };
+      await cdp.evaluate(`(() => {
+        document.querySelector(".combine-changes").click();
+        const select = document.querySelector(".change-picker select");
+        if (select.querySelector('[value="fixture-completed-unverified"]')) {
+          select.value = "fixture-completed-unverified";
+          select.dispatchEvent(new Event("change"));
+        }
+      })()`);
+      await waitForCondition(
+        cdp,
+        "document.querySelectorAll('.change-edit').length === 3",
+        "two tasks side by side",
+      );
+      expect(
+        await cdp.evaluate(`(() => {
+        const picker = document.querySelector(".change-picker");
+        const edits = picker.querySelectorAll(".change-edit input");
+        edits[0].click();
+        edits[1].click();
+        return picker.querySelector("footer button").disabled &&
+          picker.querySelector('[role=status]').textContent.includes("README.md") &&
+          picker.querySelectorAll(".change-edit.conflict").length === 2 &&
+          !picker.querySelector("script") && picker.textContent.includes("<script>literal</script>");
+      })()`),
+      ).toBe(true);
+      await captureBotView("change-conflict");
+      expect(
+        await cdp.evaluate(`(() => {
+        const picker = document.querySelector(".change-picker");
+        const edits = picker.querySelectorAll(".change-edit input");
+        edits[1].click();
+        edits[2].click();
+        const submit = picker.querySelector("footer button");
+        if (submit.disabled) return false;
+        picker.querySelector("summary").click();
+        picker.querySelector("details input").click();
+        const execution = picker.querySelector(".change-controls > label input");
+        if (!submit.disabled || execution.checked) return false;
+        execution.click();
+        if (submit.disabled) return false;
+        edits[2].click();
+        edits[2].click();
+        if (execution.checked || !submit.disabled) return false;
+        execution.click();
+        return !submit.disabled;
+      })()`),
+      ).toBe(true);
+      await captureBotView("change-picker");
+      await cdp.evaluate(
+        'document.querySelector(".change-picker details input").click()',
+      );
+      await cdp.evaluate(
+        'document.querySelector(".change-picker footer button").click()',
+      );
+      await waitForCondition(
+        cdp,
+        "!document.querySelector('.change-picker') && document.querySelector('.verification-state')?.textContent==='unverified'",
+        "combined task opens with its own verification state",
+      );
+      expect(
+        await cdp.evaluate("window.marsUITest.combinations"),
+      ).toMatchObject([
+        {
+          approvals: { read: true, write: true, execute: false },
+          sources: [
+            { task_id: "fixture-completed-verified", indexes: [0] },
+            { task_id: "fixture-completed-unverified", indexes: [1] },
+          ],
+        },
+      ]);
+      await cdp.evaluate(
+        `document.querySelector('[data-session-id="fixture-completed-verified"]').click()`,
+      );
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Checks').click()",
       );
@@ -1724,17 +1808,6 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           "'approved_model_pricing' in window.marsUITest.starts[2] || 'model_id' in window.marsUITest.starts[2]",
         ),
       ).toBe(false);
-      const botScreenshots = process.env.MARS_BOT_SESSION_SCREENSHOTS;
-      const captureBotView = async (name: string) => {
-        if (!botScreenshots || !cdp) return;
-        const screenshot = (await cdp.send("Page.captureScreenshot", {
-          format: "png",
-        })) as { data: string };
-        await writeFile(
-          join(botScreenshots, `${name}.png`),
-          Buffer.from(screenshot.data, "base64"),
-        );
-      };
       if (botScreenshots)
         await cdp.send("Emulation.setDeviceMetricsOverride", {
           width: 1440,

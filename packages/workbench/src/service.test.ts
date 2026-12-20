@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Task } from "@mars/contracts";
+import { type Task, TaskSchema } from "@mars/contracts";
 import {
   MAX_RUNTIME_INSTRUCTION_LENGTH,
   openRuntimeSession,
@@ -23,12 +23,14 @@ import { loadModelRegistry } from "@mars/providers";
 import { SkillStore } from "@mars/skills";
 import { createTaskStore } from "@mars/tasks";
 import { createLocalWorkspaceProvider } from "@mars/workspaces";
+import { createBridge } from "../../../apps/shell/src/main/bridge";
 import {
   PROJECT_VERIFICATION_IMAGE,
   projectChecksFile,
   readProjectChecks,
   saveProjectChecks,
 } from "../../../apps/shell/src/main/project-verification";
+import { createLoopbackTransport } from "../../../apps/shell/src/main/transport";
 import {
   EXAMPLE_BUG,
   seedVerificationExample,
@@ -37,6 +39,7 @@ import {
 import { MarsClient } from "../../../apps/vscode/src/client";
 import { HttpRpcTransport } from "../../../apps/vscode/src/rpc";
 import { loadHostChecks, resolveHostCheck } from "./host-checks";
+import { ChangesResultSchema, type CombineParams } from "./protocol";
 import { createWorkbenchService } from "./service";
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -757,7 +760,7 @@ test("acceptance: textual tool call + missing file -> run completed, verificatio
   expect(evidence[0]).not.toContain(f.root);
 }, 30_000);
 
-function structuredWrite(content: string) {
+function structuredWrite(content: string, path = "repair.txt") {
   let requests = 0;
   return async () => {
     requests++;
@@ -771,16 +774,173 @@ function structuredWrite(content: string) {
               type: "function",
               function: {
                 name: "mars_write",
-                arguments: JSON.stringify({ path: "repair.txt", content }),
+                arguments: JSON.stringify({ path, content }),
               },
             },
           ],
         },
         "tool_calls",
       );
-    return sse({ content: "Created repair.txt." });
+    return sse({ content: `Created ${path}.` });
   };
 }
+
+test("desktop combines pinned edits into a new workspace and verifies only the resulting bytes", async () => {
+  const f = await fixture();
+  const path = "baseline.txt";
+  const baseline = "a\nb\nc\nd\ne\n";
+  const expected = "LEFT\nb\nRIGHT\nd\ne\n";
+  await writeFile(join(f.source, path), baseline);
+  let respond = structuredWrite("", path);
+  const { client, service, connection } = await f.start(() => respond());
+  const bridge = createBridge({
+    connectionScope: scope,
+    transport: createLoopbackTransport({
+      url: service.url,
+      token: connection.token,
+    }),
+  });
+  expect(
+    await bridge.call("workbench.describe", { include_combine: true }),
+  ).toMatchObject({
+    ok: true,
+    result: { capabilities: { combine: true } },
+  });
+  const approvals = { read: true, write: true, execute: false };
+  const source = async (content: string, check: boolean) => {
+    respond = structuredWrite(content, path);
+    const { task_id } = await client.create(task());
+    await client.start(task_id, {
+      expectedRevision: 0,
+      approvals,
+      requiredChecks: check
+        ? [{ kind: "file_content", path, content: expected }]
+        : [],
+    });
+    await eventually(
+      () => client.inspect(task_id),
+      (t) => t.status === "completed",
+    );
+    const reply = await bridge.call("tasks.changes", { task_id });
+    if (!reply.ok) throw new Error(reply.error.message);
+    const view = ChangesResultSchema.parse(reply.result);
+    expect(view.changes).toHaveLength(2);
+    return {
+      view,
+      pick: (...indexes: number[]) => ({
+        task_id,
+        expected_revision: view.revision,
+        expected_patch_sha256: view.patch_sha256,
+        indexes,
+      }),
+    };
+  };
+  const left = await source("LEFT\nb\nc\nd\nunwanted\n", true);
+  const right = await source("other\nb\nRIGHT\nd\ne\n", false);
+  expect((await client.verification(left.view.task_id)).state).toBe("failed");
+  const params: CombineParams = {
+    expected_baseline_sha256: left.view.baseline_sha256,
+    sources: [left.pick(0), right.pick(1)],
+    approvals,
+    check_ids: [],
+  };
+  const combine = async (input: CombineParams) => {
+    const result = await bridge.call("tasks.combine", input);
+    if (!result.ok) throw new Error(result.error.message);
+    const created = TaskSchema.parse(result.result);
+    return eventually(
+      () => client.inspect(created.task_id),
+      (t) => t.status === "completed",
+    );
+  };
+  for (const sources of [
+    [left.pick(0), right.pick(0)],
+    [left.pick(0), { ...right.pick(1), expected_revision: "stale" }],
+    [left.pick(0), { ...right.pick(1), expected_patch_sha256: "0".repeat(64) }],
+  ])
+    expect(
+      await bridge.call("tasks.combine", { ...params, sources }),
+    ).toMatchObject({ ok: false, error: { kind: "conflict" } });
+  expect(
+    await bridge.call("tasks.combine", {
+      ...params,
+      approvals: { ...approvals, write: false },
+    }),
+  ).toMatchObject({ ok: false, error: { kind: "forbidden" } });
+  expect(
+    await bridge.call("tasks.combine", {
+      ...params,
+      sources: [left.pick(0), { ...right.pick(1), after: "injected" }],
+    }),
+  ).toMatchObject({ ok: false, error: { kind: "protocol" } });
+  expect(await client.list()).toHaveLength(2);
+  const combined = await combine(params);
+  const view = await client.verification(combined.task_id);
+  expect(view.state).toBe("verified");
+  expect(
+    await bridge.call("tasks.changes", { task_id: combined.task_id }),
+  ).toMatchObject({
+    ok: true,
+    result: { file_checks: 1, baseline_sha256: left.view.baseline_sha256 },
+  });
+  const patch = (await client.diff(combined.task_id)).files
+    .map((file) => file.patch)
+    .join("");
+  expect(patch).toContain("+LEFT");
+  expect(patch).toContain("+RIGHT");
+  expect(patch).not.toContain("unwanted");
+  const digest = createHash("sha256").update(patch).digest("hex");
+  expect(view.record?.patch_sha256).toBe(digest);
+  expect(view.record?.candidate).toEqual(view.candidate);
+  expect(view.record?.task_id).toBe(combined.task_id);
+  expect(
+    await bridge.call("tasks.export", {
+      task_id: combined.task_id,
+      expected_revision: view.candidate?.revision,
+      expected_patch_sha256: digest,
+      review_handoff: true,
+    }),
+  ).toMatchObject({ ok: true, result: { patch_sha256: digest } });
+  const failed = await combine({
+    ...params,
+    sources: [left.pick(0, 1), right.pick(1)],
+  });
+  expect((await client.verification(failed.task_id)).state).toBe("failed");
+  const unverifiedSource = await source("a\nREPLACE\nc\nd\nlast\n", false);
+  const unverified = await combine({
+    ...params,
+    sources: [right.pick(1), unverifiedSource.pick(0)],
+  });
+  const unverifiedView = await client.verification(unverified.task_id);
+  expect(unverifiedView.state).toBe("unverified");
+  const unverifiedPatch = (await client.diff(unverified.task_id)).files
+    .map((file) => file.patch)
+    .join("");
+  expect(
+    await bridge.call("tasks.export", {
+      task_id: unverified.task_id,
+      expected_revision: unverifiedView.candidate?.revision,
+      expected_patch_sha256: createHash("sha256")
+        .update(unverifiedPatch)
+        .digest("hex"),
+      review_handoff: true,
+    }),
+  ).toMatchObject({ ok: false, error: { kind: "conflict" } });
+  expect((await client.diff(left.view.task_id)).files[0]?.patch).toContain(
+    "unwanted",
+  );
+  expect((await client.diff(right.view.task_id)).files[0]?.patch).toContain(
+    "other",
+  );
+  expect(await readFile(join(f.source, path), "utf8")).toBe(baseline);
+  expect(f.launches).toHaveLength(3);
+  await writeFile(join(f.source, path), "new baseline");
+  expect(await bridge.call("tasks.combine", params)).toMatchObject({
+    ok: false,
+    error: { kind: "conflict" },
+  });
+  expect(await client.list()).toHaveLength(6);
+}, 30_000);
 
 test("acceptance: structured write with correct content -> completed and verified for that exact candidate; wrong content -> failed", async () => {
   const f = await fixture();
