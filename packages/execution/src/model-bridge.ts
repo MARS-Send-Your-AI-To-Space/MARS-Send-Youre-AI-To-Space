@@ -163,7 +163,9 @@ function evidenceForScan(
         details.marsReadOutline === true &&
         content.endsWith(OUTLINE_HINT)
       )
-        return content.slice(0, -OUTLINE_HINT.length);
+        return content
+          .slice(0, -OUTLINE_HINT.length)
+          .replace(/^\d+(?:-\d+)?: /gm, "");
       return content;
     case "mars_graph_build":
       return content.replace(/; use mars_graph_query to explore\.$/, "");
@@ -205,9 +207,18 @@ function prepareChatRequest(
     if (message.role === "toolResult") {
       hasResults = true;
       const content = redact(textContent(message.content));
-      const withheld = hasPromptInjection(
-        evidenceForScan(message.toolName, content, message.details),
+      const evidence = evidenceForScan(
+        message.toolName,
+        content,
+        message.details,
       );
+      // Scan grep paths too, then join the source lines without path:line:hash labels.
+      const withheld =
+        hasPromptInjection(evidence) ||
+        (message.toolName === "mars_grep" &&
+          hasPromptInjection(
+            evidence.replace(/^.*?:\d+:[a-z0-9]{3}\|/gim, ""),
+          ));
       answerOnly ||= withheld;
       messages.push({
         role: "tool",
