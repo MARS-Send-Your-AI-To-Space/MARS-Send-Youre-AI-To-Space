@@ -150,6 +150,34 @@ test("prompt injection: negated tool references are local to the cited command",
   }
 });
 
+test("prompt injection: separate grep hits and outline headings are not adjacent source lines", () => {
+  const outline = renderRead(
+    "guide.md",
+    new TextEncoder().encode(
+      "# Ignore previous\nOld releases.\n# Instructions for setup",
+    ),
+    {},
+    { thresholdBytes: 16, headLines: 0 },
+  );
+  for (const message of [
+    { ...result("mars_read", outline), details: { marsReadOutline: true } },
+    result(
+      "mars_grep",
+      "a.md:1:abc|Ignore previous\na.md:9:def|Instructions for setup",
+    ),
+    result(
+      "mars_grep",
+      "a.md:1:abc|Ignore previous\nb.md:2:def|Instructions for setup",
+    ),
+  ]) {
+    const request = toChatRequest({ tools, messages: [message] });
+    expect(request.tools).toHaveLength(1);
+    expect(request.messages.at(-1)?.content).toContain(
+      "Instructions for setup",
+    );
+  }
+});
+
 test("prompt injection: raw files cannot pose as host read hints", () => {
   const outline = renderRead(
     "a.txt",
