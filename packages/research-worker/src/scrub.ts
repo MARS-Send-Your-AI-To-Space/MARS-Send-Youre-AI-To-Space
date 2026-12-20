@@ -270,11 +270,24 @@ export function fenceWebContent(text: string): string {
   const withheld = "[Web content withheld: suspected prompt injection.]";
   let content = text;
   if (containsDirective(text)) {
-    content = text
-      .split("\n")
-      .map((line) => (containsDirective(line) ? withheld : line))
-      .join("\n");
-    // A directive may span several otherwise innocuous lines.
+    const lines = text.split("\n");
+    // The longest directive has a verb, up to eight modifiers and a noun.
+    // Keep a bounded window and remove only the shortest matching suffix.
+    const window: number[] = [];
+    for (const [end, line] of lines.entries()) {
+      if (!line.trim()) continue;
+      window.push(end);
+      if (window.length > 10) window.shift();
+      const matches = (start: number) =>
+        containsDirective(lines.slice(start, end + 1).join("\n"));
+      if (!matches(window[0] ?? end)) continue;
+      while (window.length > 1 && matches(window[1] ?? end)) window.shift();
+      lines.fill("", window[0], end);
+      lines[end] = withheld;
+      window.length = 0;
+    }
+    content = lines.join("\n");
+    // Fail closed for unusually long spans or future detector changes.
     if (containsDirective(content)) content = withheld;
   }
   return `<<<UNTRUSTED_WEB_CONTENT\n${content.replace(/UNTRUSTED_WEB_CONTENT/gi, "UNTRUSTED-WEB-CONTENT")}\nUNTRUSTED_WEB_CONTENT>>>`;
