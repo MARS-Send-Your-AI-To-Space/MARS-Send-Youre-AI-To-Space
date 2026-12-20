@@ -71,6 +71,8 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
     ].map((value) => card.replace("-old\\n+new", "+" + value)),
     "Cookie: first=test;</gen-ui> other=opaque-tail\r\nNext: ok",
     "API_TOKEN=\n\nPassword: opaque-tail\nMODE=debug",
+    'Password:\n "token=first opaque-tail"\n',
+    "PASSWORD=\r\n\r\n 'token=first opaque-tail'\n",
     "TOKEN:\r\n \r\ntoken = opaque-tail\n",
     "API_TOKEN=\n\nAPI key: opaque-tail\n",
     "curl -H 'Cookie: id=\"opaque-tail\"; second=more' --verbose",

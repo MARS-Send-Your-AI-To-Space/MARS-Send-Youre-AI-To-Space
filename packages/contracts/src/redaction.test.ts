@@ -154,6 +154,19 @@ test("an empty credential does not consume the next setting", () => {
   }
 });
 
+test("a wrapped quoted value starting with a label is one credential", () => {
+  for (const quote of ["'", '"']) {
+    for (const inner of [
+      "token=first inert-tail",
+      "API key: first inert-tail",
+    ]) {
+      const input =
+        "Password:\r\n\r\n  " + quote + inner + quote + "\nMODE=debug";
+      expect(redactSecrets(input)).toBe(input.replace(inner, "[redacted]"));
+    }
+  }
+});
+
 test("blank settings never consume the next credential label", () => {
   for (const blank of ["TOKEN=", "api_key:", "token:\n\n  client_secret="]) {
     for (const gap of ["\n", "\n\n", "\r\n \r\n  "]) {
