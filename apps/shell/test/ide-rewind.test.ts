@@ -185,10 +185,27 @@ test("a small change in a large CR-only file previews by logical line", async ()
   await writeFile(f.file, `${prefix}new\r`);
   await f.controller.load();
   await f.click("preview-rewind");
-  expect(f.doc.root.textContent).toContain("-new⟨CR⟩\n+old⟨CR⟩");
+  expect(f.doc.root.textContent).toContain("-new\n+old\n");
   await f.click("control");
   await f.click("restore-file");
   expect(await readFile(f.file, "utf8")).toBe(`${prefix}old\r`);
+});
+
+test("unchanged CRLF endings do not consume the diff budget, but conversions stay visible", async () => {
+  const f = await fixture("tail\r\n");
+  const lines = `${"x".repeat(120)}\r\n`.repeat(1000);
+  await writeFile(f.file, `${lines}tail\r\n`);
+  await f.controller.load();
+  await f.click("preview-rewind");
+  expect(f.get("restore-file")).toBeDefined();
+  expect(f.doc.root.textContent).not.toContain("⟨CRLF⟩");
+  await f.click("control");
+  await f.click("restore-file");
+  expect(await readFile(f.file, "utf8")).toBe("tail\r\n");
+  await writeFile(f.file, "tail\n");
+  await f.controller.load();
+  await f.click("preview-rewind");
+  expect(f.doc.root.textContent).toContain("-tail\n+tail⟨CRLF⟩");
 });
 
 test("an oversized reverse diff never offers a partial restore", async () => {
