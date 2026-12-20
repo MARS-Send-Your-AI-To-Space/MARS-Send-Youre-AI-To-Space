@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { localCallGraph } from "../../../packages/knowledge-graph/src";
 import { createController } from "../src/renderer/controller";
 import { knowledgeData, renderKnowledge } from "../src/renderer/knowledge-view";
 import { renderShell, type ShellState } from "../src/renderer/view";
@@ -384,6 +386,95 @@ test("multilingual rename lists all occurrences independent of caller edges, fil
   graph.revision = "r2";
   const refreshed = renderKnowledge(doc, state) as MiniElement;
   expect(find(refreshed, "id", "knowledge-rename").value).toBe("");
+});
+
+test.skipIf(process.platform !== "linux")(
+  "rename warns about definitions and imports in affected files even when search hides them",
+  async () => {
+    const { artifact } = await localCallGraph({
+      cwd: resolve(
+        import.meta.dir,
+        "../../../packages/evaluation/fixtures/edit-benchmark/v1/tasks/multi-site-rename/before/src",
+      ),
+      workspace_id: "fixture",
+      project_id: "project",
+      task_id: "task",
+      owner_id: "owner",
+      revision: "r1",
+      approvals: { read: true },
+    });
+    expect(artifact.complete).toBe(true);
+    const { state, graph } = await callFixture();
+    graph.nodes = artifact.nodes;
+    graph.edges = artifact.edges;
+    graph.rename = artifact.rename;
+    graph.typescript_files = artifact.typescript_files;
+    const before = JSON.stringify(graph);
+    const preview = (from: string, to: string) => {
+      const node = graph.nodes.find((n) => n.label === from);
+      if (!node) throw new Error(`Missing ${from}`);
+      state.knowledge = {
+        query: from,
+        kind: "symbol",
+        selectedId: `code:${node.id}`,
+      };
+      const view = renderKnowledge(new MiniDocument(), state) as MiniElement;
+      const input = find(view, "id", "knowledge-rename");
+      input.value = to;
+      input.dispatch("input");
+      find(view, "aria-label", "Rename preview").dispatch("submit");
+      expect(input.getAttribute("aria-invalid")).toBeNull();
+      expect(view.textContent).toContain(`${from} → ${to}`);
+      return find(view, "id", "knowledge-rename-status").textContent;
+    };
+    expect(preview("calcTotal", "isFreeShipping")).toContain(
+      "definition at inventory.ts:16:17",
+    );
+    expect(preview("calcTotal", "renderReceipt")).toContain(
+      "definition at report.ts:3:17",
+    );
+    expect(preview("renderReceipt", "calcTotal")).toContain(
+      "import at report.ts:1:10",
+    );
+    expect(preview("isFreeShipping", "renderReceipt")).not.toContain(
+      "collision",
+    );
+    expect(preview("calcTotal", "RenderReceipt")).not.toContain("collision");
+    expect(JSON.stringify(graph)).toBe(before);
+  },
+);
+
+test("collision warnings use file IDs, ignore calls, and clear on edit", async () => {
+  const { state, graph } = await callFixture();
+  graph.truncated = true;
+  graph.rename = {
+    files: ["src/load.ts", "src/load.ts"],
+    sites: [
+      { target: "load", file: 0, line: 3, column: 10, kind: "definition" },
+      { target: "load", file: 0, line: 4, column: 12, kind: "shorthand" },
+      { target: "app", file: 1, line: 1, column: 9, kind: "export" },
+      { target: "app", file: 0, line: 6, column: 1, kind: "call" },
+      { target: "save", file: 0, line: 7, column: 9, kind: "export" },
+    ],
+  };
+  const view = renderKnowledge(new MiniDocument(), state) as MiniElement;
+  find(view, "data-knowledge-list-node", "code:load").click();
+  const input = find(view, "id", "knowledge-rename");
+  const status = find(view, "id", "knowledge-rename-status");
+  const form = find(view, "aria-label", "Rename preview");
+  input.value = "save";
+  input.dispatch("input");
+  form.dispatch("submit");
+  expect(status.textContent).toContain("Possible name collision: save");
+  expect(status.textContent).toContain("export at src/load.ts:7:9");
+  expect(view.textContent).toContain("Partial index");
+  expect(view.textContent).toContain("load → load: save");
+  input.value = "app";
+  input.dispatch("input");
+  expect(status.textContent).toBe("");
+  form.dispatch("submit");
+  expect(status.textContent).not.toContain("collision");
+  expect(view.textContent).toContain("load → load: app");
 });
 
 test("JSX component rename rejects intrinsic tags, not ordinary lowercase JS function names", async () => {

@@ -43,6 +43,7 @@ function validName(name: string, file: string) {
 export function renderRenamePreview(
   doc: ShellDocument,
   symbol: { id: string; label: string; file?: string | null },
+  byId: ReadonlyMap<string, { kind: string; label: string }>,
   rename: { files: string[]; sites: RenameSite[] },
   partial: boolean,
   draft: RenameDraft,
@@ -132,7 +133,22 @@ export function renderRenamePreview(
     }
     input.removeAttribute("aria-invalid");
     draft.preview = true;
-    status.textContent = `${total} · line:column`;
+    // File IDs survive path redaction. Sites don't carry lexical scopes or aliases.
+    const clash = rename.sites.find((site) => {
+      if (
+        !groups.has(site.file) ||
+        (site.kind !== "definition" &&
+          site.kind !== "import" &&
+          site.kind !== "export")
+      )
+        return false;
+      const other = byId.get(`code:${site.target}`);
+      return other?.kind === "symbol" && other.label === next;
+    });
+    const warning = clash
+      ? `Possible name collision: ${next} (${clash.kind} at ${rename.files[clash.file]}:${clash.line}:${clash.column}). Check scopes and aliases. `
+      : "";
+    status.textContent = `${warning}${total} · line:column`;
     for (const [id, sites] of groups) {
       const list = h(doc, "ul");
       for (const site of sites.sort(
