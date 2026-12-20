@@ -123,6 +123,10 @@ jobs:
         if: runner.os == 'Windows'
         run: bun test packages/memory/src/index.test.ts -t 'memory export persists and can be read'
       - name: Build and smoke-test the bundled workbench
+        env:
+          MARS_PACKAGE_SUPABASE_URL: ${{ vars.MARS_SUPABASE_URL }}
+          MARS_PACKAGE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.MARS_SUPABASE_PUBLISHABLE_KEY }}
+          MARS_PACKAGE_SUPABASE_PROVIDERS: ${{ vars.MARS_SUPABASE_PROVIDERS }}
         run: bun run --cwd apps/shell package
       - name: Smoke-test the installed desktop window
         if: runner.os == 'Linux'

@@ -1,11 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { type CloudProvider, providers } from "../shared/cloud";
-
-export function configuredProviders(value: string | undefined) {
-  const enabled = value?.split(",").map((name) => name.trim());
-  return providers.filter((provider) => enabled?.includes(provider));
-}
+import type { CloudProvider } from "../shared/cloud";
 
 export async function browserCode(
   origin: string,

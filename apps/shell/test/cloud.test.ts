@@ -12,7 +12,8 @@ import {
   readHistory,
   saveTurn,
 } from "../src/main/assistant-history";
-import { cloudOrigin, openCloud, serializeSnapshot } from "../src/main/cloud";
+import { openCloud, serializeSnapshot } from "../src/main/cloud";
+import { cloudOrigin } from "../src/main/cloud-config";
 import type { AssistantSession } from "../src/shared/assistant";
 
 const turn = (content: string): AssistantSession["messages"] => [
