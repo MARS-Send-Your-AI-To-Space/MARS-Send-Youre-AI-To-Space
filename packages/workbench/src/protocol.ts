@@ -527,7 +527,13 @@ export const RpcRequestSchema = z.discriminatedUnion("method", [
   method("tasks.start", StartParamsSchema),
   method(
     "tasks.resume",
-    z.object({ task_id: id, expected_revision: revision }).strict(),
+    z
+      .object({
+        task_id: id,
+        expected_revision: revision,
+        reviewed_interruption: z.literal(true).optional(),
+      })
+      .strict(),
   ),
   method(
     "tasks.steer",

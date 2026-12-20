@@ -285,6 +285,58 @@ describe("task lifecycle", () => {
     ctx.controller.dispose();
   });
 
+  test("an interrupted task sends review only after explicit native confirmation", async () => {
+    const ctx = setup();
+    const task = makeTask({ status: "paused", revision: 2 });
+    ctx.server.tasks.set("task-1", task);
+    ctx.server.on("tasks.inspect", (p) =>
+      p.include_session_metadata
+        ? { ...task, recovery: "review_required" }
+        : task,
+    );
+    await ctx.controller.handleMessage({ type: "ready" });
+    await ctx.controller.handleMessage({
+      type: "selectTask",
+      taskId: "task-1",
+    });
+    await ctx.controller.refresh();
+    expect(ctx.last().selected?.task.recovery).toBe("review_required");
+    ctx.answer.value = false;
+    await ctx.controller.resume("task-1");
+    expect(ctx.confirms[0]?.detail).toContain("external actions");
+    expect(ctx.server.methods()).not.toContain("tasks.resume");
+    ctx.answer.value = true;
+    await ctx.controller.resume("task-1");
+    expect(
+      ctx.server.calls.find((c) => c.method === "tasks.resume")?.params,
+    ).toEqual({
+      task_id: "task-1",
+      expected_revision: 2,
+      reviewed_interruption: true,
+    });
+    ctx.controller.dispose();
+  });
+
+  test("interrupted tasks without a session cannot resume even from a webview message", async () => {
+    const ctx = setup();
+    ctx.server.tasks.set(
+      "task-1",
+      makeTask({ status: "paused", recovery: "no_session" }),
+    );
+    await ctx.controller.handleMessage({ type: "ready" });
+    await ctx.controller.handleMessage({
+      type: "selectTask",
+      taskId: "task-1",
+    });
+    await ctx.controller.handleMessage({
+      type: "resumeTask",
+      taskId: "task-1",
+    });
+    expect(ctx.confirms).toHaveLength(0);
+    expect(ctx.server.methods()).not.toContain("tasks.resume");
+    ctx.controller.dispose();
+  });
+
   test("resume, steer and cancel go through the server with confirmations", async () => {
     const ctx = await connectedWithTask("paused");
     ctx.answer.value = false;

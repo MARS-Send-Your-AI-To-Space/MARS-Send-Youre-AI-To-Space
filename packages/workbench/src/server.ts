@@ -114,6 +114,7 @@ export interface WorkbenchOperations {
     context: RequestContext,
     taskId: string,
     revision: number,
+    reviewedInterruption?: true,
   ): Promise<Task>;
   steer(
     context: RequestContext,
@@ -268,6 +269,7 @@ const taskList = z.array(TaskSchema).max(10_000);
 /** Session metadata is opt-in so legacy strict-schema clients keep working. */
 function stripSessionMetadata<T extends Task>(task: T) {
   const {
+    recovery: _recovery,
     created_by_kind: _kind,
     created_by_bot_id: _bot,
     folder_id: _folder,
@@ -451,6 +453,7 @@ async function dispatch(
           context,
           request.params.task_id,
           request.params.expected_revision,
+          request.params.reviewed_interruption,
         ),
       );
     case "tasks.steer":

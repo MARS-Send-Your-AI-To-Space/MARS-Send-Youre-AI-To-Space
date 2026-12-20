@@ -161,6 +161,11 @@ export interface PatchExportResult {
 }
 
 export interface LocalWorkspaceProvider extends ExecutionProvider {
+  collect(
+    context: RequestContext,
+    workspace: WorkspaceRef,
+    options?: { requireCurrentRevision: true },
+  ): Promise<ArtifactRef[]>;
   search(
     context: RequestContext,
     workspace: WorkspaceRef,

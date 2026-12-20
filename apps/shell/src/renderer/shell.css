@@ -1185,8 +1185,13 @@ pre {
   font-size: 10px;
   text-transform: capitalize;
 }
+.message-copy > .check-label {
+  min-block-size: 44px;
+  font-size: 12px;
+}
 .task-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 9px;
   margin-top: 18px;
 }

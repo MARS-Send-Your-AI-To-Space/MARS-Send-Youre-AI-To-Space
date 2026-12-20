@@ -529,12 +529,17 @@ export class WorkbenchController {
         this.generation++;
         this.selection = undefined;
       } else {
-        this.replaceTask(fresh);
-        if (!this.poller && !TERMINAL.includes(fresh.status))
+        // Keep the list compact. Only a selected paused task needs recovery metadata.
+        if (fresh.status === "paused") {
+          await this.reloadSelected();
+          if (this.selection !== selected || !this.client) return;
+          if (selected.task.revision < fresh.revision) this.replaceTask(fresh);
+        } else this.replaceTask(fresh);
+        if (!this.poller && !TERMINAL.includes(selected.task.status))
           this.startPolling(selected.generation, fresh.task_id);
         // Another client may have restored or changed the candidate without
         // touching the task; a finished task's verdict is always re-asked.
-        else if (TERMINAL.includes(fresh.status))
+        else if (TERMINAL.includes(selected.task.status))
           void this.loadVerification(fresh.task_id);
       }
     }
@@ -903,17 +908,35 @@ export class WorkbenchController {
       this.emit();
       return;
     }
+    if (task.recovery === "no_session") {
+      this.setNotice(
+        "error",
+        "No session was saved before the interruption. Review the changes and cancel this task.",
+      );
+      this.emit();
+      return;
+    }
+    const review = task.recovery === "review_required";
     const detail = `Task: ${task.task_id} (revision ${task.revision})\nResumes with the approvals the server recorded for this task.`;
     if (
       !(await this.options.ui.confirm(
-        "Resume this MARS task?",
-        detail,
-        "Resume task",
+        review
+          ? "Is it safe to resume this interrupted task?"
+          : "Resume this MARS task?",
+        review
+          ? `${detail}\nCheck activity, files and external actions first. If any outcome is uncertain, leave this task paused.`
+          : detail,
+        review ? "I reviewed it — resume" : "Resume task",
       ))
     )
       return;
+    if (
+      this.current(taskId) !== selected ||
+      selected.task.revision !== task.revision
+    )
+      return;
     const resumed = await this.request("Resuming task", (client, signal) =>
-      client.resume(taskId, task.revision, signal),
+      client.resume(taskId, task.revision, signal, review ? true : undefined),
     );
     if (resumed) this.afterMutation(resumed);
   }

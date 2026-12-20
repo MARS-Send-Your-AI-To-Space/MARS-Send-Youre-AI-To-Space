@@ -115,6 +115,7 @@ export const TaskSchema = z
     acceptance_criteria: z.array(id).min(1),
     budget: BudgetSchema,
     status: TaskStatusSchema,
+    recovery: z.enum(["review_required", "no_session"]).optional(),
     specialist_revision: revision.nullable(),
     artifacts: z.array(ArtifactRefSchema),
     provenance: TaskProvenanceSchema.optional(),

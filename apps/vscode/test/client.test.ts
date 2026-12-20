@@ -42,6 +42,28 @@ describe("MarsClient", () => {
     expect(server.calls[2]?.context?.request_id).toBe("req-2");
   });
 
+  test("keeps history compact and falls back on legacy or oversized inspection", async () => {
+    const { client, server } = await connected();
+    const task = makeTask();
+    server.on("tasks.list", (params) => {
+      if ("include_session_metadata" in params)
+        throw new RpcError("protocol", "Response too large", "too_large");
+      return [task];
+    });
+    expect(await client.list()).toEqual([task]);
+    for (const code of ["invalid_request", "too_large"]) {
+      server.on("tasks.inspect", (params) => {
+        if ("include_session_metadata" in params)
+          throw new RpcError("protocol", "Metadata not available", code);
+        return task;
+      });
+      expect(await client.inspect(task.task_id)).toEqual(task);
+    }
+    expect(
+      server.calls.slice(1).map((call) => call.params.include_session_metadata),
+    ).toEqual([undefined, true, undefined, true, undefined]);
+  });
+
   test("refuses task calls before describe", async () => {
     const client = new MarsClient(new FakeServer());
     expect(await kind(client.list())).toBe("disconnected");

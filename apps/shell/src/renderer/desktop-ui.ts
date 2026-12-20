@@ -1194,8 +1194,18 @@ export function createDesktopUI(host: DesktopHost) {
     tasks = tasks.map((old) => (old.task_id === t.task_id ? r.result : old));
     notice = "Session started in your local workbench.";
   }
-  async function taskAction(action: "start" | "cancel" | "resume") {
+  async function taskAction(
+    action: "start" | "cancel" | "resume",
+    reviewed?: Task,
+  ) {
     if (busy || !host.marsWorkbench || !task()) return;
+    if (
+      reviewed &&
+      (reviewed.task_id !== task()?.task_id ||
+        reviewed.revision !== task()?.revision ||
+        JSON.stringify(reviewed.scope) !== workspaceKey())
+    )
+      return;
     busy = true;
     notice = "";
     render();
@@ -1209,6 +1219,7 @@ export function createDesktopUI(host: DesktopHost) {
             ? await host.marsWorkbench["tasks.resume"]({
                 task_id: t.task_id,
                 expected_revision: t.revision,
+                ...(reviewed ? { reviewed_interruption: true } : {}),
               })
             : await host.marsWorkbench["tasks.cancel"]({ task_id: t.task_id });
         if (!r.ok) throw new Error(r.error.message);
@@ -2413,6 +2424,17 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function taskView(t: Task) {
     const status = t.status;
+    const review = t.recovery === "review_required";
+    const resume =
+      status === "paused" && t.recovery !== "no_session"
+        ? button(
+            "Resume session",
+            () => void taskAction("resume", review ? t : undefined),
+            "button primary",
+            undefined,
+            busy || review,
+          )
+        : null;
     const missing = events.filter((row) => row.payload === undefined).length;
     const activity = el(
       "div",
@@ -2498,11 +2520,25 @@ export function createDesktopUI(host: DesktopHost) {
                     : status === "completed"
                       ? "The agent has finished. Review the changes and host verification before using the result."
                       : status === "paused"
-                        ? "This session is paused and needs your attention."
+                        ? t.recovery === "no_session"
+                          ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
+                          : review
+                            ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
+                            : "This session is paused and needs your attention."
                         : status === "failed"
                           ? "The session stopped with an error. Check your model connection and the session details."
                           : "This session was cancelled.",
               ),
+              review && resume
+                ? checkbox(
+                    "I reviewed the interrupted work and it’s safe to continue.",
+                    false,
+                    (checked) => {
+                      resume.disabled = busy || !checked;
+                    },
+                    busy,
+                  )
+                : null,
               el(
                 "div",
                 { class: "task-actions" },
@@ -2533,13 +2569,7 @@ export function createDesktopUI(host: DesktopHost) {
                       "button danger",
                     )
                   : null,
-                status === "paused"
-                  ? button(
-                      "Resume session",
-                      () => void taskAction("resume"),
-                      "button primary",
-                    )
-                  : null,
+                resume,
               ),
               status === "pending"
                 ? el("div", {}, permissions(), modelControls())

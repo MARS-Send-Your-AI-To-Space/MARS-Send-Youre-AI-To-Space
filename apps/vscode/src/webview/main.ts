@@ -703,10 +703,20 @@ function renderSelected(s: ViewState, sel: SelectedView): HTMLElement {
     );
   }
   const actions = h("div", { class: "row" });
-  if (task.status === "paused")
+  if (task.recovery === "no_session")
     actions.append(
-      button("Resume…", "resume", () =>
-        vscode.postMessage({ type: "resumeTask", taskId }),
+      h(
+        "p",
+        { class: "muted small" },
+        "No session was saved before the interruption. Review the changes and cancel this task.",
+      ),
+    );
+  else if (task.status === "paused")
+    actions.append(
+      button(
+        task.recovery === "review_required" ? "Review and resume…" : "Resume…",
+        "resume",
+        () => vscode.postMessage({ type: "resumeTask", taskId }),
       ),
     );
   if (task.status === "pending" || live)

@@ -267,6 +267,26 @@ export class MarsClient {
   }
 
   async inspect(taskId: string, signal?: AbortSignal): Promise<Task> {
+    let result: unknown;
+    try {
+      result = await this.call(
+        RPC_METHODS.inspect,
+        { task_id: taskId, include_session_metadata: true },
+        signal,
+      );
+    } catch (error) {
+      // Retry this read only if metadata is unsupported or exceeds the response limit.
+      if (
+        !(error instanceof RpcError) ||
+        (error.code !== "invalid_request" && error.code !== "too_large")
+      )
+        throw error;
+      result = await this.call(
+        RPC_METHODS.inspect,
+        { task_id: taskId },
+        signal,
+      );
+    }
     const {
       model_tier: _tier,
       usage_totals: _usage,
@@ -274,11 +294,7 @@ export class MarsClient {
       context_rows: _context,
       context_map: _map,
       ...task
-    } = validate(
-      InspectResultSchema,
-      await this.call(RPC_METHODS.inspect, { task_id: taskId }, signal),
-      "task",
-    );
+    } = validate(InspectResultSchema, result, "task");
     return this.checkTask(task, taskId);
   }
 
@@ -349,11 +365,16 @@ export class MarsClient {
     taskId: string,
     expectedRevision: number,
     signal?: AbortSignal,
+    reviewedInterruption?: true,
   ): Promise<Task> {
     return this.checkTask(
       await this.call(
         RPC_METHODS.resume,
-        { task_id: taskId, expected_revision: expectedRevision },
+        {
+          task_id: taskId,
+          expected_revision: expectedRevision,
+          ...(reviewedInterruption ? { reviewed_interruption: true } : {}),
+        },
         signal,
       ),
       taskId,
