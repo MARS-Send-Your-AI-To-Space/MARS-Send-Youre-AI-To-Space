@@ -1213,6 +1213,71 @@ test("over-long refusal and contract-error messages are clipped inside the evide
   }
 });
 
+test("capture probes a streaming loopback target and browser checks recheck redirects", async () => {
+  const f = await fixture({
+    execute: true,
+    fetch: (input, init) => fetch(input, init),
+    scenario: { rules: [{ match: ["capture"], stdout: "captured" }] },
+  });
+  const seen: string[] = [];
+  let cycle = false;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname;
+      seen.push(path);
+      if (path === "/start" || cycle) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: "/stream" },
+        });
+      }
+      // The preflight only needs headers, not the end of the video.
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+          },
+        }),
+      );
+    },
+  });
+  try {
+    const target = new URL("/start", server.url).href;
+    expect(await f.tools.capture({ target })).toContain(
+      "· mars_watch_capture · advisory]",
+    );
+    expect(seen).toEqual(["/start", "/stream"]);
+    cycle = true;
+    const result = await f.tools.verify({
+      action: "run",
+      contract: {
+        contract_id: "browser",
+        title: "Check page",
+        checks: [
+          {
+            id: "dom",
+            type: "browser_dom",
+            params: { url: target, selector: "video" },
+          },
+        ],
+      },
+    });
+    expect(result).toContain("check dom url redirects more than 5 times");
+    expect((await f.calls()).some((call) => call.args[0] === "verify")).toBe(
+      false,
+    );
+    expect(f.records.map((r) => [r.kind, r.verdict, r.verified])).toEqual([
+      ["perception", "inconclusive", false],
+      ["verify", "inconclusive", false],
+    ]);
+  } finally {
+    await server.stop(true);
+    await f.cleanup();
+  }
+});
+
 test("loopback URLs are pre-flighted for redirects that leave loopback", async () => {
   const seen: string[] = [];
   const bodies: Array<{ url: string; cancelled: boolean }> = [];

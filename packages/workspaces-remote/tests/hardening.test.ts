@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { WorkspacePolicyError } from "@mars/workspaces";
 import { createAgentServerClient } from "../src/client";
-import { context } from "./conformance";
+import { context, SOURCE_FILES } from "./conformance";
 import { remoteFixture } from "./fixtures";
 
 const budget = {
@@ -53,6 +53,59 @@ test("Agent Server client honors Retry-After on 429 and clamps to requestTimeout
   );
   expect((timestamps[2] ?? 0) - (timestamps[1] ?? 0)).toBeLessThan(1_000);
 });
+
+test("remote reads discard an interrupted body and retry the same file", async () => {
+  const downloads: string[] = [];
+  let armed = false;
+  let receivedHeaders = false;
+  async function interruptedDownload(init: RequestInit) {
+    const partial = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("partial"));
+            },
+          }),
+        ),
+    });
+    try {
+      const response = await fetch(partial.url, init);
+      receivedHeaders = response.status === 200;
+      return response;
+    } finally {
+      // Drop the socket after headers, before the body is complete.
+      await partial.stop(true);
+    }
+  }
+  const fx = await remoteFixture({
+    client: {
+      retries: 1,
+      fetch: async (input, init) => {
+        if (armed && new URL(input).pathname === "/api/file/download") {
+          downloads.push(input);
+          if (downloads.length === 1) return interruptedDownload(init);
+        }
+        return fetch(input, init);
+      },
+    },
+  });
+  try {
+    const ws = await fx.provider.prepare(context, "interrupted-download");
+    armed = true;
+    const ref = await fx.provider.read(context, ws, "README.md");
+    expect(receivedHeaders).toBe(true);
+    expect(downloads).toHaveLength(2);
+    expect(downloads[1]).toBe(downloads[0]);
+    expect(await fx.artifacts.get(context, ref)).toEqual(
+      new TextEncoder().encode(SOURCE_FILES["README.md"]),
+    );
+  } finally {
+    await fx.close();
+  }
+}, 30_000);
 
 test("pre-aborted remote execute does not start a remote command", async () => {
   let commandStarts = 0;
