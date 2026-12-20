@@ -211,17 +211,26 @@ function commentEnd(text: string, start: number, script: string) {
   return text.length;
 }
 
-// A shell word can concatenate bare, escaped and quoted segments. Only
-// an unquoted separator ends the assignment, not one inside a segment.
+// Only a clear assignment ends at unquoted whitespace. For printed text
+// or ambiguous arguments, mask through the rest of the command instead.
 function shellWordEnd(text: string, lineStart: number, start: number) {
   let quote = "";
   let script = "";
+  let commandStart = lineStart;
+  let assignment = false;
   let i = lineStart;
   let enclosing = false;
   let closing = "";
   let depth = 0;
   for (; i < text.length; i++) {
-    if (i === start) enclosing = !!quote;
+    if (i === start) {
+      enclosing = !!quote;
+      assignment =
+        !enclosing &&
+        /^[ \t]*(?:\$[ \t]+)?(?:(?:export|env|local|readonly)[ \t]+)?[a-zA-Z_]\w*=$/.test(
+          text.slice(commandStart, start),
+        );
+    }
     let ch = text.charAt(i);
     if (ch === script) {
       if (i >= start) break;
@@ -251,15 +260,23 @@ function shellWordEnd(text: string, lineStart: number, start: number) {
       if (end >= start) return { end, closing };
       i = end - 1;
     } else if (ch === "'" || ch === '"' || ch === "`") {
-      if (i < start && !script && startsShellScript(text.slice(lineStart, i)))
+      if (i < start && !script && startsShellScript(text.slice(lineStart, i))) {
         script = ch;
-      else quote = ch;
+        commandStart = i + 1;
+      } else quote = ch;
+    } else if (i < start && /[;&|(]/.test(ch)) {
+      commandStart = i + 1;
     } else if (i >= start) {
       if (ch === "(") depth++;
       else if (ch === ")" && depth) depth--;
-      else if (!depth && /[\s;&|<>()]/.test(ch)) break;
+      else if (
+        !depth &&
+        (/[\r\n;&|<>()]/.test(ch) || (assignment && /\s/.test(ch)))
+      )
+        break;
     }
   }
+  while (!assignment && i > start && /[ \t]/.test(text.charAt(i - 1))) i--;
   return { end: Math.min(i, text.length), closing };
 }
 

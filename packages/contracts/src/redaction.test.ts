@@ -285,6 +285,21 @@ test("quoted scripts preserve commands and URLs preserve query parameters", () =
 
 test("shell comment punctuation never consumes the following command", () => {
   for (const quote of ["'", '"']) {
+    const printed =
+      "bash -c " + quote + "echo PASSWORD=first inert-tail" + quote;
+    expect(redactSecrets(printed)).toBe(
+      printed.replace("first inert-tail", "[redacted]"),
+    );
+    const heredoc = [
+      "~~~sh",
+      "sudo bash -c " + quote + "echo yes # ok" + quote + " <<EOF",
+      "PASSWORD=first inert-tail",
+      "EOF",
+      "~~~",
+    ].join("\n");
+    expect(redactSecrets(heredoc)).toBe(
+      heredoc.replace("first inert-tail", "[redacted]"),
+    );
     const input =
       "~~~sh\nsudo bash -c " +
       quote +
