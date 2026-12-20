@@ -873,6 +873,41 @@ function structuredWrite(content: string, path = "repair.txt") {
   };
 }
 
+test("managed delegation leaves a small single-slot bot session its full budget", async () => {
+  const f = await fixture();
+  let hasDelegate = false;
+  const { client } = await f.start(
+    async (_url, init) => {
+      hasDelegate = String(init?.body).includes("mars_delegate");
+      return sse({ content: "Done" });
+    },
+    undefined,
+    undefined,
+    desktopDelegation("1"),
+  );
+  const pending = task();
+  pending.budget.max_tokens = 12_000;
+  pending.budget.max_depth = 2;
+  const created = await client.create({
+    ...pending,
+    created_by_kind: "bot",
+    created_by_bot_id: "fixture",
+  });
+  await client.start(created.task_id, {
+    expectedRevision: created.revision,
+    approvals: { read: true, write: false, execute: false },
+  });
+  await eventually(
+    () => client.inspect(created.task_id),
+    (value) => value.status === "completed",
+  );
+  expect(hasDelegate).toBe(false);
+  const launch = JSON.parse(
+    await readFile(join(f.launches[0]!.stateDir, "launch.json"), "utf8"),
+  );
+  expect(launch.collaboration.budget.max_tokens).toBe(12_000);
+});
+
 test("managed desktop delegation projects only this task's agents across cancellation and restart", async () => {
   expect(desktopDelegation(undefined)).toEqual({});
   expect(desktopDelegation("true")).toEqual({});

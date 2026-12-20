@@ -2369,11 +2369,22 @@ export async function createWorkbenchHost(
       prompt.remainingCapacity -
       (serializedBytes(instruction) - serializedBytes(prompt.instruction)),
   });
-  const launchSurface = (approvals: Approvals, instruction: string) => ({
+  const delegationFor = (budget: Budget) =>
+    delegation &&
+    budget.max_concurrency > 1 &&
+    budget.max_depth > 0 &&
+    budget.max_tokens > delegation.pool.max_tokens
+      ? delegation
+      : undefined;
+  const launchSurface = (
+    approvals: Approvals,
+    instruction: string,
+    canDelegate: boolean,
+  ) => ({
     approvals,
     recall: Boolean(options.memory),
     collaboration: Boolean(options.collaboration),
-    delegation: Boolean(delegation),
+    delegation: canDelegate,
     botSessions: true,
     research: Boolean(options.research),
     browser: Boolean(options.browser),
@@ -2387,16 +2398,11 @@ export async function createWorkbenchHost(
   // The coordinator runs under the room budget minus the delegation pool
   // and carries the delegation tools, so optional evidence is sized the
   // way the runtime will actually be constrained.
-  const coordinatorBudgetFor = (budget: Budget): Budget =>
-    delegation
-      ? {
-          ...budget,
-          max_tokens: Math.max(
-            0,
-            budget.max_tokens - delegation.pool.max_tokens,
-          ),
-        }
-      : budget;
+  const coordinatorBudgetFor = (budget: Budget): Budget => ({
+    ...budget,
+    max_tokens:
+      budget.max_tokens - (delegationFor(budget)?.pool.max_tokens ?? 0),
+  });
   const requestedLaunchModel = (task: Task, params: StartParams) =>
     params.model_id === null
       ? undefined
@@ -2420,7 +2426,11 @@ export async function createWorkbenchHost(
           toolsRequired(params.approvals, Boolean(options.collaboration)),
         options.specialists,
         initialRequestAllowance(
-          launchSurface(params.approvals, baseInstruction),
+          launchSurface(
+            params.approvals,
+            baseInstruction,
+            Boolean(delegationFor(task.budget)),
+          ),
         ) + MIN_INITIAL_OUTPUT_RESERVE,
         "worker",
         (step) =>
@@ -2491,8 +2501,13 @@ export async function createWorkbenchHost(
         task,
         needsTools,
         { ...specialists, steps },
-        initialRequestAllowance(launchSurface(launch.approvals, instruction)) +
-          MIN_INITIAL_OUTPUT_RESERVE,
+        initialRequestAllowance(
+          launchSurface(
+            launch.approvals,
+            instruction,
+            Boolean(launch.collaboration?.delegation),
+          ),
+        ) + MIN_INITIAL_OUTPUT_RESERVE,
         "worker",
         {
           usage,
@@ -2821,19 +2836,20 @@ export async function createWorkbenchHost(
     deadline: number,
   ): Promise<FrozenCollaboration | undefined> => {
     if (!options.collaboration) return undefined;
+    const configured = delegationFor(running.budget);
     try {
       const opened = await options.collaboration.host.openRoom(context, {
         task: running,
         idempotency_key: running.task_id,
         authority: {
           approvals,
-          allow_delegation: Boolean(delegation),
+          allow_delegation: Boolean(configured),
           paid_consent: false,
         },
-        ...(delegation
+        ...(configured
           ? {
-              delegation_pool: delegation.pool,
-              ...(delegation.limits ? { limits: delegation.limits } : {}),
+              delegation_pool: configured.pool,
+              ...(configured.limits ? { limits: configured.limits } : {}),
             }
           : {}),
         model_id: modelId,
@@ -2874,7 +2890,7 @@ export async function createWorkbenchHost(
         room_id: opened.room.room_id,
         capability: opened.coordinator,
         budget: opened.room.coordinator_runtime_budget,
-        delegation: Boolean(delegation),
+        delegation: Boolean(configured),
       };
     } catch {
       await settleFailedRun(running.task_id);
@@ -3718,7 +3734,11 @@ export async function createWorkbenchHost(
       const capacity = optionalInstructionCapacity({
         model,
         budget: coordinatorBudget,
-        ...launchSurface(params.approvals, baseInstruction),
+        ...launchSurface(
+          params.approvals,
+          baseInstruction,
+          Boolean(delegationFor(task.budget)),
+        ),
         botSessions: model.capabilities.tools,
       });
       const memory = await freezeLaunchMemory(context, params.approvals, {
