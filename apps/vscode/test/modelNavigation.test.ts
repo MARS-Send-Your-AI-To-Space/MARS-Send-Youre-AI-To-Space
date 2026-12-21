@@ -20,9 +20,9 @@ class TestElement {
 
   setAttribute() {}
 
-  append(child: TestElement) {
-    this.children.push(child);
-    child.parent = this;
+  append(...children: TestElement[]) {
+    this.children.push(...children);
+    for (const child of children) child.parent = this;
   }
 
   addEventListener(event: string, listener: () => void) {
