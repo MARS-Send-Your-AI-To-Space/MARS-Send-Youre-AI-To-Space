@@ -192,6 +192,13 @@ one library. Choose a different local profile and email for a separate library.
    Optionally set `MARS_SUPABASE_PROVIDERS` to the enabled comma-separated
    subset of `google,github,apple,azure`. These values are public in the
    installer. Never supply a service key or an OAuth secret.
+   Untagged builds warn and produce local-only installers if all three
+   variables are absent. Tagged releases (including manual dispatch with
+   a tag) require cloud configuration by default. To intentionally publish
+   offline, set the Actions variable `MARS_DESKTOP_RELEASE_MODE=local`
+   and clear all three settings. Remove that override before switching
+   back to cloud. A cloud build summary confirms configuration only, not
+   hosted schema compatibility, OAuth redirects or two-device sync.
    For local packaging, use the same names with `MARS_PACKAGE_` in place of
    `MARS_` during `bun run --cwd apps/shell package`. Omit all three for
    an unconfigured installer; incomplete or invalid build settings fail

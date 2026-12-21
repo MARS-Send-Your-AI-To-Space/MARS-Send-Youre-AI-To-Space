@@ -126,11 +126,33 @@ jobs:
         if: runner.os == 'Windows'
         run: bun test packages/memory/src/index.test.ts -t 'memory export persists and can be read'
       - name: Build and smoke-test the bundled workbench
+        shell: bash
         env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          RELEASE_MODE: ${{ vars.MARS_DESKTOP_RELEASE_MODE }}
           MARS_PACKAGE_SUPABASE_URL: ${{ vars.MARS_SUPABASE_URL }}
           MARS_PACKAGE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.MARS_SUPABASE_PUBLISHABLE_KEY }}
           MARS_PACKAGE_SUPABASE_PROVIDERS: ${{ vars.MARS_SUPABASE_PROVIDERS }}
-        run: bun run --cwd apps/shell package
+        run: |
+          if [[ -n "$MARS_PACKAGE_SUPABASE_URL" && -n "$MARS_PACKAGE_SUPABASE_PUBLISHABLE_KEY" ]]; then
+            mode=cloud
+          elif [[ -n "$MARS_PACKAGE_SUPABASE_URL$MARS_PACKAGE_SUPABASE_PUBLISHABLE_KEY$MARS_PACKAGE_SUPABASE_PROVIDERS" ]]; then
+            echo "::error::Incomplete desktop cloud settings. Set both MARS_SUPABASE_URL and MARS_SUPABASE_PUBLISHABLE_KEY."
+            exit 1
+          else
+            mode=local
+            echo "::warning::Local-only installer: cloud sign-in and sync will be unavailable by default."
+          fi
+          if [[ -n "$RELEASE_TAG" && "$mode" != "${RELEASE_MODE:-cloud}" ]]; then
+            echo "::error::Release mode mismatch. Configure MARS_SUPABASE_URL and MARS_SUPABASE_PUBLISHABLE_KEY for cloud releases, or explicitly select MARS_DESKTOP_RELEASE_MODE=local with no cloud settings."
+            exit 1
+          fi
+          if [[ "$mode" == cloud && ! -f apps/shell/src/main/cloud-config.ts ]]; then
+            echo "::error::This installer source predates packaged cloud configuration."
+            exit 1
+          fi
+          bun run --cwd apps/shell package
+          echo "Desktop installer configuration: **$mode**" >> "$GITHUB_STEP_SUMMARY"
       - name: Smoke-test the installed desktop window
         if: runner.os == 'Linux'
         run: |
@@ -177,9 +199,40 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  cloud-test:
+    name: Disposable desktop sync and sign-in tests
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Identify explicitly offline tags from before cloud support
+        id: legacy
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          RELEASE_MODE: ${{ vars.MARS_DESKTOP_RELEASE_MODE }}
+        run: |
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_MODE" == local && ! -f apps/shell/cloud/test.sh && ! -f apps/shell/src/main/cloud-config.ts ]]; then
+            echo "offline=true" >> "$GITHUB_OUTPUT"
+            echo "No cloud tests: legacy local-only release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        if: steps.legacy.outputs.offline != 'true'
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile --ignore-scripts
+        if: steps.legacy.outputs.offline != 'true'
+      - run: bun test scripts/desktop-release.test.ts apps/shell/test/cloud-config.test.ts apps/shell/test/cloud-oauth.test.ts
+        if: steps.legacy.outputs.offline != 'true'
+      - run: bash apps/shell/cloud/test.sh
+        if: steps.legacy.outputs.offline != 'true'
+
   release:
     name: Publish desktop installers
-    needs: [source, package]
+    needs: [source, package, cloud-test]
     if: needs.source.outputs.tag != '' && github.repository == 'tanaypatel917-lab/MARS-Send-Youre-AI-To-Space'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
