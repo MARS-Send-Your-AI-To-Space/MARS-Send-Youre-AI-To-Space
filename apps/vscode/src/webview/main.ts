@@ -14,7 +14,7 @@ import type {
   WebviewMessage,
 } from "../messages";
 import { type Chat, renderChat } from "./assistantView";
-import { button, h } from "./dom";
+import { button, confirmDraftReplacement, h } from "./dom";
 import { renderOutput } from "./output";
 import { restoreWorkbenchState, type WorkbenchPage } from "./workbenchState";
 import {
@@ -913,12 +913,20 @@ function openPage(next: WorkbenchPage): void {
 
 function setConversation(id: string): void {
   if (chat.pending || id === chat.activeId) return;
-  chat.activeId = id;
-  chat.draft = "";
-  chat.consent = false;
-  delete chat.error;
-  openPage("chat");
-  app.querySelector<HTMLElement>(".assistant-input")?.focus();
+  confirmDraftReplacement(
+    chat.draft,
+    "",
+    "Discard your unsent message and switch chats?",
+    "Discard message",
+    () => {
+      chat.activeId = id;
+      chat.draft = "";
+      chat.consent = false;
+      delete chat.error;
+      openPage("chat");
+      app.querySelector<HTMLElement>(".assistant-input")?.focus();
+    },
+  );
 }
 
 function openTask(text?: string): void {

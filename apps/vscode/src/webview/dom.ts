@@ -55,3 +55,39 @@ export function button(
   element.addEventListener("click", onClick);
   return element;
 }
+
+export function confirmDraftReplacement(
+  current: string,
+  replacement: string,
+  message: string,
+  confirmLabel: string,
+  replace: () => void,
+): void {
+  if (!current || current === replacement) {
+    replace();
+    return;
+  }
+  const dialog = h("dialog", { class: "draft-confirmation", label: message });
+  dialog.append(
+    h("p", {}, message),
+    h(
+      "div",
+      { class: "row" },
+      button("Cancel", "cancel-draft-replacement", () => dialog.close(), {
+        secondary: true,
+      }),
+      button(
+        confirmLabel,
+        "confirm-draft-replacement",
+        () => {
+          dialog.close();
+          replace();
+        },
+        { danger: true },
+      ),
+    ),
+  );
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderChat } from "../src/webview/assistantView";
+import { confirmDraftReplacement } from "../src/webview/dom";
 import {
   modelNavigation,
   renderExtensions,
@@ -12,6 +13,8 @@ class TestElement {
   textContent = "";
   children: TestElement[] = [];
   private onClick?: () => void;
+  private onClose?: () => void;
+  private parent?: TestElement;
 
   constructor(readonly tagName: string) {}
 
@@ -19,14 +22,29 @@ class TestElement {
 
   append(child: TestElement) {
     this.children.push(child);
+    child.parent = this;
   }
 
   addEventListener(event: string, listener: () => void) {
     if (event === "click") this.onClick = listener;
+    if (event === "close") this.onClose = listener;
   }
 
   click() {
     if (!this.disabled) this.onClick?.();
+  }
+
+  showModal() {}
+
+  close() {
+    this.onClose?.();
+  }
+
+  remove() {
+    if (this.parent)
+      this.parent.children = this.parent.children.filter(
+        (child) => child !== this,
+      );
   }
 
   descendants(): TestElement[] {
@@ -34,23 +52,56 @@ class TestElement {
   }
 }
 
-function withDocument(run: () => void) {
+function withDocument(run: (body: TestElement) => void) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const body = new TestElement("body");
   Object.defineProperty(globalThis, "document", {
     configurable: true,
     value: {
+      body,
       createElement: (tag: string) => new TestElement(tag),
       createTextNode: (text: string) =>
         Object.assign(new TestElement("#text"), { textContent: text }),
     },
   });
   try {
-    run();
+    run(body);
   } finally {
     if (original) Object.defineProperty(globalThis, "document", original);
     else Reflect.deleteProperty(globalThis, "document");
   }
 }
+
+test("switching conversations requires confirmation before discarding a draft", () => {
+  withDocument((body) => {
+    let switches = 0;
+    const switchChat = (draft: string) =>
+      confirmDraftReplacement(draft, "", "Discard message?", "Discard", () => {
+        switches++;
+      });
+
+    switchChat("");
+    expect(switches).toBe(1);
+    expect(body.children).toHaveLength(0);
+
+    switchChat("unsent message");
+    expect(switches).toBe(1);
+    body
+      .descendants()
+      .find((node) => node.dataset.focusKey === "cancel-draft-replacement")
+      ?.click();
+    expect(switches).toBe(1);
+    expect(body.children).toHaveLength(0);
+
+    switchChat("unsent message");
+    body
+      .descendants()
+      .find((node) => node.dataset.focusKey === "confirm-draft-replacement")
+      ?.click();
+    expect(switches).toBe(2);
+    expect(body.children).toHaveLength(0);
+  });
+});
 
 test("the model entry links to setup and reflects whether a key is saved", () => {
   withDocument(() => {

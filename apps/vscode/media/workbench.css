@@ -29,6 +29,12 @@ ol {
   border-bottom: 1px solid var(--vscode-panel-border, transparent);
   padding: 8px 0;
 }
+.draft-confirmation {
+  background: var(--vscode-editorWidget-background, Canvas);
+  color: var(--vscode-editorWidget-foreground, CanvasText);
+  border: 1px solid var(--vscode-editorWidget-border, currentColor);
+  max-width: min(24rem, 80vw);
+}
 .row {
   display: flex;
   flex-wrap: wrap;
