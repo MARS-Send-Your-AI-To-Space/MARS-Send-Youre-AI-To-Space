@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import {
+  hasPromptInjection,
   REQUIRED_CHECK_DEFAULT_TIMEOUT_MS,
   type RequestContext,
   type RequiredCheck,
@@ -433,6 +434,11 @@ export async function verifyCandidate(
   } catch {
     return saved;
   }
+  if (
+    hasPromptInjection(prompt) ||
+    [...failedOutput.values()].some(hasPromptInjection)
+  )
+    return saved;
   return { ...saved, repair: { ...feedback, prompt } };
 }
 
