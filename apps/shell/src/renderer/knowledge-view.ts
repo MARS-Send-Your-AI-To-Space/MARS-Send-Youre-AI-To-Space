@@ -290,6 +290,7 @@ export function renderKnowledge(
       preview = renderRenamePreview(
         doc,
         chosen,
+        byId,
         graph.rename,
         graph.truncated,
         view.rename,
