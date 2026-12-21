@@ -117,6 +117,8 @@ export interface IntegrationTrustOptions {
   clock?: () => Date;
   /** Called when the gate cannot record a denial/failure audit event. Must not throw. */
   onAuditFailure?: (error: unknown) => void;
+  /** Keep probes concurrent while serializing dispatch commits. */
+  concurrentDispatch?: boolean;
   policy?: {
     maxEvidenceAgeMs?: number;
     maxGrantTtlMs?: number;
@@ -175,6 +177,45 @@ export function createIntegrationTrust(options: IntegrationTrustOptions): {
     const parsed = ContextSchema.safeParse(value);
     if (!parsed.success) fail("scope_mismatch");
     return frozenClone(parsed.data);
+  }
+  let dispatchQueue = Promise.resolve();
+  let dispatchStart = -1;
+  let dispatchEnd = -1;
+  async function withDispatchCommit<T>(work: () => Promise<T>): Promise<T> {
+    if (!options.concurrentDispatch) return work();
+    const previous = dispatchQueue;
+    const next = Promise.withResolvers<void>();
+    dispatchQueue = next.promise;
+    await previous;
+    try {
+      return await work();
+    } finally {
+      next.resolve();
+    }
+  }
+  function recordDispatchCommit(previous: number, committed: number) {
+    if (dispatchEnd !== previous) dispatchStart = previous;
+    dispatchEnd = committed;
+  }
+  async function dispatchState(revision: number, grant: Grant) {
+    const current = await store.load();
+    if (
+      current.revision !== revision &&
+      !(
+        options.concurrentDispatch &&
+        current.revision === dispatchEnd &&
+        revision >= dispatchStart &&
+        revision < dispatchEnd &&
+        current.state.grants.some(
+          (candidate) =>
+            candidate.grant_id === grant.grant_id &&
+            candidate.revision === grant.revision &&
+            candidate.state === "approved",
+        )
+      )
+    )
+      fail("revision_conflict");
+    return current;
   }
   function matches(ctx: RequestContext, id: Identity, r: Review | Grant) {
     return (
@@ -601,16 +642,24 @@ export function createIntegrationTrust(options: IntegrationTrustOptions): {
         signal,
       );
       signal?.throwIfAborted();
+      const grant = r;
+      const requestContext = ctx;
       if (
         binding(ctx.scope, evidence, r.permissions, r.credential_bindings) !==
         r.binding_sha256
       ) {
-        const pending = driftReview(ctx, r, evidence);
-        await store.commit(
-          l.revision,
-          l.state,
-          insert(ctx, l.state, pending, true),
-        );
+        await withDispatchCommit(async () => {
+          signal?.throwIfAborted();
+          const current = await dispatchState(l.revision, grant);
+          fresh(evidence);
+          const pending = driftReview(requestContext, grant, evidence);
+          const committed = await store.commit(
+            current.revision,
+            current.state,
+            insert(requestContext, current.state, pending, true),
+          );
+          recordDispatchCommit(current.revision, committed);
+        });
         fail("drift");
       }
       let artifact: AuthorizedArtifact | AuthorizedInvocation = {
@@ -683,21 +732,25 @@ export function createIntegrationTrust(options: IntegrationTrustOptions): {
         };
       } else if (!["load", "install", "enable"].includes(request.action ?? ""))
         fail("permission_denied");
-      if ((await store.load()).revision !== l.revision)
-        fail("revision_conflict");
       const authorized = frozenClone(artifact);
-      if (clock().getTime() >= Date.parse(r.expires_at)) fail("expired");
-      fresh(evidence);
-      const committed = await store.commit(l.revision, l.state, [
-        event(ctx, r, "dispatch.allowed", "gate"),
-      ]);
-      if ((await store.load()).revision !== committed)
-        fail("revision_conflict");
-      if (clock().getTime() >= Date.parse(r.expires_at)) fail("expired");
-      fresh(evidence);
-      signal?.throwIfAborted();
-      dispatched = true;
-      return await callback(authorized);
+      const { result } = await withDispatchCommit(async () => {
+        signal?.throwIfAborted();
+        const current = await dispatchState(l.revision, grant);
+        if (clock().getTime() >= Date.parse(grant.expires_at)) fail("expired");
+        fresh(evidence);
+        const committed = await store.commit(current.revision, current.state, [
+          event(requestContext, grant, "dispatch.allowed", "gate"),
+        ]);
+        recordDispatchCommit(current.revision, committed);
+        if ((await store.load()).revision !== committed)
+          fail("revision_conflict");
+        if (clock().getTime() >= Date.parse(grant.expires_at)) fail("expired");
+        fresh(evidence);
+        signal?.throwIfAborted();
+        dispatched = true;
+        return { result: callback(authorized) };
+      });
+      return await result;
     } catch (error) {
       const code =
         error instanceof IntegrationTrustError
@@ -705,7 +758,6 @@ export function createIntegrationTrust(options: IntegrationTrustOptions): {
           : "permission_denied";
       if (ctx) {
         try {
-          const l = await store.load();
           const identity = IdentitySchema.safeParse({
             kind: request.kind,
             integration_id: request.integration_id,
@@ -718,15 +770,20 @@ export function createIntegrationTrust(options: IntegrationTrustOptions): {
                 review_id: randomUUID(),
                 binding_sha256: "0".repeat(64),
               } as Review);
-            await store.commit(l.revision, l.state, [
-              event(
-                ctx,
-                record,
-                dispatched ? "dispatch.failed" : "dispatch.denied",
-                "gate",
-                code,
-              ),
-            ]);
+            const requestContext = ctx;
+            await withDispatchCommit(async () => {
+              const l = await store.load();
+              const committed = await store.commit(l.revision, l.state, [
+                event(
+                  requestContext,
+                  record,
+                  dispatched ? "dispatch.failed" : "dispatch.denied",
+                  "gate",
+                  code,
+                ),
+              ]);
+              recordDispatchCommit(l.revision, committed);
+            });
           }
         } catch (auditError) {
           try {

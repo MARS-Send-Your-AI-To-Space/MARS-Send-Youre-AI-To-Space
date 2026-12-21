@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { RequestContext } from "@mars/contracts";
 import type {
   ApprovalChallenge,
+  EvidenceProbe,
   Grant,
   Permission,
   Review,
@@ -95,10 +96,13 @@ function fixture(
   store: TrustStore = new MemoryTrustStore(),
   policy = {},
   onAuditFailure?: (error: unknown) => void,
+  concurrentDispatch = false,
 ) {
   let current = evidence(),
     now = Date.now();
-  const probe = mock(async () => structuredClone(current));
+  const probe = mock<EvidenceProbe["observe"]>(async () =>
+    structuredClone(current),
+  );
   const service = createIntegrationTrust({
     store,
     authorizer: createHmacApprovalAuthorizer({
@@ -110,6 +114,7 @@ function fixture(
     probe: { observe: probe },
     clock: () => new Date(now),
     policy,
+    concurrentDispatch,
     ...(onAuditFailure ? { onAuditFailure } : {}),
   });
   return {
@@ -619,6 +624,85 @@ test("probe mutation and concurrent revoke cannot dispatch", async () => {
   });
   await denied(f, "revision_conflict");
 });
+test("parallel audit commits do not let an earlier probe cross a revocation", async () => {
+  const f = fixture(undefined, {}, undefined, true);
+  const grant = await f.approved();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let calls = 0;
+  f.probe.mockImplementation(async () => {
+    if (calls++ === 0) {
+      started.resolve();
+      await resume.promise;
+    }
+    return f.current();
+  });
+  const callback = mock(async () => undefined);
+  const admit = () => f.gate.admit(ctx, { ...id, action: "load" }, callback);
+  const stale = admit();
+  try {
+    await started.promise;
+    await admit();
+    await f.admin.revoke(ctx, {
+      grant_id: grant.grant_id,
+      expected_revision: 1,
+      proof: proof(grant, "revoke"),
+    });
+  } finally {
+    resume.resolve();
+  }
+  await expect(stale).rejects.toMatchObject({ code: "revision_conflict" });
+  expect(callback).toHaveBeenCalledTimes(1);
+});
+for (const driftFirst of [true, false]) {
+  test(`parallel admission keeps the drift review and admits an unchanged server (drift first: ${driftFirst})`, async () => {
+    const f = fixture(undefined, {}, undefined, true);
+    await f.approved();
+    const other = { ...f.current(), integration_id: "other" };
+    f.set(other);
+    await f.approved();
+    const changed = {
+      ...evidence(),
+      observed_at: other.observed_at,
+      dependency_sha256: "f".repeat(64),
+    };
+    const bothProbing = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let probing = 0;
+    f.probe.mockImplementation(async (_ctx, identity) => {
+      const drifting = identity.integration_id === id.integration_id;
+      if (++probing === 2) bothProbing.resolve();
+      await bothProbing.promise;
+      if (drifting !== driftFirst) await releaseSecond.promise;
+      return drifting ? changed : other;
+    });
+    const callback = mock(async () => undefined);
+    const drift = f.gate.admit(ctx, { ...id, action: "load" }, callback);
+    const unchanged = f.gate.admit(
+      ctx,
+      { ...id, integration_id: other.integration_id, action: "load" },
+      callback,
+    );
+    const outcomes = Promise.allSettled([drift, unchanged]);
+    try {
+      await (driftFirst ? drift : unchanged).catch(() => {});
+    } finally {
+      releaseSecond.resolve();
+    }
+    const [driftOutcome, unchangedOutcome] = await outcomes;
+    expect(driftOutcome).toMatchObject({
+      status: "rejected",
+      reason: { code: "drift" },
+    });
+    expect(unchangedOutcome.status).toBe("fulfilled");
+    expect(callback).toHaveBeenCalledTimes(1);
+    const { reviews, grants } = await f.admin.inspect(ctx, id);
+    expect(reviews.filter((review) => review.state === "pending")).toHaveLength(
+      1,
+    );
+    expect(grants[0]?.state).toBe("superseded");
+  });
+}
 test("invoke snapshots permission arrays before awaiting probe", async () => {
   const f = fixture();
   await f.approved();

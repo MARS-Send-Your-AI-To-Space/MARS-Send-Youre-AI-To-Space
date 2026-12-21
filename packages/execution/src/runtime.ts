@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
@@ -27,6 +27,10 @@ import {
   type WorkspaceSearchResult,
 } from "@mars/workspaces";
 import { type AssistantMessage, type as defineSchema } from "@oh-my-pi/pi-ai";
+import {
+  registerCustomApi,
+  unregisterCustomApis,
+} from "@oh-my-pi/pi-ai/api-registry";
 import type { CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { z } from "zod";
 import {
@@ -35,7 +39,6 @@ import {
   applyEdits,
   applyReplace,
   editOpsSchema,
-  formatAnchored,
   parseText,
   replaceRecovery,
 } from "./anchored-edit";
@@ -732,25 +735,24 @@ export function boundPatchSummary(
   text: string,
   limit = PATCH_OUTPUT_LIMIT,
 ): string {
-  const encoder = new TextEncoder();
-  const bytes = encoder.encode(text);
-  if (bytes.byteLength <= limit) return text;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= limit) return text;
   const marker = (omitted: number) =>
     `\n[summary truncated: ${omitted} more bytes omitted]`;
-  const boundary = (end: number) => {
-    let cut = Math.max(0, Math.min(end, bytes.byteLength));
-    while (cut > 0 && ((bytes[cut] ?? 0) & 0xc0) === 0x80) cut--;
-    return cut;
-  };
   // The omitted count never exceeds the total, so reserving the marker for
   // the total's digit count keeps the final text within the limit. A limit
   // too small for the marker yields a bare, boundary-aligned prefix.
-  const reserved = encoder.encode(marker(bytes.byteLength)).byteLength;
-  if (limit <= reserved)
-    return new TextDecoder().decode(bytes.subarray(0, boundary(limit)));
-  const keep = boundary(limit - reserved);
-  const prefix = new TextDecoder().decode(bytes.subarray(0, keep));
-  return `${prefix}${marker(bytes.byteLength - keep)}`;
+  const reserved = marker(bytes).length;
+  const kept = utf8Prefix(text, limit <= reserved ? limit : limit - reserved);
+  const prefix = new TextDecoder().decode(kept);
+  return limit <= reserved ? prefix : `${prefix}${marker(bytes - kept.length)}`;
+}
+
+function utf8Prefix(text: string, maxBytes: number): Buffer {
+  const bytes = Buffer.from(text.slice(0, Math.max(0, maxBytes) + 1), "utf8");
+  let end = Math.max(0, Math.min(maxBytes, bytes.length));
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end);
 }
 
 export interface RuntimePatch {
@@ -982,6 +984,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     )
     .digest("hex");
   const providerId = `mars-${scopeKey}`;
+  const apiId = `mars-${randomUUID()}`;
+  const releaseApi = () => unregisterCustomApis(apiId);
   const binding = {
     scope_key: scopeKey,
     // A route can change its serving model without rebinding the SDK journal.
@@ -1148,10 +1152,9 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
   });
   models.registerProvider(providerId, {
-    api: providerId,
+    api: apiId,
     apiKey: "mars-host-managed",
     baseUrl: "https://mars.invalid",
-    streamSimple: bridge,
     models: [
       {
         id: binding.model_id,
@@ -1282,6 +1285,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     const model = models.find(providerId, binding.model_id);
     if (!model)
       throw new Error("Failed to register the selected execution model.");
+    registerCustomApi(apiId, bridge, apiId);
     created = await createAgentSession({
       cwd,
       agentDir: resolve(stateDir, "agent"),
@@ -1323,8 +1327,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       systemPrompt: systemPrompt,
     });
   } catch (error) {
+    releaseApi();
     await closeMcp();
-    models.unregisterProvider(providerId);
     await manager.close();
     await authStorage.close();
     throw error;
@@ -1333,6 +1337,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   manager.appendCustomEntry("mars.edit_format", editFormat);
   const journalPath = manager.getSessionFile();
   if (!journalPath) {
+    releaseApi();
     await closeMcp();
     await session.dispose();
     await authStorage.close();
@@ -1367,6 +1372,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       event.message.stopReason === "length"
     )
       activeRun.capped = event.message;
+    if (!options.onEvent) return;
     const observation: RuntimeObservation = {
       type: event.type,
       session_id: manager.getSessionId(),
@@ -1402,15 +1408,33 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       });
   });
   const expectedTools = customTools.map((tool) => tool.name).sort();
+  const registeredTools = expectedTools.map((name) =>
+    session.getToolByName(name),
+  );
+  const readOnlyMcpTools = new Set(
+    customTools.filter((tool) => tool.mcpReadOnlyHint).map((tool) => tool.name),
+  );
   if (
     JSON.stringify(session.getActiveToolNames().sort()) !==
-    JSON.stringify(expectedTools)
+      JSON.stringify(expectedTools) ||
+    registeredTools.some((tool) => !tool)
   ) {
+    releaseApi();
     await closeMcp();
     await session.dispose();
-    models.unregisterProvider(providerId);
     await authStorage.close();
     throw new Error("Execution runtime enabled unexpected tools.");
+  }
+  for (const tool of registeredTools) {
+    if (!tool) continue;
+    const shared =
+      readOnlyMcpTools.has(tool.name) ||
+      (!options.tools.readHooks &&
+        (tool.name === "mars_read" || tool.name === "mars_grep"));
+    // The SDK's CustomTool registration does not propagate concurrency.
+    Object.defineProperty(tool, "concurrency", {
+      value: shared ? "shared" : "exclusive",
+    });
   }
   const deadlineTimer = setTimeout(
     () => {
@@ -1581,7 +1605,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       ]);
       const released = await Promise.allSettled([
         observations,
-        Promise.resolve().then(() => models.unregisterProvider(providerId)),
+        Promise.resolve().then(releaseApi),
         Promise.resolve().then(() => authStorage.close()),
       ]);
       if (
@@ -1609,19 +1633,12 @@ async function admittedMcpTools(
   sessionSignal: AbortSignal,
 ): Promise<CustomTool[]> {
   const tools: CustomTool[] = [];
-  for (const serverId of await listServerIds()) {
-    sessionSignal.throwIfAborted();
-    let admitted: Awaited<ReturnType<TrustedMcpLoader["admitServer"]>>;
-    try {
-      admitted = await loader.admitServer(
-        context,
-        serverId,
-        "load",
-        sessionSignal,
-      );
-    } catch {
-      continue;
-    }
+  const outcomes = await loader.admitServers(context, await listServerIds(), {
+    signal: sessionSignal,
+  });
+  for (const outcome of outcomes) {
+    if (outcome.status !== "fulfilled") continue;
+    const { server_id: serverId, value: admitted } = outcome;
     if (
       admitted.origin &&
       !admitted.permissions.some(
@@ -1630,7 +1647,8 @@ async function admittedMcpTools(
       )
     )
       continue;
-    for (const { name: tool, inputSchema } of admitted.descriptor.tools) {
+    for (const { name: tool, inputSchema, annotations } of admitted.descriptor
+      .tools) {
       if (
         !admitted.permissions.some(
           (p) => p.capability === "tool.invoke" && p.resource === tool,
@@ -1648,6 +1666,7 @@ async function admittedMcpTools(
         label: name,
         description: `Call approved MCP tool ${label} on server ${serverId}.`,
         parameters: mcpToolParameters(inputSchema),
+        ...(annotations?.readOnlyHint ? { mcpReadOnlyHint: true } : {}),
         async execute(_id, params, _update, _ctx, signal) {
           await checkTool(null, signal);
           const input = z.record(z.unknown()).parse(params);
@@ -1678,7 +1697,29 @@ async function admittedMcpTools(
   return tools;
 }
 
+const mcpParameterCache = new Map<string, Record<string, unknown>>();
+
 function mcpToolParameters(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const key = JSON.stringify(schema);
+  if (key.length > 16_384) return projectMcpToolParameters(schema);
+  const cached = mcpParameterCache.get(key);
+  if (cached) {
+    mcpParameterCache.delete(key);
+    mcpParameterCache.set(key, cached);
+    return structuredClone(cached);
+  }
+  const projected = projectMcpToolParameters(schema);
+  if (mcpParameterCache.size >= 256) {
+    const oldest = mcpParameterCache.keys().next().value;
+    if (oldest !== undefined) mcpParameterCache.delete(oldest);
+  }
+  mcpParameterCache.set(key, structuredClone(projected));
+  return projected;
+}
+
+function projectMcpToolParameters(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
   const types = new Set([
@@ -2057,7 +2098,8 @@ function readRows(
   let bytes = Buffer.byteLength(header, "utf8");
   let last = offset - 1;
   for (let n = offset; n <= end; n++) {
-    const row = hashed ? formatAnchored(lines, n, n) : (lines[n - 1] ?? "");
+    const line = lines[n - 1] ?? "";
+    const row = hashed ? `${anchorOf(n, line)}|${line}` : line;
     const notice = `[truncated at line ${n - 1} of ${lines.length}; continue with offset=${n}]`;
     const size = Buffer.byteLength(row, "utf8") + 1;
     if (bytes + size + Buffer.byteLength(notice, "utf8") + 1 > outputBytes) {
@@ -2068,13 +2110,9 @@ function readRows(
             ? "mars_apply_patch"
             : "mars_replace";
         const truncated = `[line ${n} truncated; options: ${editHint} or mars_execute to inspect; continue with offset=${n + 1}]`;
-        const encoded = Buffer.from(row, "utf8");
-        let end = Math.max(
-          0,
-          outputBytes - bytes - Buffer.byteLength(truncated, "utf8") - 2,
-        );
-        while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end--;
-        rows.push(encoded.subarray(0, end).toString("utf8"), truncated);
+        const room =
+          outputBytes - bytes - Buffer.byteLength(truncated, "utf8") - 2;
+        rows.push(utf8Prefix(row, room).toString("utf8"), truncated);
         return rows.join("\n");
       }
       rows.push(notice);

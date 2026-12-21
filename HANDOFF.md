@@ -1,5 +1,11 @@
 # HANDOFF
 
+Execution performance: session-local SDK registrations avoid rebuilding the model catalog on disposal. Unhooked workspace reads and approved MCP read-only calls can overlap; writes, commands, hooked reads and unannotated MCP calls remain ordered. Execution streams and bounded read/search output avoid repeatedly encoding the full accumulated result.
+
+MCP startup probes up to four servers concurrently inside the trust gate. Anonymous cold probes can hand a verified transport to runtime; live stdio sessions still re-list tools and schema digests are reused only for identical descriptors. Credential-bound HTTP session isolation, live drift checks and package-content verification remain in force. Existing grants whose server declares a read-only hint may need reapproval to bind the hint.
+
+Provider adapters mark stable Anthropic and supported OpenRouter prompt prefixes, use opaque OpenAI cache routing keys and expose provider-reported cache reads/writes. Execution reservations still use undiscounted pricing. Streaming and serialization changes are covered by offline fixtures; no live cache-hit claim is made.
+
 Dependency upgrade: all workspace `@oh-my-pi/*` packages are now pinned to **18.20.0**. Earlier 18.14.0 references below describe historical research and PR observations; see `documentation/SOURCE_REGISTER.md` for current provenance.
 
 `mars_read` accepts optional 1-based `offset` and a 1–2000-line `limit` (existing S1 pagination; continuation offsets handle bounded pages). Un-ranged files through 24 KiB retain S1’s selected plain/hashline output; larger files, including those above 128 KiB within provider `maxFileBytes`, return file counts, a bounded heuristic symbol outline and head, plus an instruction to request ranges. Session `readSummary` configures the threshold (at most 128 KiB), head and symbol count. Range pages retain S1’s UTF-8-safe 128 KiB output bound and continuation offsets; provider authorization/validation and runtime `checkTool` are unchanged. Outlines are not AST-exact, may misread strings/comments or miss declarations, and are not claimed superior to OMP. No Python/graph build or model call is added. `scripts/measure-read-summary.ts` reports reproducible bytes and real `pi-natives` O200kBase token counts (text only, not chat framing).
