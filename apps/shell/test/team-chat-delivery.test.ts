@@ -1,0 +1,88 @@
+import { expect, test } from "bun:test";
+import { FixtureTeamService } from "@mars/team-chat";
+import { createTeamChatBridge } from "../src/main/team-chat-bridge";
+import type { ShellElement } from "../src/renderer/dom";
+import { createTeamChatController } from "../src/renderer/team-chat-controller";
+import {
+  TEAM_CHAT_METHODS,
+  type TeamChatBridgeApi,
+} from "../src/shared/team-chat";
+
+function toTeamChatApi(bridge: ReturnType<typeof createTeamChatBridge>) {
+  const methods: Record<string, (params: unknown) => Promise<unknown>> = {};
+  for (const method of TEAM_CHAT_METHODS)
+    methods[method] = (params) => bridge.call(method, params);
+  return methods as unknown as TeamChatBridgeApi;
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (!predicate()) {
+    if (Date.now() >= deadline)
+      throw new Error("timed out waiting for Team Chat refresh");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+test("open Team Chat refreshes delivered messages and retries after a disconnect", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({ service: new FixtureTeamService() }),
+  );
+  const initial = await base["team.state"]({});
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const conversationId = initial.value.conversations[0]?.conversation_id;
+  if (!conversationId) throw new Error("fixture has no conversation");
+
+  let failNextOpen = false;
+  let openCalls = 0;
+  const api: TeamChatBridgeApi = {
+    ...base,
+    "team.open": async (params) => {
+      openCalls++;
+      if (failNextOpen) {
+        failNextOpen = false;
+        return { ok: false, code: "unavailable" };
+      }
+      return base["team.open"](params);
+    },
+  };
+  const controller = createTeamChatController(
+    api,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 10 },
+  );
+
+  try {
+    await controller.open();
+    const sent = await base["team.send"]({
+      input: {
+        conversation_id: conversationId,
+        body: "poll delivery marker",
+        client_message_id: "poll-delivery-marker",
+        reply_to: null,
+        references: [],
+      },
+    });
+    expect(sent.ok).toBe(true);
+    failNextOpen = true;
+    await waitFor(
+      () =>
+        controller
+          .view([])
+          .activeView?.messages.some(
+            (message) => message.body === "poll delivery marker",
+          ) ?? false,
+    );
+    expect(controller.view([]).notice).toBeUndefined();
+
+    const callsAtClose = openCalls;
+    controller.close();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(openCalls).toBe(callsAtClose);
+  } finally {
+    controller.close();
+  }
+});

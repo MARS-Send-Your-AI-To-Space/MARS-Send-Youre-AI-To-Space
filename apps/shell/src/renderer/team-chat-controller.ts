@@ -30,7 +30,12 @@ export function createTeamChatController(
   root: ShellElement,
   render: () => void,
   onClose: () => void,
+  options: { deliveryPollIntervalMs?: number } = {},
 ) {
+  const deliveryPollIntervalMs = Math.max(
+    0,
+    options.deliveryPollIntervalMs ?? 0,
+  );
   const clientIdPrefix = globalThis.crypto.randomUUID();
   let clientSeq = 1;
   let teamState: TeamChatViewState = {
@@ -68,11 +73,106 @@ export function createTeamChatController(
   let teamContext = 0;
   const resolvingRefs = new Map<string, number>();
   let searchVersion = 0;
+  let deliveryRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshingDelivery = false;
 
   const closeTeamChat = () => {
     teamContext++;
+    if (deliveryRefreshTimer !== undefined) {
+      clearTimeout(deliveryRefreshTimer);
+      deliveryRefreshTimer = undefined;
+    }
     teamState = { ...teamState, open: false, resolvedRefs: {} };
     delete teamState.searchHits;
+  };
+
+  const refreshActiveConversation = async () => {
+    const conversationId = teamState.activeConversationId;
+    if (!teamChat || !teamState.open || !conversationId || refreshingDelivery)
+      return;
+    refreshingDelivery = true;
+    const context = teamContext;
+    try {
+      const res = await teamChat["team.open"]({
+        conversation_id: conversationId,
+      });
+      if (context !== teamContext || !teamState.open) return;
+      if (!res.ok) {
+        teamState = {
+          ...teamState,
+          notice: "Team chat is reconnecting; retrying automatically.",
+        };
+        render();
+        return;
+      }
+      const previousView =
+        teamState.activeView?.conversation.conversation_id === conversationId
+          ? teamState.activeView
+          : undefined;
+      const freshIds = new Set(res.value.messages.map((m) => m.message_id));
+      const keptOlder =
+        previousView?.messages.filter((m) => !freshIds.has(m.message_id)) ?? [];
+      const lastSeq = res.value.messages.at(-1)?.sequence;
+      if (lastSeq !== undefined && lastSeq > 0) {
+        await teamChat["team.markRead"]({
+          conversation_id: conversationId,
+          sequence: lastSeq,
+        });
+      }
+      if (context !== teamContext || !teamState.open) return;
+      const bootstrap = await teamChat["team.state"]({});
+      if (context !== teamContext || !teamState.open) return;
+      const latest = {
+        ...res.value,
+        messages: [...keptOlder, ...res.value.messages].sort(
+          (a, b) => a.sequence - b.sequence,
+        ),
+        ...(keptOlder.length > 0 && previousView
+          ? { older_cursor: previousView.older_cursor }
+          : {}),
+      };
+      teamState = {
+        ...teamState,
+        activeView: latest,
+        ...(bootstrap.ok
+          ? {
+              conversations: bootstrap.value.conversations,
+              users: bootstrap.value.users,
+              mentionIndex: bootstrap.value.mention_index,
+              capabilities: bootstrap.value.capabilities,
+            }
+          : {}),
+      };
+      if (
+        teamState.notice ===
+        "Team chat is reconnecting; retrying automatically."
+      )
+        delete teamState.notice;
+      render();
+    } catch {
+      if (context !== teamContext || !teamState.open) return;
+      teamState = {
+        ...teamState,
+        notice: "Team chat is reconnecting; retrying automatically.",
+      };
+      render();
+    } finally {
+      refreshingDelivery = false;
+    }
+  };
+
+  const scheduleDeliveryRefresh = () => {
+    if (
+      deliveryPollIntervalMs === 0 ||
+      !teamState.open ||
+      deliveryRefreshTimer !== undefined
+    )
+      return;
+    deliveryRefreshTimer = setTimeout(async () => {
+      deliveryRefreshTimer = undefined;
+      await refreshActiveConversation();
+      scheduleDeliveryRefresh();
+    }, deliveryPollIntervalMs);
   };
 
   const loadTeamBootstrap = async () => {
@@ -310,6 +410,7 @@ export function createTeamChatController(
     } else {
       render();
     }
+    scheduleDeliveryRefresh();
   };
 
   const sendTeamMessage = async (
