@@ -198,10 +198,18 @@ export function runCheckpoints(
 
   const restored = restore();
   let first = true;
+  const pendingRestore = () =>
+    first || restored?.status === "paused" ? restored : undefined;
   return {
-    restored,
+    get restored() {
+      return pendingRestore();
+    },
     begin() {
-      if (restored) return restored;
+      const outcome = pendingRestore();
+      if (outcome) {
+        first = false;
+        return outcome;
+      }
       if (first && continuing) {
         for (const [step] of pending)
           manager.appendCustomEntry("mars.receipt", { step, text: null });

@@ -1252,7 +1252,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       : []),
     ...(approvals.execute ? [executeTool(deps, options.tools)] : []),
   ];
-  let created: Awaited<ReturnType<typeof createAgentSession>>;
   let mcp: Awaited<ReturnType<RuntimeMcp>> | undefined;
   let mcpClose: Promise<void> | undefined;
   const closeMcp = () => {
@@ -1266,8 +1265,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     },
     { once: true },
   );
-  try {
-    if (!checkpoints.restored && options.mcp && selected.capabilities.tools) {
+  async function createSession() {
+    if (options.mcp && selected.capabilities.tools) {
       mcp = await options.mcp(cwd, task.scope);
       const context: RequestContext = {
         schema_version: 1,
@@ -1278,11 +1277,10 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ...(await admittedMcpTools(deps, mcp, context, controller.signal)),
       );
     }
-    await persistLedger(ledger);
     const model = models.find(providerId, binding.model_id);
     if (!model)
       throw new Error("Failed to register the selected execution model.");
-    created = await createAgentSession({
+    const { session } = await createAgentSession({
       cwd,
       agentDir: resolve(stateDir, "agent"),
       authStorage,
@@ -1322,22 +1320,16 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       rebindModelAfterDiscovery: false,
       systemPrompt: systemPrompt,
     });
-  } catch (error) {
-    await closeMcp();
-    models.unregisterProvider(providerId);
-    await manager.close();
-    await authStorage.close();
-    throw error;
+    if (
+      JSON.stringify(session.getActiveToolNames().sort()) !==
+      JSON.stringify(expectedTools())
+    ) {
+      await session.dispose();
+      throw new Error("Execution runtime enabled unexpected tools.");
+    }
+    return session;
   }
-  const session = created.session;
-  manager.appendCustomEntry("mars.edit_format", editFormat);
-  const journalPath = manager.getSessionFile();
-  if (!journalPath) {
-    await closeMcp();
-    await session.dispose();
-    await authStorage.close();
-    throw new Error("Missing execution journal.");
-  }
+  const expectedTools = () => customTools.map((tool) => tool.name).sort();
   interface RunTurns {
     replyId: string | undefined;
     capped: AssistantMessage | undefined;
@@ -1345,7 +1337,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   }
   let activeRun: RunTurns | undefined;
   let queuedUpdate: RuntimeObservation | undefined;
-  const unsubscribe = session.subscribe((event) => {
+  type AgentSession = Awaited<ReturnType<typeof createSession>>;
+  const observeSession: Parameters<AgentSession["subscribe"]>[0] = (event) => {
     if (
       activeRun &&
       event.type === "message_end" &&
@@ -1400,35 +1393,59 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         controller.abort();
         void options.tools.stop().catch(() => undefined);
       });
-  });
-  const expectedTools = customTools.map((tool) => tool.name).sort();
-  if (
-    JSON.stringify(session.getActiveToolNames().sort()) !==
-    JSON.stringify(expectedTools)
-  ) {
+  };
+  let session: AgentSession | undefined;
+  let sessionInit: ReturnType<typeof createSession> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  function startSession() {
+    sessionInit ??= (async () => {
+      if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+      deadlineTimer = setTimeout(
+        () => {
+          controller.abort(new ExecutionLimitError());
+          void session?.abort().catch(() => undefined);
+          void options.tools.stop().catch(() => undefined);
+        },
+        Math.max(1, ledger.deadline - Date.now()),
+      );
+      deadlineTimer.unref();
+      const created = await createSession();
+      session = created;
+      controller.signal.throwIfAborted();
+      if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+      unsubscribe = created.subscribe(observeSession);
+      return created;
+    })();
+    return sessionInit;
+  }
+  let journalPath: string;
+  try {
+    await persistLedger(ledger);
+    const file = manager.getSessionFile();
+    if (!file) throw new Error("Missing execution journal.");
+    journalPath = file;
+    // Restoring a durable outcome needs no SDK or MCP dispatch setup.
+    if (!checkpoints.restored) await startSession();
+    manager.appendCustomEntry("mars.edit_format", editFormat);
+  } catch (error) {
+    clearTimeout(deadlineTimer);
     await closeMcp();
-    await session.dispose();
+    if (session) await session.dispose();
+    else await manager.close();
     models.unregisterProvider(providerId);
     await authStorage.close();
-    throw new Error("Execution runtime enabled unexpected tools.");
+    throw error;
   }
-  const deadlineTimer = setTimeout(
-    () => {
-      if (checkpoints.restored) return;
-      controller.abort(new ExecutionLimitError());
-      void session.abort().catch(() => undefined);
-      void options.tools.stop().catch(() => undefined);
-    },
-    Math.max(1, ledger.deadline - Date.now()),
-  );
-  deadlineTimer.unref();
   return {
     sessionId: manager.getSessionId(),
     journalPath,
     modelId: binding.model_id,
     editFormat,
     /** Exact tool allow-list of this session, sorted; nothing outside it exists for the model. */
-    toolNames: [...expectedTools],
+    get toolNames() {
+      return expectedTools();
+    },
     journalSnapshot(view: "full" | "history" = "full"): {
       session_id: string;
       entries: unknown[];
@@ -1477,8 +1494,27 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       };
       activeRun = run;
       try {
+        if (!checkpoints.restored) {
+          try {
+            await startSession();
+          } catch (error) {
+            if (
+              !(error instanceof ExecutionLimitError) &&
+              !(controller.signal.reason instanceof ExecutionLimitError)
+            )
+              throw error;
+            return {
+              status: "failed",
+              content: "",
+              error: "The execution deadline expired before dispatch.",
+              failure_code: "deadline_exceeded",
+              usage: { ...ledger },
+            };
+          }
+        }
         const restored = checkpoints.begin();
         if (restored) return { ...restored, usage: { ...ledger } };
+        if (!session) throw new Error("Execution runtime is unavailable.");
         await session.prompt(instruction);
         await observations;
         if (observationFailure) {
@@ -1542,6 +1578,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     async steer(instruction: string) {
       if (
         !running ||
+        !session ||
         disposed ||
         controller.signal.aborted ||
         !instruction.trim() ||
@@ -1555,11 +1592,11 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       controller.abort();
       const stopped = await Promise.allSettled([
         Promise.resolve().then(closeMcp),
-        Promise.resolve().then(() => session.abort()),
+        Promise.resolve().then(() => session?.abort()),
         Promise.resolve().then(() => options.tools.stop()),
       ]);
       const persisted = await Promise.allSettled([
-        observations.then(() => session.flushToDisk()),
+        observations.then(() => session?.flushToDisk()),
       ]);
       if (
         [...stopped, ...persisted].some(
@@ -1573,11 +1610,14 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       disposed = true;
       controller.abort();
       clearTimeout(deadlineTimer);
-      unsubscribe();
+      await sessionInit?.catch(() => undefined);
+      unsubscribe?.();
       const stopped = await Promise.allSettled([
         Promise.resolve().then(closeMcp),
         Promise.resolve().then(() => options.tools.stop()),
-        Promise.resolve().then(() => session.dispose()),
+        Promise.resolve().then(() =>
+          session ? session.dispose() : manager.close(),
+        ),
       ]);
       const released = await Promise.allSettled([
         observations,

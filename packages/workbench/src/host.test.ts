@@ -7932,6 +7932,21 @@ test("a protected host check binds its verdict to the exact patch bytes; a faili
 
   setExit(1);
   const failed = await runHostCheckTask(f, api, "task-2", 1);
+  expect(required(f.sessions[1]).instructions).toHaveLength(2);
+  expect(await taskEvents(f, "task-2", "verification.repair")).toEqual([
+    { operation: "verification.repair", status: "repeated", attempts: 1 },
+  ]);
+  const storedDiagnostics = await taskEvents(
+    f,
+    "task-2",
+    "verification.diagnostics",
+  );
+  expect(storedDiagnostics).toHaveLength(2);
+  expect(storedDiagnostics[0]).toMatchObject({
+    run_id: failed.records[0]?.run_id,
+    feedback: required(f.sessions[1]).instructions[1],
+  });
+  expect(JSON.stringify(storedDiagnostics)).not.toContain(f.root);
   expect(failed.state).toBe("failed");
   expect(failed.reasons.join(" ")).toContain("exited 1");
   expect(failed.record?.checks[0]?.reason).toBe("Host check sum-test exited 1");
@@ -7942,7 +7957,10 @@ test("a protected host check binds its verdict to the exact patch bytes; a faili
   expect(standardVerdict).not.toContain("1 fail");
   expect(standardVerdict).not.toContain("Diagnostic path");
   const failedReview = await api.verification(context(), "task-2", true);
-  expect(failedReview.check_logs).toEqual([
+  expect(failedReview.check_logs?.map(({ run_id }) => run_id)).toEqual(
+    failed.records.toReversed().map(({ run_id }) => run_id),
+  );
+  expect(failedReview.check_logs?.slice(0, 1)).toEqual([
     {
       run_id: required(failed.record ?? undefined).run_id,
       checks: [
@@ -7964,7 +7982,7 @@ test("a protected host check binds its verdict to the exact patch bytes; a faili
   const owned = await runHostCheckTask(f, api, "task-3", 2);
   expect(owned.state).toBe("failed");
   expect(owned.reasons.join(" ")).toContain("owned by host check");
-  expect(runs).toHaveLength(2);
+  expect(runs).toHaveLength(3);
 
   // A definition edited after launch is inconclusive for that run.
   await api.create(context(), task("task-4"));

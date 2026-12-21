@@ -73,6 +73,22 @@ async function withTask(
   }
 }
 
+test(
+  "SIGKILL after session binding, before the first prompt: recovery replays the launch instruction",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      await worker(root, "resume-before-prompt");
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("Acceptance criteria:");
+      expect(history).toContain("Files exist");
+      expect(history).toContain("Use the smallest change.");
+      expect(history).not.toContain("Continue the task from the saved session");
+    }),
+  30_000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
@@ -116,6 +132,40 @@ for (const phase of ["after", "during", "final", "published", "steered"]) {
     30000,
   );
 }
+
+test(
+  "SIGKILL after a completed checkpoint: restart repairs a failed check",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "final-repair", true);
+      await worker(root, "resume-repair");
+      const history = await read("history");
+      expect(history).toContain("Finished.");
+      expect(history).toContain("Error: second.txt is missing");
+      expect(history).not.toContain("Continue the task from the saved session");
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("verdicts")).toBe("failed,passed");
+      expect(await read("status")).toBe("completed");
+    }),
+  30_000,
+);
+
+test(
+  "SIGKILL after a completed checkpoint: a repair setup timeout preserves the answer and failed verdict",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "final-repair", true);
+      await worker(root, "resume-repair-deadline");
+      expect(await read("setup")).toBe("started");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      expect(await read("verdicts")).toBe("failed");
+      expect(await read("status")).toBe("completed");
+      const artifacts = JSON.parse(await read("artifacts"));
+      expect(artifacts).toContain("Finished.");
+      expect(artifacts).toContain("ok");
+    }),
+  30_000,
+);
 
 test(
   "SIGKILL collecting a local result: restart finishes once without opening a runtime",
