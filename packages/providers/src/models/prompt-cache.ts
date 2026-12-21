@@ -54,6 +54,7 @@ export function addTextCacheMarker(
 export function hasLargeCachePrefix(
   messages: ChatMessage[],
   prefixIndex: number,
+  tools?: readonly ToolDefinition[],
 ): boolean {
   let size = 0;
   for (let i = 0; i < messages.length; i++) {
@@ -63,6 +64,13 @@ export function hasLargeCachePrefix(
     else if (message.content) {
       for (const part of message.content) size += part.text.length;
     }
+    if (size >= MIN_CACHE_PREFIX_CHARS) return true;
+  }
+  for (const tool of tools ?? []) {
+    size +=
+      tool.name.length +
+      tool.description.length +
+      JSON.stringify(tool.parameters).length;
     if (size >= MIN_CACHE_PREFIX_CHARS) return true;
   }
   return false;

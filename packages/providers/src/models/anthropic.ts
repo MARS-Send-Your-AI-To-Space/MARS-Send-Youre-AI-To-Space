@@ -128,7 +128,8 @@ function anthropicRequestBody(
   const prefix =
     promptCaching === false ? -1 : historyCacheIndex(request.messages, true);
   const caching =
-    promptCaching ?? hasLargeCachePrefix(request.messages, prefix);
+    promptCaching ??
+    hasLargeCachePrefix(request.messages, prefix, request.tools);
   const body: JsonObject = {
     model: model.model,
     max_tokens: request.maxTokens ?? 1024,

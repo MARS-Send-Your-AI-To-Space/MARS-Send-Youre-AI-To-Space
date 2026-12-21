@@ -153,6 +153,43 @@ test("large stable Anthropic prompts are marked by default unless explicitly dis
   }
 });
 
+test("Anthropic marks a large stable tool catalog on the first turn unless disabled", async () => {
+  const firstTurn: ChatRequest = {
+    messages: [
+      { role: "system", content: "Instructions" },
+      { role: "user", content: "Hello" },
+    ],
+    tools: Array.from({ length: 24 }, (_, index) => ({
+      name: `lookup_${index}`,
+      description: "Lookup",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Input for the lookup. ".repeat(6),
+          },
+        },
+      },
+    })),
+  };
+  const enabled = fixture("anthropic");
+  const disabled = fixture("anthropic", { promptCaching: false });
+  await enabled.adapter.complete(firstTurn, target);
+  await disabled.adapter.complete(firstTurn, target);
+  const tools = enabled.bodies[0]?.tools as Record<string, unknown>[];
+  expect(tools.filter((tool) => tool.cache_control)).toHaveLength(1);
+  expect(tools.at(-1)?.cache_control).toEqual(marker);
+  expect(enabled.bodies[0]?.messages).toEqual([
+    { role: "user", content: "Hello" },
+  ]);
+  expect(
+    (disabled.bodies[0]?.tools as Record<string, unknown>[]).some(
+      (tool) => tool.cache_control,
+    ),
+  ).toBe(false);
+});
+
 test("OpenAI routes on a stable opaque key but changes it when a tool schema changes", async () => {
   const { adapter, bodies } = fixture("openai", {}, "api.openai.com");
   await adapter.complete(request, target);
