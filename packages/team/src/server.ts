@@ -12,7 +12,7 @@ import {
   TaskLinkViewSchema,
 } from "@mars/contracts";
 import type { AgentReferencePort } from "./agent-references";
-import type { Authenticator } from "./auth";
+import type { AuthenticatedUser, Authenticator } from "./auth";
 import { TeamError, unavailable } from "./errors";
 import { TeamMetricsSchema } from "./metrics";
 import {
@@ -714,6 +714,7 @@ export class EventStream {
     readonly actor: TeamActor,
     readonly cursors: Map<string, number>,
     private readonly onClose: () => void,
+    private readonly user?: AuthenticatedUser,
   ) {
     this.batchLimit = Math.min(
       store.limits.max_stream_batch_events,
@@ -759,6 +760,7 @@ export class EventStream {
         if (firstPage.length >= this.batchLimit || this.dirty.size > 0)
           this.markAll();
         this.pump();
+        if (this.closed) return;
         this.heartbeat = setInterval(() => {
           this.write(": heartbeat\n\n");
           this.markAll();
@@ -795,8 +797,20 @@ export class EventStream {
     for (const id of this.cursors.keys()) this.dirty.add(id);
   }
 
+  private canDeliver() {
+    if (this.closed) return false;
+    try {
+      if (!this.user?.isExpired?.()) return true;
+    } catch {
+      // A failing provider clock must stop delivery too.
+    }
+    // Rotate the stream; reconnect authenticates again from the last cursor.
+    this.close("unavailable");
+    return false;
+  }
+
   private pump() {
-    while (!this.closed && this.controller && this.dirty.size > 0) {
+    while (this.controller && this.dirty.size > 0 && this.canDeliver()) {
       // Another process may have flipped the kill switch; the heartbeat
       // re-poll sees it here and ends the stream.
       if (!this.store.isEnabled()) {
@@ -842,6 +856,8 @@ export class EventStream {
   }
 
   private drain(controller: ReadableStreamDefaultController<Uint8Array>) {
+    // Frames queued before expiry may still be waiting for a slow reader.
+    if (!this.canDeliver()) return;
     this.pullServed = true;
     const chunks = this.pending.splice(0);
     this.pendingBytes = 0;
@@ -927,7 +943,11 @@ export function serveTeam(options: TeamServerOptions) {
     }
   };
 
-  const openStream = (actor: TeamActor, request: TeamStreamRequest) => {
+  const openStream = (
+    actor: TeamActor,
+    request: TeamStreamRequest,
+    user: AuthenticatedUser,
+  ) => {
     const key = streamKey(actor);
     const open = openStreams.get(key) ?? 0;
     if (open >= store.limits.max_open_streams_per_user)
@@ -940,7 +960,7 @@ export function serveTeam(options: TeamServerOptions) {
     }
     const streamId = ++operationCounter;
     const openedAt = Date.now();
-    const stream: EventStream = new EventStream(store, actor, cursors, () => {
+    const onClose = () => {
       if (!streams.delete(stream)) return;
       const remaining = (openStreams.get(key) ?? 1) - 1;
       if (remaining <= 0) openStreams.delete(key);
@@ -956,7 +976,8 @@ export function serveTeam(options: TeamServerOptions) {
           ms: Date.now() - openedAt,
         });
       }
-    });
+    };
+    const stream = new EventStream(store, actor, cursors, onClose, user);
     // Registered before the first poll so no commit falls between them.
     streams.add(stream);
     openStreams.set(key, open + 1);
@@ -1044,9 +1065,10 @@ export function serveTeam(options: TeamServerOptions) {
       const auth = request.headers.get("authorization") ?? "";
       if (auth.length > MAX_AUTHORIZATION_CHARS || !auth.startsWith("Bearer "))
         return done(responseError("unauthorized"));
-      let user: Awaited<ReturnType<Authenticator["authenticate"]>>;
+      const bearer = auth.slice("Bearer ".length);
+      let user: AuthenticatedUser | null;
       try {
-        user = await authenticator.authenticate(auth.slice("Bearer ".length));
+        user = await authenticator.authenticate(bearer);
       } catch {
         return done(responseError("unavailable"));
       }
@@ -1065,6 +1087,18 @@ export function serveTeam(options: TeamServerOptions) {
         const bytes = await request.arrayBuffer();
         if (bytes.byteLength > MAX_REQUEST_BYTES)
           return done(responseError("too_large"));
+        // A cache deadline can pass during the body read without invalidating
+        // the credential. Recheck once, never switching actors mid-request.
+        if (user.isExpired?.()) {
+          const originalId = user.user_id;
+          try {
+            user = await authenticator.authenticate(bearer);
+          } catch {
+            return done(responseError("unavailable"));
+          }
+          if (!user || user.user_id !== originalId || user.isExpired?.())
+            return done(responseError("unauthorized"));
+        }
         let raw: unknown;
         try {
           raw = JSON.parse(
@@ -1086,7 +1120,7 @@ export function serveTeam(options: TeamServerOptions) {
           }
           const actor: TeamActor = { team_id: teamId, user_id: user.user_id };
           // A client abort reaches the stream through `cancel`.
-          return done(openStream(actor, parsed.data));
+          return done(openStream(actor, parsed.data, user));
         }
         const parsed = TeamRpcRequestSchema.safeParse(raw);
         if (!parsed.success) return done(responseError("invalid_request"));

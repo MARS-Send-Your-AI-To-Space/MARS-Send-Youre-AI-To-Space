@@ -30,6 +30,15 @@ const server = serveTeam({
   membership, then participation, inside one transaction.
 - `Authenticator` — `authenticate(bearerToken) → {user_id, team_ids} | null`.
   `createDevAuthenticator(users)` is for tests and the pilot only.
+  For non-development access, `createVerifiedTokenAuthenticator` (HS256)
+  and `createGitHubAuthenticator` also return a local `isExpired()` check.
+  JWTs expire at `exp` plus the configured clock skew. GitHub streams share
+  the original verification's cache deadline (default 60 seconds; disabling
+  caching still limits streams to 60 seconds). Cache hits never renew it.
+  The server checks before polling and draining queued frames, including on
+  idle heartbeats. On expiry it drops pending frames and sends a retryable
+  `unavailable` close. Reconnect with a valid bearer and the last received
+  cursors; failed authentication returns HTTP 401. Streams keep no bearer.
 - `serveTeam({ store, authenticator, port?, repos?, agentReferences?, log? })` — same checks, caps, envelope
   and error codes as `packages/workbench/src/server.ts`; `/v1/stream` serves
   membership-filtered outbox metadata as SSE (`id:` = `event_seq`, heartbeat
