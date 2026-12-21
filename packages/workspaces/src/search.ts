@@ -114,6 +114,8 @@ export async function searchWorkspaceTree(
     truncated: Boolean(found.limitReached || found.skippedOversized),
     limitReached: Boolean(found.limitReached),
   };
+  const initiallyTruncated = result.truncated;
+  let resultBytes = Buffer.byteLength(JSON.stringify(result), "utf8");
   const cleanLine = (value: SearchLine): SearchLine => {
     const line = Array.from(value.line)
       .filter(
@@ -158,15 +160,15 @@ export async function searchWorkspaceTree(
       contextAfter: (match.contextAfter ?? []).slice(0, context).map(cleanLine),
     };
     if (match.truncated) result.truncated = true;
-    result.matches.push(entry);
-    if (
-      Buffer.byteLength(JSON.stringify(result), "utf8") >
-      MAX_SEARCH_BYTES - 64
-    ) {
-      result.matches.pop();
+    resultBytes +=
+      Buffer.byteLength(JSON.stringify(entry), "utf8") +
+      (result.matches.length > 0 ? 1 : 0);
+    const flagSavings = !initiallyTruncated && result.truncated ? 1 : 0;
+    if (resultBytes - flagSavings > MAX_SEARCH_BYTES - 64) {
       result.truncated = result.limitReached = true;
       break;
     }
+    result.matches.push(entry);
   }
   return result;
 }

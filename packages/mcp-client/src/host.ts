@@ -250,6 +250,7 @@ export async function createHostMcpControlPlane(
     store,
     authorizer,
     probe,
+    concurrentDispatch: true,
     ...(options.clock ? { clock: options.clock } : {}),
     policy: {
       probeTimeoutMs: Math.min(15_000, Math.max(2_000, probeTimeoutMs + 1_000)),
@@ -271,6 +272,7 @@ export async function createHostMcpControlPlane(
       packageStore,
       gate,
       registry,
+      probe,
       ...(options.credentialResolver
         ? { credentialResolver: options.credentialResolver }
         : {}),

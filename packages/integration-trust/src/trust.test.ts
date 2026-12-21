@@ -95,6 +95,7 @@ function fixture(
   store: TrustStore = new MemoryTrustStore(),
   policy = {},
   onAuditFailure?: (error: unknown) => void,
+  concurrentDispatch = false,
 ) {
   let current = evidence(),
     now = Date.now();
@@ -110,6 +111,7 @@ function fixture(
     probe: { observe: probe },
     clock: () => new Date(now),
     policy,
+    concurrentDispatch,
     ...(onAuditFailure ? { onAuditFailure } : {}),
   });
   return {
@@ -618,6 +620,36 @@ test("probe mutation and concurrent revoke cannot dispatch", async () => {
     return f.current();
   });
   await denied(f, "revision_conflict");
+});
+test("parallel audit commits do not let an earlier probe cross a revocation", async () => {
+  const f = fixture(undefined, {}, undefined, true);
+  const grant = await f.approved();
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let calls = 0;
+  f.probe.mockImplementation(async () => {
+    if (calls++ === 0) {
+      started.resolve();
+      await resume.promise;
+    }
+    return f.current();
+  });
+  const callback = mock(async () => undefined);
+  const admit = () => f.gate.admit(ctx, { ...id, action: "load" }, callback);
+  const stale = admit();
+  try {
+    await started.promise;
+    await admit();
+    await f.admin.revoke(ctx, {
+      grant_id: grant.grant_id,
+      expected_revision: 1,
+      proof: proof(grant, "revoke"),
+    });
+  } finally {
+    resume.resolve();
+  }
+  await expect(stale).rejects.toMatchObject({ code: "revision_conflict" });
+  expect(callback).toHaveBeenCalledTimes(1);
 });
 test("invoke snapshots permission arrays before awaiting probe", async () => {
   const f = fixture();
