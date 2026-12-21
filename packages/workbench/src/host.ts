@@ -1537,11 +1537,9 @@ export async function createWorkbenchHost(
         }
         const iterationsBefore =
           reviewable && options.review ? modelIterations(runtime) : 0;
-        let prompt = instruction;
+        let raw = await runtime.run(instruction);
         let seen: readonly string[] = [];
         for (;;) {
-          stage = "run";
-          const raw = await runtime.run(prompt);
           const outcome = { ...raw, content: clean(raw.content) };
           if (options.memory) {
             const context = internalContext(options.scope);
@@ -1637,22 +1635,33 @@ export async function createWorkbenchHost(
             if (latest.revision === current.revision) {
               const next = nextVerificationRepair(seen, repair.signature);
               if (next.decision === "repair") {
-                prompt = repair.prompt;
-                seen = next.seen;
-                continue;
+                stage = "run";
+                raw = await runtime.run(repair.prompt);
+                if (
+                  raw.failure_code !== "budget_exhausted" ||
+                  raw.usage.reserved_tokens !== outcome.usage.reserved_tokens ||
+                  raw.usage.input_tokens !== outcome.usage.input_tokens ||
+                  raw.usage.output_tokens !== outcome.usage.output_tokens ||
+                  (await options.store.inspect(context, task.task_id))
+                    .revision !== current.revision
+                ) {
+                  seen = next.seen;
+                  continue;
+                }
+              } else {
+                await options.store.appendEvent(
+                  context,
+                  task.task_id,
+                  workbenchEvent(
+                    {
+                      operation: "verification.repair",
+                      status: next.decision,
+                      attempts: seen.length,
+                    },
+                    runtime.sessionId,
+                  ),
+                );
               }
-              await options.store.appendEvent(
-                context,
-                task.task_id,
-                workbenchEvent(
-                  {
-                    operation: "verification.repair",
-                    status: next.decision,
-                    attempts: seen.length,
-                  },
-                  runtime.sessionId,
-                ),
-              );
             }
           }
           stage = "update";
