@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { RequestContext } from "@mars/contracts";
 import type {
   ApprovalChallenge,
+  EvidenceProbe,
   Grant,
   Permission,
   Review,
@@ -99,7 +100,9 @@ function fixture(
 ) {
   let current = evidence(),
     now = Date.now();
-  const probe = mock(async () => structuredClone(current));
+  const probe = mock<EvidenceProbe["observe"]>(async () =>
+    structuredClone(current),
+  );
   const service = createIntegrationTrust({
     store,
     authorizer: createHmacApprovalAuthorizer({
@@ -651,6 +654,55 @@ test("parallel audit commits do not let an earlier probe cross a revocation", as
   await expect(stale).rejects.toMatchObject({ code: "revision_conflict" });
   expect(callback).toHaveBeenCalledTimes(1);
 });
+for (const driftFirst of [true, false]) {
+  test(`parallel admission keeps the drift review and admits an unchanged server (drift first: ${driftFirst})`, async () => {
+    const f = fixture(undefined, {}, undefined, true);
+    await f.approved();
+    const other = { ...f.current(), integration_id: "other" };
+    f.set(other);
+    await f.approved();
+    const changed = {
+      ...evidence(),
+      observed_at: other.observed_at,
+      dependency_sha256: "f".repeat(64),
+    };
+    const bothProbing = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let probing = 0;
+    f.probe.mockImplementation(async (_ctx, identity) => {
+      const drifting = identity.integration_id === id.integration_id;
+      if (++probing === 2) bothProbing.resolve();
+      await bothProbing.promise;
+      if (drifting !== driftFirst) await releaseSecond.promise;
+      return drifting ? changed : other;
+    });
+    const callback = mock(async () => undefined);
+    const drift = f.gate.admit(ctx, { ...id, action: "load" }, callback);
+    const unchanged = f.gate.admit(
+      ctx,
+      { ...id, integration_id: other.integration_id, action: "load" },
+      callback,
+    );
+    const outcomes = Promise.allSettled([drift, unchanged]);
+    try {
+      await (driftFirst ? drift : unchanged).catch(() => {});
+    } finally {
+      releaseSecond.resolve();
+    }
+    const [driftOutcome, unchangedOutcome] = await outcomes;
+    expect(driftOutcome).toMatchObject({
+      status: "rejected",
+      reason: { code: "drift" },
+    });
+    expect(unchangedOutcome.status).toBe("fulfilled");
+    expect(callback).toHaveBeenCalledTimes(1);
+    const { reviews, grants } = await f.admin.inspect(ctx, id);
+    expect(reviews.filter((review) => review.state === "pending")).toHaveLength(
+      1,
+    );
+    expect(grants[0]?.state).toBe("superseded");
+  });
+}
 test("invoke snapshots permission arrays before awaiting probe", async () => {
   const f = fixture();
   await f.approved();
