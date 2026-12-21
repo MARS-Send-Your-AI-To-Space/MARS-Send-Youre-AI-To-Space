@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { TaskStatusSchema } from "./core";
+import { containsSecretToken } from "./secret-shapes";
 import { HostCheckSummarySchema } from "./verification";
 
 const count = z.number().int().nonnegative();
@@ -101,10 +103,33 @@ const RenameSiteSchema = z
   .strict();
 export type RenameSite = z.infer<typeof RenameSiteSchema>;
 
+export const MAX_CONTEXT_AGENTS = 32;
+const agentId = z
+  .string()
+  .max(64)
+  .regex(/^[a-zA-Z0-9_-]+$/)
+  .refine((value) => !containsSecretToken(value));
+export const WorkbenchAgentSchema = z
+  .object({
+    id: agentId,
+    parent_id: agentId.nullable(),
+    role: z
+      .string()
+      .max(32)
+      .regex(/^[a-z][a-z0-9 -]*$/)
+      .refine((value) => !containsSecretToken(value)),
+    status: z
+      .union([TaskStatusSchema, z.enum(["active", "expired"])])
+      .optional(),
+  })
+  .strict();
+export type WorkbenchAgent = z.infer<typeof WorkbenchAgentSchema>;
+
 export const WorkbenchInspectFields = {
   /** Bounded, read-only launch provenance and revision-fenced code relationships. */
   context_map: z
     .object({
+      agents: z.array(WorkbenchAgentSchema).max(MAX_CONTEXT_AGENTS).optional(),
       memory: z
         .object({
           revision: count,

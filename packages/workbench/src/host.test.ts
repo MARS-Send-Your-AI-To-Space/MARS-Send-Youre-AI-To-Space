@@ -29,7 +29,7 @@ import type {
   Task,
   WorkspaceRef,
 } from "@mars/contracts";
-import { WorkbenchInspectFields } from "@mars/contracts";
+import { MAX_CONTEXT_AGENTS, WorkbenchInspectFields } from "@mars/contracts";
 import {
   EXECUTION_PACKAGE_VERSION,
   initialRequestAllowance,
@@ -69,6 +69,7 @@ import type {
   ChildWorkspaceBinder,
   WorkbenchCollaboration,
 } from "./collaboration-context";
+import { agentsForDisplay } from "./context-map";
 import type { WorkbenchConventions } from "./conventions-context";
 import { diffDigest } from "./diff-digest";
 import type { WorkbenchKnowledgeGraph } from "./graph-context";
@@ -3802,6 +3803,75 @@ test("interrupted room sessions come back paused with their room still open", as
   await second.close();
 });
 
+test("agent projection bounds paged room reads, skips private labels and rejects another task's binding", async () => {
+  const f = await fixture();
+  const count = MAX_CONTEXT_AGENTS + 2;
+  const rooms = await createCollaboration({
+    rootDir: join(f.root, "collaboration"),
+    hostPrivateRoots: [],
+    limits: {
+      page_limit: 3,
+      max_children_per_agent: count,
+      max_total_children: count,
+    },
+  });
+  cleanup.push(() => rooms.close());
+  const parent = task();
+  parent.budget.max_duration_ms = 60_000;
+  parent.budget.max_concurrency = 2;
+  const { room, coordinator } = await rooms.host.openRoom(context(), {
+    task: parent,
+    idempotency_key: parent.task_id,
+    authority: {
+      approvals: { read: true, write: false, execute: false },
+      allow_delegation: true,
+      paid_consent: false,
+    },
+    delegation_pool: { max_tokens: count },
+  });
+  for (let i = 0; i < count; i++) {
+    await rooms.agents.delegate(context(), coordinator, {
+      idempotency_key: String(i),
+      instruction: "Private instructions",
+      role_label:
+        i === 0
+          ? "dummy-not-live"
+          : i === 1
+            ? `sk-${"x".repeat(20)}`
+            : `child-${i}`,
+      budget: {
+        max_tokens: 1,
+        max_steps: 1,
+        max_messages: 0,
+        max_duration_ms: 30_000,
+      },
+    });
+  }
+  const frozen = {
+    room_id: room.room_id,
+    capability: coordinator,
+    budget: room.coordinator_runtime_budget,
+    delegation: true,
+  };
+  const display = (selected: Task) =>
+    agentsForDisplay(
+      context(),
+      selected,
+      rooms,
+      frozen,
+      f.registry.outputRedactor(),
+    );
+  expect(await display(task("other"))).toEqual([]);
+  const visible = await display(parent);
+  expect(visible.map((a) => a.role)).toEqual([
+    "coordinator",
+    ...Array.from(
+      { length: MAX_CONTEXT_AGENTS - 3 },
+      (_, i) => `child-${i + 2}`,
+    ),
+  ]);
+});
+
 test("coordinators delegate bounded children that run in private workspaces and report reviewable proposals", async () => {
   const f = await fixture();
   const collaboration = await createCollaboration({
@@ -3862,7 +3932,15 @@ test("coordinators delegate bounded children that run in private workspaces and 
   // checkout, mode included, and the proposal base is the coordinator's live
   // revision at seeding time rather than the one frozen when the runtime began.
   f.revision = "r2";
+  const remove = f.workspace.remove;
+  let replacementAlreadyWritten = false;
+  f.workspace.remove = async (...args) => {
+    replacementAlreadyWritten = f.writes.includes("src/Obsolete.ts");
+    await remove(...args);
+  };
   f.diffFiles = [
+    { path: "src/Obsolete.ts", status: "added", patch: "" },
+    { path: "src/obsolete.ts", status: "deleted", patch: "" },
     {
       path: "src/feature.ts",
       status: "modified",
@@ -3891,6 +3969,9 @@ test("coordinators delegate bounded children that run in private workspaces and 
   expect(child.approvals).toEqual({ read: true, write: false, execute: false });
   expect(child.paid_models).toBe(false);
   expect(child.model_id).toEqual(expect.any(String));
+  expect(f.removes).toEqual(["src/obsolete.ts"]);
+  expect(replacementAlreadyWritten).toBe(false);
+  expect(f.writes).toContain("src/Obsolete.ts");
   expect(f.writes).toContain("src/feature.ts");
   expect(f.writeModes.get("src/feature.ts")).toBe(true);
   expect(required(bindings[0]).base_revision).toBe("r2");
@@ -4468,7 +4549,7 @@ test("path-scoped writable children write only inside their claim and never exec
   const bindings: Awaited<ReturnType<ChildWorkspaceBinder>>[] = [];
   const finishers: ((outcome: ChildOutcome) => void)[] = [];
   let binder: ChildWorkspaceBinder | undefined;
-  const api = await f.makeHost(undefined, undefined, undefined, undefined, {
+  const roomOptions: WorkbenchCollaboration = {
     host: collaboration.host,
     agents: collaboration.agents,
     delegation: {
@@ -4491,16 +4572,25 @@ test("path-scoped writable children write only inside their claim and never exec
         },
       }),
     },
-  });
+  };
+  const api = await f.makeHost(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    roomOptions,
+    undefined,
+    { canExecute: true },
+  );
   const base = task();
   await api.create(context(), {
     ...base,
-    budget: { ...base.budget, max_duration_ms: 60_000, max_concurrency: 3 },
+    budget: { ...base.budget, max_duration_ms: 60_000, max_concurrency: 4 },
   });
   await api.start(context(), {
     task_id: "task",
     expected_revision: 0,
-    approvals: { read: true, write: true, execute: false },
+    approvals: { read: true, write: true, execute: true },
   });
   const session = required(f.sessions[0]);
   const delegation = required(
@@ -4520,19 +4610,43 @@ test("path-scoped writable children write only inside their claim and never exec
     role_label: "editor",
     instruction: "Edit the docs.",
     write: true,
+    execute: true,
     write_paths: ["docs"],
     max_tokens: 50,
     max_duration_ms: 30_000,
     max_steps: 2,
     max_messages: 2,
   });
+  await delegation.delegate({
+    role_label: "verifier",
+    instruction: "Check the baseline.",
+    workspace: "private",
+    execute: true,
+    max_tokens: 50,
+    max_duration_ms: 30_000,
+    max_steps: 2,
+    max_messages: 2,
+  });
   const deadline = Date.now() + 5_000;
-  while (bindings.length < 2 && Date.now() < deadline)
+  while (bindings.length < 3 && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 20));
   expect(launches.map((launch) => launch.approvals)).toEqual([
     { read: true, write: false, execute: false },
-    { read: true, write: true, execute: false },
+    { read: true, write: true, execute: true },
+    { read: true, write: false, execute: true },
   ]);
+  expect(f.prepareIds.map((id) => api.commandOwner(id))).toEqual([
+    "task",
+    undefined,
+    undefined,
+    "task",
+  ]);
+  expect(api.commandOwner("task.child.unregistered")).toBe(
+    "task.child.unregistered",
+  );
+  expect((await required(bindings[2]).tools.execute(["true"])).exit_code).toBe(
+    0,
+  );
   expect(required(launches[1]).workspace_mode).toBe("private");
   const editor = required(bindings[1]).tools;
   const bytes = new TextEncoder().encode("x");
@@ -4575,7 +4689,7 @@ test("path-scoped writable children write only inside their claim and never exec
     const listed = JSON.parse(await delegation.children()) as {
       state: string;
     }[];
-    if (listed.length === 2 && listed.every((c) => c.state === "completed"))
+    if (listed.length === 3 && listed.every((c) => c.state === "completed"))
       break;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -7621,7 +7735,9 @@ test("combining verified candidates requires new approval and reruns their share
       };
     },
     async prepareCombined(ctx, id, combination) {
-      expect(combination?.files.get(path)).toHaveLength(1);
+      if (!combination || !("files" in combination))
+        throw new Error("Missing combination");
+      expect(combination.files.get(path)).toHaveLength(1);
       return f.workspace.prepare(ctx, id);
     },
     async exportPatch(_ctx, workspace) {

@@ -60,6 +60,91 @@ import {
 
 const digest = "a".repeat(64);
 
+test("a child snapshots its coordinator's directories and proposes only its own edits", async () => {
+  const f = await makeFixture({
+    git: false,
+    runner: createStubRunner(async ({ workspaceDir }) => {
+      await rm(join(workspaceDir, "nested"), { recursive: true });
+      await mkdir(join(workspaceDir, "new", "empty"), { recursive: true });
+      await writeFile(join(workspaceDir, "tracked.txt"), "parent\n");
+      return undefined;
+    }),
+  });
+  try {
+    const { provider, workspace } = f;
+    const { workspace: parent } = await provider.execute(
+      context,
+      workspace,
+      ["fixture"],
+      budget,
+    );
+    await writeFile(join(f.sourceRoot, "late.txt"), "not part of the task");
+    const child = await provider.prepare(context, "child", { parent });
+    const tree = await provider.workspacePath(context, child);
+    expect(existsSync(join(tree, "nested"))).toBe(false);
+    expect(await readdir(join(tree, "new", "empty"))).toEqual([]);
+    expect(existsSync(join(tree, "late.txt"))).toBe(false);
+    expect(await readFile(join(tree, "tracked.txt"), "utf8")).toBe("parent\n");
+    expect((await provider.diff(context, child)).files).toEqual([]);
+    await provider.write(
+      context,
+      child,
+      "tracked.txt",
+      await putText(f, "proposal\n"),
+    );
+    const current = await provider.inspect(context, child.workspace_id);
+    const review = await provider.reviewChanges(context, current);
+    expect(review.changes).toMatchObject([
+      { path: "tracked.txt", before: "parent\n", after: "proposal\n" },
+    ]);
+    expect(
+      await readFile(
+        join(await provider.workspacePath(context, parent), "tracked.txt"),
+        "utf8",
+      ),
+    ).toBe("parent\n");
+    await expect(
+      provider.prepare(context, "child", { parent }),
+    ).rejects.toBeInstanceOf(RevisionConflictError);
+    expect(await provider.discover(context, "child")).toEqual(current);
+  } finally {
+    await f.close();
+  }
+});
+
+test("child preparation rejects stale, foreign and untracked coordinator trees", async () => {
+  const f = await makeFixture({ git: false });
+  try {
+    const { provider, workspace } = f;
+    await provider.write(
+      context,
+      workspace,
+      "note.txt",
+      await putText(f, "tracked"),
+    );
+    await expect(
+      provider.prepare(context, "child", { parent: workspace }),
+    ).rejects.toBeInstanceOf(RevisionConflictError);
+    const parent = await provider.inspect(context, workspace.workspace_id);
+    const other = {
+      ...context,
+      scope: { ...context.scope, project_id: "other" },
+    };
+    await expect(
+      provider.prepare(other, "child", { parent }),
+    ).rejects.toBeInstanceOf(WorkspaceNotFoundError);
+    await mkdir(
+      join(await provider.workspacePath(context, parent), "untracked"),
+    );
+    await expect(
+      provider.prepare(context, "child", { parent }),
+    ).rejects.toBeInstanceOf(WorkspaceModifiedError);
+    expect(await provider.discover(context, "child")).toBeNull();
+  } finally {
+    await f.close();
+  }
+});
+
 test("recovery collection checks the revision and actual bytes of the same snapshot", async () => {
   const fixture = await makeFixture({ git: false });
   try {

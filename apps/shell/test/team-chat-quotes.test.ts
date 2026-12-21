@@ -646,20 +646,37 @@ test("agent hierarchy uses only supplied context, preserves nested roles, and to
       agents: [
         { id: "head", role: "coordinator", parent_id: null },
         { id: "specialist", role: "security specialist", parent_id: "head" },
-        { id: "sub", role: "reviewer", parent_id: "specialist" },
+        {
+          id: "sub",
+          role: "reviewer",
+          parent_id: "specialist",
+          status: "cancelled",
+        },
+        { id: "unsafe", role: "sk-" + "x".repeat(24), parent_id: "head" },
+        { id: "bad\nlabel", role: "worker", parent_id: "head" },
+        { id: "wide", role: "w".repeat(33), parent_id: "head" },
+        { id: "private", role: "worker", parent_id: "head", token: "private" },
         { id: "sub", role: "duplicate", parent_id: null },
         { id: 1, role: "bad", parent_id: null },
       ],
     },
   });
-  const tree = renderTeamAgents(doc, agents);
+  let refreshes = 0;
+  const tree = renderTeamAgents(doc, agents, () => {
+    refreshes++;
+  });
+  findAll(
+    tree as MiniElement,
+    (el) => el.textContent === "Refresh agents",
+  )[0]?.click();
+  expect(refreshes).toBe(1);
   expect(agents).toHaveLength(3);
   const head = findAll(
     tree as MiniElement,
     (el) => el.getAttribute("data-agent-id") === "head",
   )[0];
   expect(head?.textContent).toContain("security specialist");
-  expect(head?.textContent).toContain("reviewer");
+  expect(head?.textContent).toContain("reviewer · Subagent · cancelled");
   expect(tree.textContent).not.toContain("No agents yet");
   const cyclic = renderTeamAgents(doc, [
     { id: "a", role: "worker", parent_id: "b" },

@@ -29,6 +29,8 @@ export function workspaceHost(
       ? {
           reviewChanges: provider.reviewChanges.bind(provider),
           prepareCombined: provider.prepare.bind(provider),
+          prepareChild: (context, taskId, parent) =>
+            provider.prepare(context, taskId, { parent }),
         }
       : {}),
     ...(canExecute ? { runCheck: provider.runCheck.bind(provider) } : {}),

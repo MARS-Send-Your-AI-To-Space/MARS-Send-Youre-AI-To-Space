@@ -21,6 +21,7 @@ import {
   type BrowserWorkerLogEvent,
   createBrowserWorker,
 } from "@mars/browser-worker";
+import { type Collaboration, createCollaboration } from "@mars/collaboration";
 import {
   createDerivedArtifactStore,
   createRepositoryMapProvider,
@@ -29,6 +30,7 @@ import {
 import {
   type Scope,
   ScopeSchema,
+  type Task,
   VERIFICATION_SANDBOX_SETUP,
 } from "@mars/contracts";
 import { ensurePrivateStateDirectory } from "@mars/contracts/private-state";
@@ -85,7 +87,10 @@ import {
   type RemoteWorkspaceConfig,
   type RemoteWorkspaceProvider,
 } from "@mars/workspaces-remote";
-import type { WorkbenchCollaboration } from "./collaboration-context";
+import type {
+  WorkbenchCollaboration,
+  WorkbenchDelegation,
+} from "./collaboration-context";
 import type { WorkbenchConventions } from "./conventions-context";
 import { createGitHandoff } from "./git-handoff";
 import {
@@ -233,6 +238,8 @@ export interface WorkbenchServiceOptions {
   editFormats?: WorkbenchEditFormats;
   /** Task-scoped collaboration rooms; launches stay single-agent without it. */
   collaboration?: WorkbenchCollaboration;
+  /** Service-owned rooms under private project state, not an RPC launch option. */
+  managedDelegation?: WorkbenchDelegation;
   /** Background research worker and control plane; sessions get no research tools without it. */
   research?: WorkbenchResearchOptions;
   /** Background browser worker and control plane; sessions get no browser tools without it. */
@@ -355,6 +362,8 @@ export async function createWorkbenchService(
   options: WorkbenchServiceOptions,
 ): Promise<WorkbenchService> {
   const scope = ScopeSchema.parse(options.scope);
+  if (options.collaboration && options.managedDelegation)
+    throw new WorkbenchError("invalid_request");
   if (scope.workspace_id !== undefined)
     throw new WorkbenchError("invalid_request");
   const source = await realpath(options.sourceRoot);
@@ -416,6 +425,7 @@ export async function createWorkbenchService(
   let workspace: LocalWorkspaceProvider | RemoteWorkspaceProvider | undefined;
   let workspaceIsolation: IsolationReport | undefined;
   let host: Awaited<ReturnType<typeof createWorkbenchHost>> | undefined;
+  let rooms: Collaboration | undefined;
   let memory: DurableMemoryStore | undefined;
   let review: ReviewRunner | undefined;
   let skillOutcomes: SkillOutcomeLedger | undefined;
@@ -431,6 +441,7 @@ export async function createWorkbenchService(
     const steps: (() => unknown)[] = [
       () => server?.stop(true),
       () => host?.close(),
+      () => rooms?.close(),
       () =>
         research?.close(
           researchDrainMs === undefined
@@ -636,10 +647,14 @@ export async function createWorkbenchService(
     }
     const remote = options.remoteWorkspace;
     const canExecute = Boolean(sandbox) || Boolean(remote);
-    const approveCommand = async (request: CommandApprovalRequest) =>
-      canExecute &&
-      (await store.inspect(request.context, request.task_id)).status ===
-        "running";
+    const approveCommand = async (request: CommandApprovalRequest) => {
+      const owner = host?.commandOwner(request.task_id);
+      return (
+        canExecute &&
+        owner !== undefined &&
+        (await store.inspect(request.context, owner)).status === "running"
+      );
+    };
     const remoteProvider = remote
       ? await createRemoteWorkspaceProvider({
           rootDir: join(root, "remote-workspaces"),
@@ -689,6 +704,34 @@ export async function createWorkbenchService(
             }),
           })
         : undefined;
+    let collaboration = options.collaboration;
+    if (options.managedDelegation) {
+      rooms = await createCollaboration({
+        rootDir: await privateSubdirectory(root, "collaboration"),
+        hostPrivateRoots: [root, source],
+      });
+      // Keep absolute checkout paths out of room instructions without
+      // weakening the publication gate for messages or delegated requests.
+      const roomHost = rooms.host;
+      const roomTask = (task: Task) => ({
+        ...task,
+        request: task.request.replaceAll(source, "."),
+      });
+      collaboration = {
+        host: {
+          ...roomHost,
+          openRoom: (context, input) =>
+            roomHost.openRoom(context, {
+              ...input,
+              task: roomTask(input.task),
+            }),
+          reviseTask: (context, roomId, task) =>
+            roomHost.reviseTask(context, roomId, roomTask(task)),
+        },
+        agents: rooms.agents,
+        delegation: options.managedDelegation,
+      };
+    }
     const token = randomBytes(32).toString("base64url");
     host = await createWorkbenchHost({
       privateValues: [token],
@@ -733,9 +776,7 @@ export async function createWorkbenchService(
       repositoryMap,
       ...(options.specialists ? { specialists: options.specialists } : {}),
       ...(options.editFormats ? { editFormats: options.editFormats } : {}),
-      ...(options.collaboration
-        ? { collaboration: options.collaboration }
-        : {}),
+      ...(collaboration ? { collaboration } : {}),
       ...(research ? { research } : {}),
       ...(browser ? { browser } : {}),
       ...(knowledgeGraph ? { knowledgeGraph } : {}),

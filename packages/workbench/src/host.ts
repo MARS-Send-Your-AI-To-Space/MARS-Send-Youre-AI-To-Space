@@ -86,7 +86,10 @@ import {
   type WatchEvidenceRecord,
   WatchEvidenceRecordSchema,
 } from "@mars/watch";
-import type { LocalWorkspaceProvider } from "@mars/workspaces";
+import {
+  type LocalWorkspaceProvider,
+  WorkspaceNotFoundError,
+} from "@mars/workspaces";
 import { z } from "zod";
 import { botSessionTools } from "./bot-sessions";
 import {
@@ -100,7 +103,7 @@ import {
   type FrozenCollaboration,
   type WorkbenchCollaboration,
 } from "./collaboration-context";
-import { redactMemoryForDisplay } from "./context-map";
+import { agentsForDisplay, redactMemoryForDisplay } from "./context-map";
 import {
   type FrozenInstructions,
   freezeInstructions,
@@ -229,6 +232,11 @@ export interface WorkspaceHost extends ExecutionProvider {
   readonly checkPathPlatform?: NodeJS.Platform;
   reviewChanges?: LocalWorkspaceProvider["reviewChanges"];
   prepareCombined?: LocalWorkspaceProvider["prepare"];
+  prepareChild?(
+    context: RequestContext,
+    taskId: string,
+    parent: WorkspaceRef,
+  ): Promise<WorkspaceRef>;
   search?: LocalWorkspaceProvider["search"];
   reopen(context: RequestContext, taskId: string): Promise<WorkspaceRef>;
   cwd(context: RequestContext, workspace: WorkspaceRef): Promise<string>;
@@ -370,6 +378,7 @@ export type WorkbenchHostApi = WorkbenchOperations &
       | "assignTaskFolder"
     >
   > & {
+    commandOwner(workspaceTaskId: string): string | undefined;
     close(): Promise<void>;
   };
 
@@ -1273,7 +1282,23 @@ export async function createWorkbenchHost(
   ): ChildRuntimeAdapter => ({
     async start(launch, hooks) {
       childLaunches.set(launch.child_task_id, launch);
-      const run = await adapter.start(launch, hooks);
+      const { signal } = hooks;
+      const run = await adapter.start(launch, {
+        signal,
+        async onProgress(progress) {
+          // A heartbeat can itself cancel the child. Cancellation flushes the
+          // runtime's event queue, which is waiting on this very heartbeat.
+          if (signal.aborted) return;
+          const aborted = Promise.withResolvers<void>();
+          const stop = () => aborted.resolve();
+          signal.addEventListener("abort", stop, { once: true });
+          try {
+            await Promise.race([hooks.onProgress(progress), aborted.promise]);
+          } finally {
+            signal.removeEventListener("abort", stop);
+          }
+        },
+      });
       const sweep = () => {
         // Let the runner finalize the child in the collaboration store first.
         setTimeout(
@@ -2097,10 +2122,8 @@ export async function createWorkbenchHost(
     )
       throw new WorkbenchError("forbidden");
     const context = internalContext(options.scope);
-    const workspace = await options.workspace.prepare(
-      context,
-      childWorkspaceTaskId(launch.child_task_id),
-    );
+    const childId = childWorkspaceTaskId(launch.child_task_id);
+    let workspace: WorkspaceRef;
     // The child starts from the coordinator's current tree, not the source
     // checkout: its proposal base is the coordinator revision it was seeded
     // from, which the review compares with the coordinator's live revision.
@@ -2120,20 +2143,40 @@ export async function createWorkbenchHost(
       },
     );
     if (recorded) {
+      workspace = await options.workspace.reopen(context, childId);
       baseRevision = recorded.base_revision;
     } else {
       const parent = await options.workspace.reopen(context, launch.task_id);
-      const changes = await options.workspace.diff(context, parent);
-      for (const file of changes.files) {
-        if (file.status === "deleted") throw new WorkbenchError("unavailable");
-        const executable = seededExecutable(file.patch);
-        await options.workspace.write(
+      if (options.workspace.prepareChild) {
+        workspace = await options.workspace.prepareChild(
           context,
-          workspace,
-          file.path,
-          await options.workspace.read(context, parent, file.path),
-          executable === undefined ? undefined : { executable },
+          childId,
+          parent,
         );
+      } else {
+        workspace = await options.workspace.prepare(context, childId);
+        const changes = await options.workspace.diff(context, parent);
+        // Remove first: a case-only rename can alias its destination.
+        for (const file of changes.files) {
+          if (file.status !== "deleted") continue;
+          // A retry may have already removed this file before recording the seed.
+          await options.workspace
+            .remove(context, workspace, file.path)
+            .catch((error) => {
+              if (!(error instanceof WorkspaceNotFoundError)) throw error;
+            });
+        }
+        for (const file of changes.files) {
+          if (file.status === "deleted") continue;
+          const executable = seededExecutable(file.patch);
+          await options.workspace.write(
+            context,
+            workspace,
+            file.path,
+            await options.workspace.read(context, parent, file.path),
+            executable === undefined ? undefined : { executable },
+          );
+        }
       }
       baseRevision =
         parent.revision === undefined || parent.revision === null
@@ -2353,11 +2396,22 @@ export async function createWorkbenchHost(
       prompt.remainingCapacity -
       (serializedBytes(instruction) - serializedBytes(prompt.instruction)),
   });
-  const launchSurface = (approvals: Approvals, instruction: string) => ({
+  const delegationFor = (budget: Budget) =>
+    delegation &&
+    budget.max_concurrency > 1 &&
+    budget.max_depth > 0 &&
+    budget.max_tokens > delegation.pool.max_tokens
+      ? delegation
+      : undefined;
+  const launchSurface = (
+    approvals: Approvals,
+    instruction: string,
+    canDelegate: boolean,
+  ) => ({
     approvals,
     recall: Boolean(options.memory),
     collaboration: Boolean(options.collaboration),
-    delegation: Boolean(delegation),
+    delegation: canDelegate,
     botSessions: true,
     research: Boolean(options.research),
     browser: Boolean(options.browser),
@@ -2371,16 +2425,11 @@ export async function createWorkbenchHost(
   // The coordinator runs under the room budget minus the delegation pool
   // and carries the delegation tools, so optional evidence is sized the
   // way the runtime will actually be constrained.
-  const coordinatorBudgetFor = (budget: Budget): Budget =>
-    delegation
-      ? {
-          ...budget,
-          max_tokens: Math.max(
-            0,
-            budget.max_tokens - delegation.pool.max_tokens,
-          ),
-        }
-      : budget;
+  const coordinatorBudgetFor = (budget: Budget): Budget => ({
+    ...budget,
+    max_tokens:
+      budget.max_tokens - (delegationFor(budget)?.pool.max_tokens ?? 0),
+  });
   const requestedLaunchModel = (task: Task, params: StartParams) =>
     params.model_id === null
       ? undefined
@@ -2404,7 +2453,11 @@ export async function createWorkbenchHost(
           toolsRequired(params.approvals, Boolean(options.collaboration)),
         options.specialists,
         initialRequestAllowance(
-          launchSurface(params.approvals, baseInstruction),
+          launchSurface(
+            params.approvals,
+            baseInstruction,
+            Boolean(delegationFor(task.budget)),
+          ),
         ) + MIN_INITIAL_OUTPUT_RESERVE,
         "worker",
         (step) =>
@@ -2475,8 +2528,13 @@ export async function createWorkbenchHost(
         task,
         needsTools,
         { ...specialists, steps },
-        initialRequestAllowance(launchSurface(launch.approvals, instruction)) +
-          MIN_INITIAL_OUTPUT_RESERVE,
+        initialRequestAllowance(
+          launchSurface(
+            launch.approvals,
+            instruction,
+            Boolean(launch.collaboration?.delegation),
+          ),
+        ) + MIN_INITIAL_OUTPUT_RESERVE,
         "worker",
         {
           usage,
@@ -2805,19 +2863,20 @@ export async function createWorkbenchHost(
     deadline: number,
   ): Promise<FrozenCollaboration | undefined> => {
     if (!options.collaboration) return undefined;
+    const configured = delegationFor(running.budget);
     try {
       const opened = await options.collaboration.host.openRoom(context, {
         task: running,
         idempotency_key: running.task_id,
         authority: {
           approvals,
-          allow_delegation: Boolean(delegation),
+          allow_delegation: Boolean(configured),
           paid_consent: false,
         },
-        ...(delegation
+        ...(configured
           ? {
-              delegation_pool: delegation.pool,
-              ...(delegation.limits ? { limits: delegation.limits } : {}),
+              delegation_pool: configured.pool,
+              ...(configured.limits ? { limits: configured.limits } : {}),
             }
           : {}),
         model_id: modelId,
@@ -2858,7 +2917,7 @@ export async function createWorkbenchHost(
         room_id: opened.room.room_id,
         capability: opened.coordinator,
         budget: opened.room.coordinator_runtime_budget,
-        delegation: Boolean(delegation),
+        delegation: Boolean(configured),
       };
     } catch {
       await settleFailedRun(running.task_id);
@@ -3420,6 +3479,15 @@ export async function createWorkbenchHost(
         },
       };
       if (includeContextMap && launch?.approvals.read) {
+        if (launch.collaboration && options.collaboration) {
+          contextMap.agents = await agentsForDisplay(
+            context,
+            task,
+            options.collaboration,
+            launch.collaboration,
+            clean,
+          ).catch(() => []);
+        }
         const patterns = await privatePatterns(context, taskId);
         const publicText = (text: string) =>
           redact(text, [
@@ -3693,7 +3761,11 @@ export async function createWorkbenchHost(
       const capacity = optionalInstructionCapacity({
         model,
         budget: coordinatorBudget,
-        ...launchSurface(params.approvals, baseInstruction),
+        ...launchSurface(
+          params.approvals,
+          baseInstruction,
+          Boolean(delegationFor(task.budget)),
+        ),
         botSessions: model.capabilities.tools,
       });
       const memory = await freezeLaunchMemory(context, params.approvals, {
@@ -4367,6 +4439,20 @@ export async function createWorkbenchHost(
   const startSession = serialize((_, params) => params.task_id, api.start);
   return {
     scope: api.scope,
+    commandOwner(workspaceTaskId) {
+      // A child has a private workspace but no task-store row. Only bind
+      // registered launches, never infer authority from an ID prefix.
+      for (const child of childLaunches.values()) {
+        if (childWorkspaceTaskId(child.child_task_id) !== workspaceTaskId)
+          continue;
+        return child.workspace_mode === "private" &&
+          child.approvals.execute &&
+          !child.write_paths.length
+          ? child.task_id
+          : undefined;
+      }
+      return workspaceTaskId;
+    },
     describe: track(api.describe),
     create: track(api.create),
     list: track(api.list),
