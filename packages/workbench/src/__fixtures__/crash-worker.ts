@@ -15,6 +15,7 @@ const [root, phase, queueLength] = process.argv.slice(2);
 if (!root || !phase) throw new Error("Missing crash fixture arguments");
 const resume = [
   "resume",
+  "resume-before-prompt",
   "confirm",
   "restore",
   "queued",
@@ -179,6 +180,7 @@ const api = await createWorkbenchHost({
     return {
       ...runtime,
       async run(instruction) {
+        if (phase === "before-prompt") crash();
         const outcome = await runtime.run(instruction);
         if (phase === "final" && outcome.status === "completed") crash();
         if (phase === "pause-unpublished" && outcome.steering_deferred) crash();
@@ -194,6 +196,8 @@ const api = await createWorkbenchHost({
 if (phase === "reopen") {
   assert.equal((await api.inspect(context(), "task")).status, "completed");
 } else if (resume) {
+  if (phase === "resume-before-prompt")
+    await api.steer(context(), "task", "Use the smallest change.");
   if (phase === "queued" || phase === "queued-after") {
     // Seven instructions fit this dispatch. Later batches survive a crash.
     for (let i = 0; i < Number(queueLength); i++)
@@ -213,7 +217,11 @@ if (phase === "reopen") {
     );
   const paused = await api.inspect(context(), "task");
   if (paused.status !== "paused") throw new Error("Expected crash recovery");
-  if (phase === "resume" || phase.startsWith("pause-")) {
+  if (
+    phase === "resume" ||
+    phase === "resume-before-prompt" ||
+    phase.startsWith("pause-")
+  ) {
     assert.equal(paused.recovery, "review_required");
     await assert.rejects(api.resume(context(), "task", paused.revision), {
       code: "conflict",

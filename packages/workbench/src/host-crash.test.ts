@@ -73,6 +73,22 @@ async function withTask(
   }
 }
 
+test(
+  "SIGKILL after session binding, before the first prompt: recovery replays the launch instruction",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      await worker(root, "resume-before-prompt");
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("Acceptance criteria:");
+      expect(history).toContain("Files exist");
+      expect(history).toContain("Use the smallest change.");
+      expect(history).not.toContain("Continue the task from the saved session");
+    }),
+  30_000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
