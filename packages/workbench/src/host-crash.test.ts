@@ -134,6 +134,23 @@ for (const phase of ["after", "during", "final", "published", "steered"]) {
 }
 
 test(
+  "SIGKILL after a completed checkpoint: restart repairs a failed check",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "final-repair", true);
+      await worker(root, "resume-repair");
+      const history = await read("history");
+      expect(history).toContain("Finished.");
+      expect(history).toContain("Error: second.txt is missing");
+      expect(history).not.toContain("Continue the task from the saved session");
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("verdicts")).toBe("failed,passed");
+      expect(await read("status")).toBe("completed");
+    }),
+  30_000,
+);
+
+test(
   "SIGKILL collecting a local result: restart finishes once without opening a runtime",
   () =>
     withTask(async (root, read) => {

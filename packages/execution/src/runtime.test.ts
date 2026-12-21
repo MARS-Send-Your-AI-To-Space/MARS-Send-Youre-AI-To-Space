@@ -1920,6 +1920,9 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
       ...result,
       usage: { ...result.usage, deadline },
     });
+    await expect(restored.run("Try a repair")).rejects.toThrow(
+      "budget exhausted",
+    );
     expect(requests).toBe(0);
     await restored.dispose();
     await expect(f.open(options)).rejects.toThrow("budget exhausted");
@@ -1930,6 +1933,50 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
     await f.cleanup();
   }
 }, 30000);
+
+test("a follow-up to a restored answer initializes approved MCP tools before dispatch", async () => {
+  const f = await fixture();
+  const http = startStatefulMcpServer(["ping"]);
+  try {
+    const first = await f.open({
+      fetch: async () => sse({ content: "Saved answer." }),
+    });
+    const result = await first.run("Finish the task.");
+    await first.dispose();
+    const { cp, context, config, mcp } = await registerRuntimeMcp(
+      f,
+      http.server.url.origin,
+    );
+    await approveRuntimeMcp(cp, context, config);
+    let initializations = 0;
+    const requests: string[] = [];
+    const resumed = await f.open({
+      sessionFile: first.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      mcp: async () => {
+        initializations++;
+        return mcp();
+      },
+      fetch: async (_url, init) => {
+        requests.push(String(init?.body));
+        return sse({ content: "Repaired." });
+      },
+    });
+    expect(await resumed.run("Resume")).toEqual(result);
+    expect(initializations).toBe(0);
+    expect(requests).toHaveLength(0);
+    const repair = await resumed.run("Repair the failed check.");
+    expect(repair.status).toBe("completed");
+    expect(repair.content).toBe("Repaired.");
+    expect(initializations).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("Repair the failed check.");
+    expect(requests[0]).toContain("mars_mcp_ping_");
+  } finally {
+    await f.cleanup();
+    http.server.stop(true);
+  }
+}, 30_000);
 
 test("a stopped SDK session reopens its original journal and retains budget and conversation", async () => {
   const f = await fixture();
