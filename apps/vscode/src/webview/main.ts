@@ -930,14 +930,13 @@ function setConversation(id: string): void {
 }
 
 function handoffTask(reply: string): void {
-  const request = reply.slice(0, 20_000);
   confirmDraftReplacement(
     newTask.request.value,
-    request,
+    reply,
     "Replace your unsent task request with this reply?",
     "Replace request",
     () => {
-      newTask.request.value = request;
+      newTask.request.value = reply;
       openTask();
     },
   );

@@ -81,6 +81,7 @@ function turn(
   actions: ChatActions,
 ): HTMLElement {
   const assistant = message.role === "assistant";
+  const oversized = message.content.length > 20_000;
   const avatar = h("span", { class: "message-avatar" }, assistant ? "✳" : "Y");
   avatar.setAttribute("aria-hidden", "true");
   return h(
@@ -92,12 +93,19 @@ function turn(
       { class: "message-body" },
       h("p", { class: "message-author" }, assistant ? "MARS" : "You"),
       h("pre", { class: "message-content" }, message.content),
-      assistant
+      assistant && !oversized
         ? button(
             "Make a task ↗",
             `handoff-${index}`,
             () => actions.task(message.content),
             { secondary: true },
+          )
+        : null,
+      assistant && oversized
+        ? h(
+            "p",
+            { class: "muted small" },
+            "This reply exceeds the 20,000-character task request limit. Copy a shorter excerpt into Tasks.",
           )
         : null,
     ),

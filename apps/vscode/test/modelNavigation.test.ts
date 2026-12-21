@@ -253,3 +253,49 @@ test("Make a task hands off an assistant reply without sending a chat", () => {
     expect(sends).toBe(0);
   });
 });
+
+test("task handoff copies a request at the limit but explains why longer replies cannot be copied", () => {
+  withDocument(() => {
+    const id = "6bd9a588-99e7-43ba-a674-840def2cb887";
+    const atLimit = "a".repeat(20_000);
+    const tooLong = `${atLimit}b`;
+    const handoffs: string[] = [];
+    const noop = () => {};
+    const chat = renderChat(
+      {
+        activeId: id,
+        sessions: [
+          {
+            id,
+            title: "Plan",
+            messages: [
+              { role: "assistant", content: atLimit },
+              { role: "assistant", content: tooLong },
+            ],
+          },
+        ],
+        draft: "",
+        configured: true,
+        consent: false,
+        loading: false,
+      },
+      {
+        draft: noop,
+        consent: noop,
+        send: noop,
+        settings: noop,
+        task: (text) => handoffs.push(text),
+      },
+    );
+    const elements = (chat as unknown as TestElement).descendants();
+    elements.find((node) => node.dataset.focusKey === "handoff-0")?.click();
+    expect(handoffs).toEqual([atLimit]);
+    expect(
+      elements.find((node) => node.dataset.focusKey === "handoff-1"),
+    ).toBeUndefined();
+    expect(elements.some((node) => node.textContent === tooLong)).toBe(true);
+    expect(
+      elements.some((node) => node.textContent.includes("20,000-character")),
+    ).toBe(true);
+  });
+});
