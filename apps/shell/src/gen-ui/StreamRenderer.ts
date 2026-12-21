@@ -22,11 +22,73 @@ export type Fence = {
 };
 type RenderFence = (fence: Fence) => ShellElement;
 
+function lineStart(text: string, offset: number): number {
+  return offset === 0 ? 0 : text.lastIndexOf("\n", offset - 1) + 1;
+}
+
+function columnAt(text: string, offset: number): number {
+  let column = 0;
+  for (let i = lineStart(text, offset); i < offset; i++)
+    column += text[i] === "\t" ? 4 - (column % 4) : 1;
+  return column;
+}
+
+function fenceIndent(text: string, node: ChatNode): number {
+  let base = 0;
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (parent.name === "Blockquote") {
+      const quote = text.lastIndexOf(">", node.from);
+      const after = quote + (/[ \t]/.test(text[quote + 1] ?? "") ? 2 : 1);
+      base += columnAt(text, after);
+      break;
+    }
+    if (parent.name !== "ListItem") continue;
+    const mark = parent.getChild("ListMark");
+    if (!mark) continue;
+    const end =
+      mark.to + (/^[ \t]*/.exec(text.slice(mark.to))?.[0].length ?? 0);
+    const markerColumn = columnAt(text, mark.to);
+    const padding = columnAt(text, end) - markerColumn;
+    base +=
+      markerColumn - columnAt(text, parent.from) + (padding > 4 ? 1 : padding);
+  }
+  return Math.max(0, columnAt(text, node.from) - base);
+}
+
+function stripFenceIndent(
+  value: string,
+  indent: number,
+  text: string,
+  from: number,
+): string {
+  return value.replace(
+    /(^|\n)([ \t]+)/g,
+    (_, newline: string, spaces: string, offset: number) => {
+      let removed = 0;
+      let i = 0;
+      for (; i < spaces.length && removed < indent; i++) {
+        const column =
+          spaces[i] === "\t"
+            ? columnAt(text, from + offset + newline.length + i)
+            : 0;
+        removed += spaces[i] === "\t" ? 4 - (column % 4) : 1;
+      }
+      return (
+        newline + " ".repeat(Math.max(0, removed - indent)) + spaces.slice(i)
+      );
+    },
+  );
+}
+
 function codeText(text: string, node: ChatNode): string {
   const chunks = node.getChildren("CodeText");
+  const indent = node.name === "FencedCode" ? fenceIndent(text, node) : 0;
   return chunks
     .map((chunk, index) => {
-      const value = text.slice(chunk.from, chunk.to);
+      const raw = text.slice(chunk.from, chunk.to);
+      const value = indent
+        ? stripFenceIndent(raw, indent, text, chunk.from)
+        : raw;
       return index === chunks.length - 1 && text[chunk.to] === "\n"
         ? value.replace(/\r$/, "")
         : value;

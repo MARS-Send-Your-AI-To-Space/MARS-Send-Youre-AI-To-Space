@@ -80,6 +80,30 @@ test("a fence inside a Markdown quote preserves the original snippet lines", () 
   expect(snippets).toEqual(["first\n\nsecond"]);
 });
 
+test("fenced snippets remove only the opening fence's indentation", () => {
+  const doc = new MiniDocument();
+  for (const [source, expected] of [
+    [
+      "  ```ts\n  first\n    second\n third\n\n\tfourth\n  ```",
+      "first\n  second\nthird\n\n  fourth",
+    ],
+    [">   ```ts\n>   first\n>     second\n>   ```", "first\n  second"],
+    [
+      "- item\n\n    ```ts\n    first\n      second\n    ```",
+      "first\n  second",
+    ],
+    ["-   ```ts\n    first\n      second\n    ```", "first\n  second"],
+  ] as const) {
+    const snippets: string[] = [];
+    const stream = new StreamRenderer(doc, undefined, (fence) => {
+      snippets.push(fence.content);
+      return renderArtifactCard(doc, chatArtifact(0, fence), () => {});
+    });
+    stream.append(source, true);
+    expect(snippets).toEqual([expected]);
+  }
+});
+
 test("verified task JSON retains exact source on parse failure or excessive nesting", () => {
   const doc = new MiniDocument();
   const ref = {
