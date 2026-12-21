@@ -21,7 +21,7 @@ export function rankFiles(
   const codeQueryTerms = new Set(
     [
       ...query.matchAll(
-        /`([A-Za-z_$][\w$]*)(?:\(\))?`|\b([A-Za-z_$][\w$]*)\s*\(/g,
+        /`([A-Za-z_$][\w$]*)(?:\(\))?`|(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g,
       ),
     ].map((match) => (match[1] ?? match[2] ?? "").toLowerCase()),
   );
