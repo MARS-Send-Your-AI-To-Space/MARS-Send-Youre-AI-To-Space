@@ -937,6 +937,25 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
 
       // Existing host verification and safe literal transcript rendering survive the rebuild.
       await open("fixture-completed-verified");
+      await click("Toggle session details");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.task-artifacts')?.textContent.includes('artifact-invalid-utf8')",
+        "task artifact preview checks",
+      );
+      expect(
+        await cdp.evaluate(`Array.from(document.querySelectorAll('.task-artifacts .artifact')).map(el => [
+          el.textContent.includes('SHA-256 verified · untrusted content'),
+          el.textContent.includes('rejected: sha256 mismatch'),
+          el.textContent.includes('not valid UTF-8'),
+          el.querySelector('code') !== null,
+        ])`),
+      ).toEqual([
+        [true, false, false, true],
+        [false, true, false, false],
+        [false, false, true, false],
+      ]);
+      await click("Close details");
       await click("Review changes");
       await waitForCondition(
         cdp,
@@ -1357,6 +1376,81 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("document.querySelector('.mode-select').value"),
       ).toBe("chat");
+      const artifact = (title: string) =>
+        `Array.from(document.querySelectorAll('.artifact-card')).find(b => b.textContent.includes(${JSON.stringify(title)}))`;
+      await cdp.evaluate(`${artifact("data.json")}.click()`);
+      expect(await cdp.evaluate("document.activeElement.textContent")).toBe(
+        "data.json",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe('{\n  "id": 9007199254740993,\n  "same": 1,\n  "same": 2\n}');
+      await cdp.evaluate(
+        "document.querySelector('[data-focus-key=artifact-source]').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe('{"id":9007199254740993,"same":1,"same":2}');
+      await cdp.evaluate(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))",
+      );
+      expect(
+        await cdp.evaluate(
+          `document.activeElement === ${artifact("data.json")}`,
+        ),
+      ).toBe(true);
+      await cdp.evaluate(`${artifact("notes.md")}.click()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas h1').textContent.trim()",
+        ),
+      ).toBe("Notes");
+      expect(
+        await cdp.evaluate("!!document.querySelector('.artifact-canvas img')"),
+      ).toBe(false);
+      await cdp.evaluate(
+        "document.querySelector('[aria-label=\"Close artifact\"]').click()",
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 800,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.evaluate(`${artifact("page.html")}.click()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe("<script>throw 1</script>");
+      expect(
+        await cdp.evaluate(
+          "getComputedStyle(document.querySelector('.conversation')).visibility",
+        ),
+      ).toBe("hidden");
+      await cdp.evaluate(`(() => {
+        const select = document.querySelector('[aria-label="Choose artifact"]');
+        select.value = Array.from(select.options).find(option => option.textContent === "notes.md").value;
+        select.dispatchEvent(new Event("change"));
+      })()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('#artifact-heading').textContent",
+        ),
+      ).toBe("notes.md");
+      await cdp.evaluate(
+        "document.querySelector('[aria-label=\"Close artifact\"]').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          `document.activeElement === ${artifact("page.html")}`,
+        ),
+      ).toBe(true);
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
       await cdp.evaluate(
         `(()=>{const i=document.querySelector('.composer-input');i.value='Continue the earlier request';i.dispatchEvent(new Event('input',{bubbles:true}));const c=document.querySelector('.composer-wrap .check-label input');c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-send]').click();})()`,
       );

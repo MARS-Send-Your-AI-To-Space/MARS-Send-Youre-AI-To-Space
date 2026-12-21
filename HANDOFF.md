@@ -23,6 +23,10 @@ Authoritative spec: `documentation/MASTER_SPECIFICATION.md` (10 milestones, sect
 
 Bot-created tasks carry durable bot ownership, folder, model, and skill metadata. The sidebar keeps each bot's sessions separate from My Sessions, and Dashboard brings all bots and their sessions together. Users can name, reorder, and customize bot folders in the desktop; agent folder tools are limited to their verified bot. The port retains the upstream desktop layout and theme.
 
+## Desktop: read-only chat artifacts
+
+Fork PR #26’s viewer is ported onto the canonical Gen UI parser and desktop layout. Completed reply fences open a read-only Markdown, JSON, or code pane; verified task files use the same preview. JSON preserves literals and duplicate keys, and only bounded plain-text clipboard writes are exposed. See [Shell](documentation/SHELL.md).
+
 ## Milestone 1: verified patch through VS Code (branch `devin/1794199219-m1-verified-patch`, base `09d8a01`)
 
 Gate: one bug report → one verified, exportable patch. State: **deterministic path implemented and offline-tested; real-model and real-editor acceptance BLOCKED** (no model credentials, no Ollama, no VS Code binary on the build VM).

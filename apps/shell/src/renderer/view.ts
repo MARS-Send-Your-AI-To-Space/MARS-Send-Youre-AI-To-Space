@@ -1,5 +1,4 @@
 import type {
-  ArtifactRef,
   EventEnvelope,
   ReviewVerificationView,
   Task,
@@ -14,6 +13,8 @@ import type {
   PatchExportResult,
 } from "../shared/methods";
 import type { PatchHandoffResult } from "../shared/patch-handoff";
+import type { ArtifactView } from "./artifact-data";
+import { renderTaskArtifact } from "./artifact-view";
 import { type AssistantViewState, renderAssistant } from "./assistant-view";
 import { disclosure, h, type ShellDocument, type ShellElement } from "./dom";
 import { type ExtensionState, renderExtensions } from "./extensions-view";
@@ -26,13 +27,6 @@ import { STATUS_LABEL, VERIFICATION_LABEL } from "./strings";
 import { renderTeamChatPane, type TeamChatViewState } from "./team-chat-view";
 import { renderTranscript } from "./transcript";
 import { untrusted } from "./untrusted";
-
-export type ArtifactView = {
-  ref: ArtifactRef;
-  content?: string;
-  status: "verified" | "rejected" | "not rendered";
-  message?: string;
-};
 
 export type ApprovalsState = {
   read: boolean;
@@ -1300,36 +1294,7 @@ function artifactsSection(
   doc: ShellDocument,
   artifacts: ArtifactView[],
 ): ShellElement {
-  const rows = artifacts.map((artifact) => {
-    const { ref } = artifact;
-    const content =
-      artifact.status === "verified" && artifact.content !== undefined
-        ? untrusted(
-            doc,
-            artifact.content,
-            `artifact ${ref.artifact_id} · sha256 verified`,
-          )
-        : h(
-            doc,
-            "p",
-            { class: artifact.status === "rejected" ? "error" : "muted" },
-            artifact.status === "rejected"
-              ? "rejected: sha256 mismatch"
-              : (artifact.message ?? "not rendered"),
-          );
-    return h(
-      doc,
-      "article",
-      { class: "artifact" },
-      h(
-        doc,
-        "p",
-        {},
-        `${ref.artifact_id} · ${ref.media_type} · ${ref.byte_length} bytes`,
-      ),
-      content,
-    );
-  });
+  const rows = artifacts.map((artifact) => renderTaskArtifact(doc, artifact));
   return h(
     doc,
     "section",
