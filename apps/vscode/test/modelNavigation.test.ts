@@ -103,6 +103,44 @@ test("switching conversations requires confirmation before discarding a draft", 
   });
 });
 
+test("task handoff only prompts when replacing a different unsent request", () => {
+  withDocument((body) => {
+    const reply = "Add a regression test.";
+    let draft = "";
+    const handoff = () =>
+      confirmDraftReplacement(
+        draft,
+        reply,
+        "Replace request?",
+        "Replace",
+        () => {
+          draft = reply;
+        },
+      );
+
+    handoff();
+    expect(draft).toBe(reply);
+    handoff();
+    expect(body.children).toHaveLength(0);
+
+    draft = "An existing task request";
+    handoff();
+    expect(draft).toBe("An existing task request");
+    body
+      .descendants()
+      .find((node) => node.dataset.focusKey === "cancel-draft-replacement")
+      ?.click();
+    expect(draft).toBe("An existing task request");
+
+    handoff();
+    body
+      .descendants()
+      .find((node) => node.dataset.focusKey === "confirm-draft-replacement")
+      ?.click();
+    expect(draft).toBe(reply);
+  });
+});
+
 test("the model entry links to setup and reflects whether a key is saved", () => {
   withDocument(() => {
     let openCount = 0;

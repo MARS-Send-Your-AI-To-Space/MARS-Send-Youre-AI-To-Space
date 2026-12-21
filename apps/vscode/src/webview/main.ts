@@ -929,8 +929,21 @@ function setConversation(id: string): void {
   );
 }
 
-function openTask(text?: string): void {
-  if (text !== undefined) newTask.request.value = text.slice(0, 20_000);
+function handoffTask(reply: string): void {
+  const request = reply.slice(0, 20_000);
+  confirmDraftReplacement(
+    newTask.request.value,
+    request,
+    "Replace your unsent task request with this reply?",
+    "Replace request",
+    () => {
+      newTask.request.value = request;
+      openTask();
+    },
+  );
+}
+
+function openTask(): void {
   newTask.details.open = true;
   openPage("tasks");
   app
@@ -1121,7 +1134,7 @@ function renderPage(): [HTMLElement, HTMLElement?] {
       },
       send: sendChat,
       settings: openModelSettings,
-      task: openTask,
+      task: handoffTask,
     }),
   ];
 }
