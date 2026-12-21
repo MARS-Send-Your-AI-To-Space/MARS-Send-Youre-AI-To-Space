@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ArtifactRef, RequestContext, Task } from "@mars/contracts";
@@ -867,6 +869,96 @@ describe("research worker", () => {
       .filter((e) => e.event === "fetch_blocked")
       .map((e) => e.detail.reason);
     expect(reasons).toEqual(["too_large", "unsupported_media_type"]);
+  });
+
+  for (const interrupted of ["/a", "/robots.txt"]) {
+    test(`a dropped ${interrupted} body skips only the affected source and replays offline`, async () => {
+      const requests: string[] = [];
+      let partial: ServerResponse | undefined;
+      const server = createServer((req, res) => {
+        const path = req.url ?? "";
+        requests.push(path);
+        res.setHeader("content-type", "text/plain");
+        if (path === `/example.org${interrupted}`) {
+          partial = res;
+          res.write(interrupted === "/a" ? MOONS : "User-agent: *\nAllow: /");
+          return;
+        }
+        res.end(
+          path.endsWith("/robots.txt") ? "User-agent: *\nAllow: /" : DISTANCE_A,
+        );
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const journal = createRecordingJournal();
+      const env = fakeContext();
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("no port");
+        const { instance, logs } = worker({
+          journal,
+          fetch: async (input, init) => {
+            const { hostname, pathname } = new URL(input);
+            const response = await fetch(
+              `http://127.0.0.1:${address.port}/${hostname}${pathname}`,
+              init,
+            );
+            // Close only after fetch has returned the 200 headers.
+            partial?.destroy();
+            partial = undefined;
+            return response;
+          },
+        });
+        await instance.run(makeInput(), env.context);
+        expect(logs.map((event) => event.detail.reason)).toContain(
+          "network_error",
+        );
+      } finally {
+        server.closeAllConnections();
+        server.close();
+      }
+      expect(requests).toEqual([
+        "/example.org/robots.txt",
+        ...(interrupted === "/a" ? ["/example.org/a"] : []),
+        "/data.example.com/robots.txt",
+        "/data.example.com/b",
+      ]);
+      expect(env.captured.map((c) => c.url)).toEqual([
+        "https://data.example.com/b",
+      ]);
+      expect(env.published).toHaveLength(1);
+      expect(env.published[0]?.claim).toContain(DISTANCE_A);
+      const replay = worker({
+        journal: createReplayJournal(journal.entries()),
+      });
+      const replayEnv = fakeContext();
+      await replay.instance.run(makeInput(), replayEnv.context);
+      expect(replay.net.calls).toHaveLength(0);
+      expect(replayEnv.published.map((f) => f.finding_key)).toEqual(
+        env.published.map((f) => f.finding_key),
+      );
+    });
+  }
+
+  test("cancellation while reading a page still aborts the run", async () => {
+    const env = fakeContext();
+    const { instance } = worker({
+      config: { respect_robots: false },
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              env.controller.abort(new Error("run cancelled"));
+              controller.error(new Error("stream closed"));
+            },
+          }),
+          { headers: { "content-type": "text/plain" } },
+        ),
+    });
+    await expect(instance.run(makeInput(), env.context)).rejects.toThrow(
+      "run cancelled",
+    );
+    expect(env.captured).toHaveLength(0);
   });
 
   test("honours cancellation", async () => {

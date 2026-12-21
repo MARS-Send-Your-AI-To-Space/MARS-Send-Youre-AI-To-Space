@@ -203,16 +203,21 @@ async function readBounded(
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
+  try {
     signal.throwIfAborted();
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
-      return undefined;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
   const out = new Uint8Array(total);
   let offset = 0;
@@ -293,7 +298,15 @@ export async function guardedFetch(
       await response.body?.cancel().catch(() => {});
       return { ok: false, url, reason: "unsupported_media_type" };
     }
-    const data = await readBounded(response, options.maxBytes, options.signal);
+    let data: Uint8Array | undefined;
+    try {
+      data = await readBounded(response, options.maxBytes, signal);
+    } catch {
+      // A connection can fail after the headers arrive. Only caller
+      // cancellation should interrupt the other sources.
+      options.signal.throwIfAborted();
+      return { ok: false, url, reason: "network_error" };
+    }
     if (!data) return { ok: false, url, reason: "too_large" };
     return {
       ok: true,
