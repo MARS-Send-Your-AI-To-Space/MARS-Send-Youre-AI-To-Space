@@ -120,3 +120,17 @@ test("bounds diagnostics and only falls back to a short unstructured tail", () =
   expect(many.prompt).not.toContain("UNRELATED CHATTER");
   expect(many.prompt).toContain("omitted");
 });
+
+test("different RangeErrors at the same test location are not repeats", () => {
+  const feedback = (message: string) =>
+    formatVerificationFeedback([
+      {
+        check: "tests",
+        reason: "Exit 1",
+        output: `RangeError: ${message}\n    at parse (src/parse.test.ts:9:12)\n(fail) parses input`,
+      },
+    ]);
+  const first = feedback("invalid array length");
+  expect(first.prompt).toContain("RangeError: invalid array length");
+  expect(first.signature).not.toBe(feedback("invalid code point").signature);
+});

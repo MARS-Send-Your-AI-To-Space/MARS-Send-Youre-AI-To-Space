@@ -23,6 +23,7 @@ const stackFrame =
   /(?:^|\s|\()((?:file:\/\/)?[^\s():]+\.[\w-]+):(\d+):(\d+)\)?$/;
 const diffLine =
   /^(?:Expected:|Received:|[-+]\s*(?:Expected|Received)\b|[-+]\s{2,}|[-+]\s+|@@\s|Difference:)/;
+const errorLine = /^(?:error|[A-Za-z_$][\w$]*Error):\s/i;
 
 function portablePath(path: string): string {
   return path
@@ -68,9 +69,7 @@ function testDiagnostic(
     .filter((line) => diffLine.test(line));
   const errors = lines
     .map((line) => line.trim())
-    .filter((line) =>
-      /^(?:error|AssertionError|TypeError|ReferenceError|Error):\s/i.test(line),
-    );
+    .filter((line) => errorLine.test(line));
   const location = testLocation(lines, file);
   return {
     kind: "test",
@@ -189,7 +188,7 @@ export function extractVerificationDiagnostics(output: string): Diagnostic[] {
     } else if (
       stackFrame.test(line) ||
       diffLine.test(line) ||
-      /^(?:error|AssertionError|TypeError|ReferenceError|Error):\s/i.test(line)
+      errorLine.test(line)
     ) {
       if (context.length < 40) context.push(raw);
     }
