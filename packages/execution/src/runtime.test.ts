@@ -1920,9 +1920,10 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
       ...result,
       usage: { ...result.usage, deadline },
     });
-    await expect(restored.run("Try a repair")).rejects.toThrow(
-      "budget exhausted",
-    );
+    expect(await restored.run("Try a repair")).toMatchObject({
+      status: "failed",
+      failure_code: "deadline_exceeded",
+    });
     expect(requests).toBe(0);
     await restored.dispose();
     await expect(f.open(options)).rejects.toThrow("budget exhausted");

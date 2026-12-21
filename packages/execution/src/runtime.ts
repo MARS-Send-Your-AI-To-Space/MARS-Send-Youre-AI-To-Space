@@ -1413,6 +1413,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       const created = await createSession();
       session = created;
       controller.signal.throwIfAborted();
+      if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
       unsubscribe = created.subscribe(observeSession);
       return created;
     })();
@@ -1493,7 +1494,24 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       };
       activeRun = run;
       try {
-        if (!checkpoints.restored) await startSession();
+        if (!checkpoints.restored) {
+          try {
+            await startSession();
+          } catch (error) {
+            if (
+              !(error instanceof ExecutionLimitError) &&
+              !(controller.signal.reason instanceof ExecutionLimitError)
+            )
+              throw error;
+            return {
+              status: "failed",
+              content: "",
+              error: "The execution deadline expired before dispatch.",
+              failure_code: "deadline_exceeded",
+              usage: { ...ledger },
+            };
+          }
+        }
         const restored = checkpoints.begin();
         if (restored) return { ...restored, usage: { ...ledger } };
         if (!session) throw new Error("Execution runtime is unavailable.");

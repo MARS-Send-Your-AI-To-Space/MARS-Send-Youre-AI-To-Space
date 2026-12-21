@@ -1637,8 +1637,12 @@ export async function createWorkbenchHost(
               if (next.decision === "repair") {
                 stage = "run";
                 raw = await runtime.run(repair.prompt);
+                const admissionFailed =
+                  raw.failure_code === "budget_exhausted" ||
+                  (raw.failure_code === "deadline_exceeded" &&
+                    !raw.checkpoint_id);
                 if (
-                  raw.failure_code !== "budget_exhausted" ||
+                  !admissionFailed ||
                   raw.usage.reserved_tokens !== outcome.usage.reserved_tokens ||
                   raw.usage.input_tokens !== outcome.usage.input_tokens ||
                   raw.usage.output_tokens !== outcome.usage.output_tokens ||

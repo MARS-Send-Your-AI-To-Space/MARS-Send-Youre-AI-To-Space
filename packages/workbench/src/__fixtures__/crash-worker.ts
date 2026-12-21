@@ -19,10 +19,12 @@ const repairCheck = HostCheckDefinitionSchema.parse({
   label: "Check second.txt",
   argv: ["verify-second-file"],
 });
+const repairDeadline = phase === "resume-repair-deadline";
 const resume = [
   "resume",
   "resume-before-prompt",
   "resume-repair",
+  "resume-repair-deadline",
   "confirm",
   "restore",
   "queued",
@@ -76,7 +78,7 @@ const api = await createWorkbenchHost({
   workspaceLabel: "offline",
   canExecute: true,
   stateRoot: join(root, "host"),
-  ...(phase === "final-repair" || phase === "resume-repair"
+  ...(phase === "final-repair" || phase === "resume-repair" || repairDeadline
     ? { checks: [repairCheck] }
     : {}),
   ...(phase === "patch" || phase === "restore"
@@ -119,9 +121,20 @@ const api = await createWorkbenchHost({
       "reopen",
       "Automatic collection must not run the agent",
     );
+    const deadline = Date.now() + 8_000;
     const runtime = await openRuntimeSession({
       ...options,
       ...(options.patch ? { editFormat: "apply_patch" as const } : {}),
+      ...(repairDeadline
+        ? {
+            deadline,
+            async mcp() {
+              await writeFile(join(root, "setup"), "started");
+              await Bun.sleep(Math.max(1, deadline - Date.now() + 50));
+              throw new Error("Fixture setup interrupted");
+            },
+          }
+        : {}),
       async fetch(_url, init) {
         requests++;
         if (phase === "queued-after" && requests === 2) crash();
@@ -299,12 +312,20 @@ if (phase === "reopen") {
 }
 if (phase !== "reopen") await done.promise;
 const task = await api.inspect(context(), "task");
-if (phase === "resume-repair") {
+if (phase === "resume-repair" || repairDeadline) {
   const view = await api.verification(context(), "task");
   await writeFile(
     join(root, "verdicts"),
     view.records.map(({ verdict }) => verdict).join(","),
   );
+}
+if (repairDeadline) {
+  const artifacts = await Promise.all(
+    task.artifacts.map(async (ref) =>
+      new TextDecoder().decode(await store.artifacts.get(context(), ref)),
+    ),
+  );
+  await writeFile(join(root, "artifacts"), JSON.stringify(artifacts));
 }
 const results = [];
 for await (const event of store.events(context(), "task")) {
