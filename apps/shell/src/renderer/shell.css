@@ -2968,6 +2968,104 @@ pre {
   border-left: 2px solid var(--borderMuted);
   padding-left: 12px;
 }
+.artifact-card {
+  display: grid;
+  gap: 4px;
+  width: min(100%, 320px);
+  margin-block: 8px;
+  padding: 10px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.artifact-card span,
+.artifact-workspace footer,
+.artifact-copy-status {
+  color: var(--muted);
+  font-size: 11px;
+}
+.session-workspace:has(> .artifact-workspace) {
+  position: relative;
+}
+.artifact-workspace {
+  display: flex;
+  flex: 0 0 min(48%, 540px);
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border-left: 1px solid var(--border);
+  background: var(--pageBg);
+}
+.artifact-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.artifact-toolbar h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.artifact-workspace button,
+.artifact-workspace select,
+.artifact-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--cardBg);
+  color: var(--fg);
+}
+.artifact-workspace button,
+.artifact-workspace select {
+  padding: 5px 8px;
+}
+.artifact-card:hover,
+.artifact-workspace button:hover,
+.artifact-workspace button[aria-pressed="true"] {
+  background: var(--selectedBg);
+}
+.artifact-modes,
+.artifact-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.artifact-canvas {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--cardBg);
+}
+.artifact-source,
+.artifact-document pre {
+  overflow: auto;
+  font: 12px / 1.6 var(--mono);
+  white-space: pre;
+}
+.artifact-source {
+  margin: 0;
+}
+.artifact-document,
+.task-artifact-preview {
+  overflow-wrap: anywhere;
+}
+.task-artifact-preview pre {
+  max-height: 20rem;
+  overflow: auto;
+}
+@media (max-width: 1024px) {
+  .session-workspace:has(> .artifact-workspace) > .conversation {
+    visibility: hidden;
+  }
+  .artifact-workspace {
+    position: absolute;
+    inset: 0;
+    border-left: 0;
+  }
+}
 .gen-card {
   margin-block: 12px;
   padding: 14px;

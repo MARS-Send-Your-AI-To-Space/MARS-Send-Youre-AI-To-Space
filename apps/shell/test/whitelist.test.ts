@@ -1,8 +1,17 @@
 import { expect, mock, test } from "bun:test";
 import { RpcRequestSchema } from "../../../packages/workbench/src/protocol";
 import { createBridge } from "../src/main/bridge";
-import { type IpcEventLike, registerBridge } from "../src/main/ipc";
+import {
+  type IpcEventLike,
+  registerBridge,
+  registerClipboardBridge,
+} from "../src/main/ipc";
 import type { AssistantApi } from "../src/shared/assistant";
+import {
+  CLIPBOARD_CHANNEL,
+  type ClipboardApi,
+  MAX_CLIPBOARD_BYTES,
+} from "../src/shared/clipboard";
 import { WORKBENCH_CHANGED } from "../src/shared/desktop-model";
 import {
   BRIDGE_CHANNEL,
@@ -60,7 +69,7 @@ test("isReadMethod and isBridgeMethod accept exactly the whitelisted method name
   expect(isBridgeMethod("tasks.combine")).toBe(true);
 });
 
-test("the preload exposes only the frozen workbench, assistant, team chat, patch handoff, IDE and pilot diagnostics bridges", async () => {
+test("the preload exposes only the frozen workbench, assistant, team chat, patch handoff, IDE, pilot diagnostics and clipboard bridges", async () => {
   const exposed: unknown[][] = [];
   const calls: unknown[][] = [];
   const listeners = new Map<string, () => void>();
@@ -79,13 +88,17 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
     },
   }));
   await import("../src/preload/preload");
-  expect(exposed).toHaveLength(6);
+  expect(exposed).toHaveLength(7);
   expect(exposed[0]?.[0]).toBe(BRIDGE_GLOBAL);
   expect(exposed[1]?.[0]).toBe("marsAssistant");
   expect(exposed[2]?.[0]).toBe(TEAM_CHAT_GLOBAL);
   expect(exposed[3]?.[0]).toBe("marsPatchHandoff");
   expect(exposed[4]?.[0]).toBe("marsIde");
   expect(exposed[5]?.[0]).toBe("marsPilotDiagnostics");
+  expect(exposed[6]?.[0]).toBe("marsClipboard");
+  const clipboard = exposed[6]?.[1] as ClipboardApi;
+  expect(Object.isFrozen(clipboard)).toBe(true);
+  expect(Object.keys(clipboard)).toEqual(["writeText"]);
   const pilot = exposed[5]?.[1] as PilotDiagnosticsApi;
   expect(Object.isFrozen(pilot)).toBe(true);
   expect(Object.keys(pilot)).toEqual(["request"]);
@@ -125,6 +138,7 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
   };
   await handoff.save(saveParams);
   await pilot.request("preview");
+  await clipboard.writeText("original source");
   expect(calls).toEqual([
     [BRIDGE_CHANNEL, { method: "tasks.list", params: {} }],
     [
@@ -137,8 +151,32 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
     [TEAM_CHAT_CHANNEL, { method: "team.state", params: {} }],
     [PATCH_HANDOFF_CHANNEL, saveParams],
     [PILOT_DIAGNOSTICS_CHANNEL, "preview"],
+    [CLIPBOARD_CHANNEL, "original source"],
   ]);
   mock.restore();
+});
+
+test("artifact copying accepts bounded plain text only from the owning main frame", () => {
+  const { options, owner, otherWindow, childFrame } = ipcFixture();
+  const handlers = new Map<
+    string,
+    (event: IpcEventLike, value: unknown) => unknown
+  >();
+  const write = mock((_text: string) => {});
+  registerClipboardBridge(
+    { handle: (channel, handler) => void handlers.set(channel, handler) },
+    write,
+    options,
+  );
+  const copy = handlers.get(CLIPBOARD_CHANNEL);
+  expect(copy?.(owner, "<script>literal</script>")).toEqual({ ok: true });
+  expect(copy?.(otherWindow, "source")).toEqual({ ok: false });
+  expect(copy?.(childFrame, "source")).toEqual({ ok: false });
+  expect(copy?.(owner, { text: "not plain text" })).toEqual({ ok: false });
+  expect(copy?.(owner, "é".repeat(MAX_CLIPBOARD_BYTES / 2 + 1))).toEqual({
+    ok: false,
+  });
+  expect(write.mock.calls).toEqual([["<script>literal</script>"]]);
 });
 
 test("only whitelisted methods reach transport and IPC refuses untrusted senders", async () => {

@@ -12,6 +12,13 @@ import type { IdeApi } from "../shared/ide";
 import type { BridgeError, BridgeResult, ShellBridge } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
+import {
+  type ArtifactView,
+  decodeBase64Utf8,
+  loadTaskArtifact,
+  MAX_RENDERED_ARTIFACT_BYTES,
+  textLike,
+} from "./artifact-data";
 import type { AssistantViewState } from "./assistant-view";
 import type { ShellDocument, ShellElement } from "./dom";
 import type { ExtensionState, ExtensionsApi } from "./extensions-view";
@@ -22,7 +29,6 @@ import { createTeamChatController } from "./team-chat-controller";
 import { sha256Hex, verifyArtifact } from "./verify";
 import {
   type ApprovalsState,
-  type ArtifactView,
   type ComposerState,
   type ExportViewState,
   HEADING_FOCUS_KEY,
@@ -34,8 +40,6 @@ import {
   type WorkspacePage,
 } from "./view";
 
-const TEXT_MEDIA_TYPES = new Set(["application/json", "application/x-ndjson"]);
-const MAX_RENDERED_ARTIFACT_BYTES = 256 * 1024;
 const MAX_TASK_EVENTS = 1000;
 /** Mirrors `MAX_JOURNAL_ENTRY_IDS` from `@mars/contracts` (asserted in tests). */
 export const JOURNAL_BATCH_SIZE = 100;
@@ -56,17 +60,6 @@ class WorkbenchFailure extends Error {
   constructor(readonly detail: BridgeError) {
     super(detail.message);
   }
-}
-
-function textLike(mediaType: string): boolean {
-  return mediaType.startsWith("text/") || TEXT_MEDIA_TYPES.has(mediaType);
-}
-
-function decodeBase64Utf8(dataBase64: string): string {
-  const bytes = Uint8Array.from(atob(dataBase64), (character) =>
-    character.charCodeAt(0),
-  );
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
 function createInitialComposer(): ComposerState {
@@ -1524,52 +1517,13 @@ export function createController(
       ]);
       const artifacts: ArtifactView[] = [];
       for (const ref of inspected.artifacts) {
-        if (
-          !textLike(ref.media_type) ||
-          ref.byte_length > MAX_RENDERED_ARTIFACT_BYTES
-        ) {
-          artifacts.push({ ref, status: "not rendered" });
-          continue;
-        }
-        let fetched: Awaited<ReturnType<ShellBridge["tasks.artifact"]>>;
-        try {
-          fetched = await bridge["tasks.artifact"]({
-            task_id: inspected.task_id,
-            artifact: ref,
-          });
-        } catch {
-          artifacts.push({ ref, status: "not rendered" });
-          continue;
-        }
-        if (!fetched.ok) {
-          artifacts.push({
+        artifacts.push(
+          await loadTaskArtifact(
+            bridge["tasks.artifact"],
+            inspected.task_id,
             ref,
-            status:
-              fetched.error.kind === "hash_mismatch"
-                ? "rejected"
-                : "not rendered",
-          });
-          continue;
-        }
-        if (
-          !(await verifyArtifact(ref, fetched.result, globalThis.crypto.subtle))
-        ) {
-          artifacts.push({ ref, status: "rejected" });
-          continue;
-        }
-        try {
-          artifacts.push({
-            ref,
-            status: "verified",
-            content: decodeBase64Utf8(fetched.result.data_base64),
-          });
-        } catch {
-          artifacts.push({
-            ref,
-            status: "not rendered",
-            message: "not valid UTF-8 · not rendered",
-          });
-        }
+          ),
+        );
       }
 
       const eventList = events.ok ? events.value.events : [];

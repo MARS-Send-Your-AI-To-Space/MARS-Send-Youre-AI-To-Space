@@ -1,4 +1,5 @@
 import { TreeFragment } from "@lezer/common";
+import { parser } from "@lezer/markdown";
 import { h, type ShellDocument, type ShellElement } from "../renderer/dom";
 import { type CardControls, renderComponent } from "./components";
 import { type ChatNode, chatParser, messageParts, readCard } from "./parser";
@@ -14,6 +15,25 @@ const blockTags: Record<string, string> = {
   Emphasis: "em",
   InlineCode: "code",
 };
+export type Fence = {
+  offset: number;
+  info: string;
+  content: string;
+};
+type RenderFence = (fence: Fence) => ShellElement;
+
+function codeText(text: string, node: ChatNode): string {
+  const chunks = node.getChildren("CodeText");
+  return chunks
+    .map((chunk, index) => {
+      const value = text.slice(chunk.from, chunk.to);
+      return index === chunks.length - 1 && text[chunk.to] === "\n"
+        ? value.replace(/\r$/, "")
+        : value;
+    })
+    .join("");
+}
+
 function markdown(
   doc: ShellDocument,
   text: string,
@@ -21,26 +41,23 @@ function markdown(
   depth = 0,
   from = node.from,
   to = node.to,
+  renderFence?: RenderFence,
 ): ShellElement {
   const { name } = node;
   const source = text.slice(from, to);
   if (depth >= 48) return h(doc, "span", {}, source);
   if (name === "HorizontalRule") return h(doc, "hr");
   if (name === "FencedCode" || name === "CodeBlock") {
-    return h(
-      doc,
-      "pre",
-      {},
-      h(
-        doc,
-        "code",
-        {},
-        node
-          .getChildren("CodeText")
-          .map((n) => text.slice(n.from, n.to))
-          .join(""),
-      ),
-    );
+    const content = codeText(text, node);
+    if (name === "FencedCode" && renderFence) {
+      const info = node.getChild("CodeInfo");
+      return renderFence({
+        offset: node.from,
+        info: info ? text.slice(info.from, info.to) : "",
+        content,
+      });
+    }
+    return h(doc, "pre", {}, h(doc, "code", {}, content));
   }
   if (name === "Escape") return h(doc, "span", {}, source.slice(1));
   if (name === "HardBreak") return h(doc, "br");
@@ -60,11 +77,35 @@ function markdown(
     if (child.from > cursor)
       el.append(doc.createTextNode(text.slice(cursor, child.from)));
     if (!child.name.endsWith("Mark"))
-      el.append(markdown(doc, text, child, depth + 1));
+      el.append(
+        markdown(
+          doc,
+          text,
+          child,
+          depth + 1,
+          child.from,
+          child.to,
+          renderFence,
+        ),
+      );
     cursor = child.to;
   }
   if (cursor < to) el.append(doc.createTextNode(text.slice(cursor, to)));
   return el;
+}
+
+export function renderInertMarkdown(
+  doc: ShellDocument,
+  text: string,
+): ShellElement {
+  const content = h(doc, "div", { class: "artifact-document" });
+  for (
+    let node = parser.parse(text).topNode.firstChild;
+    node;
+    node = node.nextSibling
+  )
+    content.append(markdown(doc, text, node));
+  return content;
 }
 
 type Controls = (id: string) => CardControls;
@@ -89,6 +130,7 @@ export class StreamRenderer {
   constructor(
     private doc: ShellDocument,
     private controls: Controls = previewControls,
+    private renderFence?: RenderFence,
   ) {
     this.element = h(doc, "div", { class: "gen-message" });
   }
@@ -130,7 +172,8 @@ export class StreamRenderer {
             ids,
           )
         : undefined;
-      const name = card?.kind ?? n.name;
+      const renderFence = final ? this.renderFence : undefined;
+      const name = card?.kind ?? (renderFence ? `final:${n.name}` : n.name);
       let el: ShellElement;
       if (
         prev &&
@@ -175,7 +218,7 @@ export class StreamRenderer {
           card.component,
           this.controls(card.id),
         );
-      else el = markdown(this.doc, this.text, n, 0, from, to);
+      else el = markdown(this.doc, this.text, n, 0, from, to, renderFence);
       next.push({ from, to, name, el });
     }
     // Updating the tail must not detach a completed card with a focused input.

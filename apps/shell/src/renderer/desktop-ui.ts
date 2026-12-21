@@ -23,6 +23,7 @@ import type {
 } from "../shared/assistant";
 import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
+import type { ClipboardApi } from "../shared/clipboard";
 import {
   type CloudApi,
   type CloudRequest,
@@ -42,6 +43,15 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { type ArtifactView, loadTaskArtifact } from "./artifact-data";
+import {
+  type ArtifactMode,
+  type ChatArtifact,
+  chatArtifact,
+  renderArtifactCard,
+  renderArtifactWorkspace,
+  renderTaskArtifact,
+} from "./artifact-view";
 import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
 import {
@@ -93,6 +103,7 @@ export type DesktopHost = {
   document: Document;
   marsWorkbench?: ShellBridge;
   marsAssistant?: AssistantApi;
+  marsClipboard?: ClipboardApi;
   marsExtensions?: ExtensionsApi;
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
@@ -264,6 +275,7 @@ export function createDesktopUI(host: DesktopHost) {
   let detailTab: "overview" | "changes" | "checks" = "overview";
   let review: PatchReview | null | undefined;
   let detailError = "";
+  let taskArtifacts: ArtifactView[] = [];
   let workbenchAvailable = false;
   let events: ProjectionEvent[] = [];
   let eventCount = 0;
@@ -286,6 +298,9 @@ export function createDesktopUI(host: DesktopHost) {
   let chatConsent = false;
   let chatRevision = 0;
   const chatCards = new Map<string, CardDraft>();
+  let artifactPane:
+    | { id: string; opener: string; mode: ArtifactMode }
+    | undefined;
   let pendingChat:
     | {
         id: string;
@@ -493,6 +508,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (busy) return;
     if (page === "team" && next !== "team") team.close();
     stash();
+    if (next !== page) artifactPane = undefined;
     page = next;
     // Team follows the current session, not a previous Knowledge selection.
     if (next === "team") clearContext();
@@ -510,6 +526,8 @@ export function createDesktopUI(host: DesktopHost) {
     detailGeneration++;
     review = undefined;
     detailError = "";
+    taskArtifacts = [];
+    artifactPane = undefined;
     events = [];
     eventCount = 0;
     moreEvents = false;
@@ -857,6 +875,8 @@ export function createDesktopUI(host: DesktopHost) {
     if (inspectorOpen && detailTab !== "overview") render();
     try {
       const bridge = host.marsWorkbench;
+      if (inspectorOpen && detailTab === "overview")
+        void loadVisibleTaskArtifacts();
       const [v, d] = await Promise.all([
         bridge["tasks.verification"]({ task_id: id, include_check_logs: true }),
         bridge["tasks.diff"]({ task_id: id }),
@@ -991,6 +1011,30 @@ export function createDesktopUI(host: DesktopHost) {
       detailError = "Could not load session details. Try refreshing.";
     }
     if (!disposed) render();
+  }
+  async function loadVisibleTaskArtifacts() {
+    const bridge = host.marsWorkbench;
+    const id = task()?.task_id;
+    if (!bridge || !id) return;
+    const generation = detailGeneration;
+    const isCurrent = () =>
+      !disposed && generation === detailGeneration && task()?.task_id === id;
+    try {
+      const result = await bridge["tasks.inspect"]({ task_id: id });
+      if (!result.ok || !isCurrent()) return;
+      const artifacts: ArtifactView[] = [];
+      for (const ref of result.result.artifacts) {
+        if (!isCurrent()) return;
+        artifacts.push(
+          await loadTaskArtifact(bridge["tasks.artifact"], id, ref),
+        );
+      }
+      if (!isCurrent()) return;
+      taskArtifacts = artifacts;
+      if (inspectorOpen && detailTab === "overview") render();
+    } catch {
+      // Optional artifact previews do not affect the verification or activity panels.
+    }
   }
   function makeLocal(): LocalSession {
     const existing = localSession();
@@ -1845,6 +1889,8 @@ export function createDesktopUI(host: DesktopHost) {
           ? iconButton("Toggle session details", "split", () => {
               inspectorOpen = !inspectorOpen;
               render();
+              if (inspectorOpen && detailTab === "overview")
+                void loadVisibleTaskArtifacts();
             })
           : null,
       ),
@@ -2362,11 +2408,28 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function focusArtifact(key: string) {
+    Array.from(root?.querySelectorAll<HTMLElement>("[data-focus-key]") ?? [])
+      .find((element) => element.getAttribute("data-focus-key") === key)
+      ?.focus({ preventScroll: true });
+  }
+  function openArtifact(id: string) {
+    artifactPane = { id, opener: id, mode: "preview" };
+    render();
+    focusArtifact("artifact-heading");
+  }
+  function closeArtifact() {
+    const opener = artifactPane?.opener;
+    artifactPane = undefined;
+    render();
+    if (opener) focusArtifact(`artifact-card:${opener}`);
+  }
   function sessionView() {
     const t = task();
     const c = chat();
     const pending = pendingChat?.id === sessionId ? pendingChat : undefined;
     if (t) return taskView(t);
+    const artifacts: ChatArtifact[] = [];
     const conversation = el("div", {
       class: `conversation ${c || pending ? "has-messages" : ""}`,
     });
@@ -2394,6 +2457,15 @@ export function createDesktopUI(host: DesktopHost) {
                       (action) => void interact(action),
                       workbenchNavigation,
                     ),
+                    (fence) => {
+                      const artifact = chatArtifact(index, fence);
+                      artifacts.push(artifact);
+                      return renderArtifactCard(
+                        shellDoc,
+                        artifact,
+                        openArtifact,
+                      );
+                    },
                   )
                 : undefined;
             reply?.append(m.content, true);
@@ -2495,11 +2567,31 @@ export function createDesktopUI(host: DesktopHost) {
       );
     }
     conversation.append(composer());
+    const selection = artifactPane;
+    const active = artifacts.find((artifact) => artifact.id === selection?.id);
     return el(
       "div",
       { class: "session-workspace" },
       conversation,
-      inspectorOpen && !data.mods.includes("focus") ? detailPanel() : null,
+      active && selection
+        ? (renderArtifactWorkspace(shellDoc, {
+            artifacts,
+            active,
+            mode: selection.mode,
+            clipboard: host.marsClipboard,
+            onSelect(id) {
+              artifactPane = { ...selection, id, mode: "preview" };
+              render();
+            },
+            onMode(mode) {
+              artifactPane = { ...selection, mode };
+              render();
+            },
+            onClose: closeArtifact,
+          }) as unknown as HTMLElement)
+        : inspectorOpen && !data.mods.includes("focus")
+          ? detailPanel()
+          : null,
     );
   }
   function buttonCard(title: string, sub: string, action: () => void) {
@@ -2918,6 +3010,20 @@ export function createDesktopUI(host: DesktopHost) {
                   {},
                   `Up to $${t.budget.max_usd} · ${Math.round(t.budget.max_duration_ms / 60000)} minutes`,
                 ),
+                taskArtifacts.length
+                  ? el(
+                      "section",
+                      { class: "task-artifacts" },
+                      el("h3", {}, "Artifacts"),
+                      ...taskArtifacts.map(
+                        (artifact) =>
+                          renderTaskArtifact(
+                            shellDoc,
+                            artifact,
+                          ) as unknown as HTMLElement,
+                      ),
+                    )
+                  : null,
               )
             : el(
                 "div",

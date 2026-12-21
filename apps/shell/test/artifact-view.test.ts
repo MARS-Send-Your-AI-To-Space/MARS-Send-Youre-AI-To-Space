@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import { StreamRenderer } from "../src/gen-ui/StreamRenderer";
+import {
+  chatArtifact,
+  renderArtifactCard,
+  renderArtifactWorkspace,
+  renderTaskArtifact,
+} from "../src/renderer/artifact-view";
+import { findAll, MiniDocument, type MiniElement } from "./mini-dom";
+
+test("fence IDs come from the same parsed reply, including across Gen UI cards", () => {
+  const doc = new MiniDocument();
+  const ids: string[] = [];
+  const stream = new StreamRenderer(doc, undefined, (fence) => {
+    const artifact = chatArtifact(2, fence);
+    ids.push(artifact.id);
+    return renderArtifactCard(doc, artifact, () => {});
+  });
+  stream.append("```ts file=before.ts\nconst x = 1;\n```\n\n");
+  expect(ids).toEqual([]);
+  stream.append(
+    '<gen-ui name="invalid">\n{}\n</gen-ui>\n\n~~~md "after.md"\n# Heading\n~~~',
+    true,
+  );
+  expect(new Set(ids).size).toBe(2);
+  const root = stream.element as MiniElement;
+  expect(
+    findAll(root, (el) => el.getAttribute("class") === "artifact-card").map(
+      (el) => el.textContent,
+    ),
+  ).toEqual(["before.tsTypeScript · Open ↗", "after.mdMarkdown · Open ↗"]);
+});
+
+test("chat preview formats JSON without changing literals and copies original source", async () => {
+  const doc = new MiniDocument();
+  const content = String.raw`{"id":9007199254740993,"n":-0,"f":1.00000000000000001,"x":1e400,"x":2,"escaped":"\\\"[,:}]"}`;
+  const active = { id: "0:0", title: "result.json", language: "json", content };
+  const copied: string[] = [];
+  const view = renderArtifactWorkspace(doc, {
+    active,
+    artifacts: [active],
+    mode: "preview",
+    onSelect() {},
+    onMode() {},
+    onClose() {},
+    clipboard: {
+      async writeText(text) {
+        copied.push(text);
+        return { ok: true };
+      },
+    },
+  }) as MiniElement;
+  expect(
+    findAll(view, (el) => el.tagName === "CODE")[0]?.textContent,
+  ).toBe(String.raw`{
+  "id": 9007199254740993,
+  "n": -0,
+  "f": 1.00000000000000001,
+  "x": 1e400,
+  "x": 2,
+  "escaped": "\\\"[,:}]"
+}`);
+  findAll(
+    view,
+    (el) => el.textContent === "Copy source" && el.tagName === "BUTTON",
+  )[0]?.click();
+  await Promise.resolve();
+  expect(copied).toEqual([content]);
+  expect(view.textContent).toContain("Copied");
+});
+
+test("a fence inside a Markdown quote preserves the original snippet lines", () => {
+  const snippets: string[] = [];
+  const doc = new MiniDocument();
+  const stream = new StreamRenderer(doc, undefined, (fence) => {
+    snippets.push(fence.content);
+    return renderArtifactCard(doc, chatArtifact(0, fence), () => {});
+  });
+  stream.append("> ```ts choice.ts\n> first\n>\n> second\n> ```", true);
+  expect(snippets).toEqual(["first\n\nsecond"]);
+});
+
+test("verified task JSON retains exact source on parse failure or excessive nesting", () => {
+  const doc = new MiniDocument();
+  const ref = {
+    artifact_id: "data.json",
+    sha256: "a".repeat(64),
+    byte_length: 1,
+    media_type: "application/json; charset=utf-8",
+  };
+  for (const [content, invalid] of [
+    ['{"id":9007199254740993,}', true],
+    [`${"[".repeat(70)}0${"]".repeat(70)}`, false],
+    ['{"key":1,"key":2}', false],
+  ] as const) {
+    const view = renderTaskArtifact(doc, {
+      ref,
+      status: "verified",
+      content,
+    }) as MiniElement;
+    const rendered = findAll(view, (el) => el.tagName === "CODE")[0]
+      ?.textContent;
+    expect(rendered).toBe(
+      content.endsWith("2}") ? '{\n  "key": 1,\n  "key": 2\n}' : content,
+    );
+    expect(view.textContent.includes("isn’t valid JSON")).toBe(invalid);
+    expect(view.textContent).toContain("SHA-256 verified");
+  }
+});
