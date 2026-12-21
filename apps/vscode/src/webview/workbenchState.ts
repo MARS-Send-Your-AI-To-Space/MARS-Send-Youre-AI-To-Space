@@ -1,5 +1,17 @@
 export type WorkbenchPage = "chat" | "tasks" | "extensions" | "settings";
 
+type ChatDraft = { activeId: string; draft: string; consent: boolean };
+
+export function chatAfterDeletion(
+  current: ChatDraft,
+  deletedId: string,
+  newId: () => string,
+): ChatDraft {
+  return current.activeId === deletedId
+    ? { activeId: newId(), draft: "", consent: false }
+    : current;
+}
+
 type WorkbenchDrafts = {
   request: string;
   criteria: string;

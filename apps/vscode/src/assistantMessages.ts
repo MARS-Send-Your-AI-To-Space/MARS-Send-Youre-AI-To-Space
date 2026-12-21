@@ -20,6 +20,7 @@ export const AssistantRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("assistantLoad") }).strict(),
   z.object({ type: z.literal("assistantSetKey") }).strict(),
   z.object({ type: z.literal("assistantRemoveKey") }).strict(),
+  z.object({ type: z.literal("assistantDelete"), id: sessionId }).strict(),
   z
     .object({
       type: z.literal("assistantSend"),
@@ -45,10 +46,15 @@ export type AssistantRequest = z.infer<typeof AssistantRequestSchema>;
 export type WorkspaceAction = z.infer<typeof WorkspaceActionSchema>;
 export type AssistantSession = z.infer<typeof AssistantSessionsSchema>[number];
 export type AssistantTurn = z.infer<typeof turn>;
-export type AssistantUpdate = {
+export type AssistantState = {
   type: "assistantState";
   configured: boolean;
   sessions?: AssistantSession[];
   completesSend?: boolean;
   error?: string;
 };
+export type AssistantDeletion = { type: "assistantDeleted"; id: string } & (
+  | { sessions: AssistantSession[]; error?: never }
+  | { error: string; sessions?: never }
+);
+export type AssistantUpdate = AssistantState | AssistantDeletion;

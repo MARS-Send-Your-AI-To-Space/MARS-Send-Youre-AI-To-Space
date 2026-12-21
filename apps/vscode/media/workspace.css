@@ -149,6 +149,11 @@ body:has(.workspace-rail) {
   width: 100%;
 }
 
+.chat-history-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 #app:has(.workspace-rail) button {
   min-height: 28px;
   padding: 5px 10px;

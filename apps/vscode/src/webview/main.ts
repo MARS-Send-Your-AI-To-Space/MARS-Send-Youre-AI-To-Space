@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
 import type {
+  AssistantDeletion,
   AssistantRequest,
-  AssistantUpdate,
+  AssistantState,
   WorkspaceAction,
 } from "../assistantMessages";
 import type {
@@ -14,9 +15,13 @@ import type {
   WebviewMessage,
 } from "../messages";
 import { type Chat, renderChat } from "./assistantView";
-import { button, confirmDraftReplacement, h } from "./dom";
+import { button, confirmAction, confirmDraftReplacement, h } from "./dom";
 import { renderOutput } from "./output";
-import { restoreWorkbenchState, type WorkbenchPage } from "./workbenchState";
+import {
+  chatAfterDeletion,
+  restoreWorkbenchState,
+  type WorkbenchPage,
+} from "./workbenchState";
 import {
   modelNavigation,
   renderExtensions,
@@ -41,6 +46,7 @@ let page = saved.page;
 let modelBusy = false;
 let modelError: string | undefined;
 let historyOpen = false;
+let historyError: string | undefined;
 const chat: Chat = {
   sessions: [],
   activeId: saved.activeId ?? crypto.randomUUID(),
@@ -912,7 +918,7 @@ function openPage(next: WorkbenchPage): void {
 }
 
 function setConversation(id: string): void {
-  if (chat.pending || id === chat.activeId) return;
+  if (chat.pending || chat.deleting || id === chat.activeId) return;
   confirmDraftReplacement(
     chat.draft,
     "",
@@ -967,6 +973,23 @@ function openModelSettings(): void {
   app.querySelector<HTMLElement>('[data-focus-key="set-model-key"]')?.focus();
 }
 
+function deleteConversation(id: string, title: string): void {
+  if (chat.pending || chat.deleting) return;
+  confirmAction(
+    id === chat.activeId && chat.draft
+      ? `Delete “${title}” and discard its unsent message?`
+      : `Delete “${title}” from this workspace?`,
+    "Delete chat",
+    () => {
+      chat.deleting = id;
+      historyError = undefined;
+      vscode.postMessage({ type: "assistantDelete", id });
+      render();
+      app.querySelector<HTMLElement>('[data-focus-key="history"]')?.focus();
+    },
+  );
+}
+
 function navigation(): HTMLElement {
   const history = h("details", { class: "chat-history" });
   history.open = historyOpen;
@@ -982,16 +1005,26 @@ function navigation(): HTMLElement {
         },
         {
           secondary: true,
-          disabled: Boolean(chat.pending) && id !== chat.activeId,
+          disabled:
+            Boolean(chat.pending || chat.deleting) && id !== chat.activeId,
           title,
         },
       );
       entry.setAttribute("aria-pressed", String(id === chat.activeId));
-      return entry;
+      const remove = button(
+        "Delete",
+        `delete-chat-${id}`,
+        () => deleteConversation(id, title),
+        { secondary: true, disabled: Boolean(chat.pending || chat.deleting) },
+      );
+      remove.setAttribute("aria-label", `Delete chat: ${title}`);
+      return h("div", { class: "chat-history-row" }, entry, remove);
     }),
   );
   if (!chat.sessions.length)
     history.append(h("p", { class: "muted small" }, "No conversations yet."));
+  if (historyError)
+    history.append(h("p", { class: "small", role: "alert" }, historyError));
   history.addEventListener("toggle", () => {
     if (history.isConnected) historyOpen = history.open;
   });
@@ -1025,7 +1058,7 @@ function navigation(): HTMLElement {
         "+ New chat",
         "new-chat",
         () => setConversation(crypto.randomUUID()),
-        { secondary: true, disabled: Boolean(chat.pending) },
+        { secondary: true, disabled: Boolean(chat.pending || chat.deleting) },
       ),
       history,
     ),
@@ -1037,6 +1070,7 @@ function sendChat(): void {
   if (
     !text ||
     chat.pending ||
+    chat.deleting ||
     !chat.configured ||
     !chat.consent ||
     chat.loading
@@ -1053,7 +1087,7 @@ function sendChat(): void {
   render(true);
 }
 
-function updateChat(message: AssistantUpdate): void {
+function updateChat(message: AssistantState): void {
   chat.loading = false;
   chat.configured = message.configured;
   if (message.sessions) chat.sessions = message.sessions;
@@ -1070,6 +1104,22 @@ function updateChat(message: AssistantUpdate): void {
     if (message.error && page === "chat") chat.error = message.error;
   }
   render(Boolean(message.completesSend));
+}
+
+function updateChatDeletion(message: AssistantDeletion): void {
+  if (chat.deleting !== message.id) return;
+  delete chat.deleting;
+  historyError = message.error;
+  if (message.sessions) {
+    chat.sessions = message.sessions;
+    Object.assign(
+      chat,
+      chatAfterDeletion(chat, message.id, () => crypto.randomUUID()),
+    );
+    delete chat.error;
+    persistWorkbenchState();
+  }
+  render();
 }
 
 function modelAction(type: "assistantSetKey" | "assistantRemoveKey"): void {
@@ -1169,6 +1219,8 @@ window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
     if (page === "tasks" || page === "settings") render();
   } else if (message?.type === "assistantState") {
     updateChat(message);
+  } else if (message?.type === "assistantDeleted") {
+    updateChatDeletion(message);
   } else if (message?.type === "focusNewTask") {
     openTask();
   }

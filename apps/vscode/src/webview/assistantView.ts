@@ -9,6 +9,7 @@ export type Chat = {
   consent: boolean;
   loading: boolean;
   pending?: string;
+  deleting?: string;
   error?: string;
 };
 
@@ -127,7 +128,7 @@ function composer(
   input.placeholder =
     "Ask a question, explore an idea, or plan your next build…";
   input.value = chat.draft;
-  input.readOnly = Boolean(chat.pending);
+  input.readOnly = Boolean(chat.pending) || chat.deleting === chat.activeId;
   const send = button(
     chat.pending ? "Thinking…" : "Send ↗",
     "assistant-send",
@@ -136,11 +137,12 @@ function composer(
   const consent = h("input", { key: "chat-consent" });
   consent.type = "checkbox";
   consent.checked = chat.consent;
-  consent.disabled = Boolean(chat.pending);
+  consent.disabled = input.readOnly;
   const updateSend = () => {
     send.disabled =
       chat.loading ||
       Boolean(chat.pending) ||
+      Boolean(chat.deleting) ||
       !chat.configured ||
       !consent.checked ||
       !input.value.trim();

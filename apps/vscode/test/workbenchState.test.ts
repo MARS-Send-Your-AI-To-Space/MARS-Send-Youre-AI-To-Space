@@ -1,7 +1,21 @@
 import { expect, test } from "bun:test";
-import { restoreWorkbenchState } from "../src/webview/workbenchState";
+import {
+  chatAfterDeletion,
+  restoreWorkbenchState,
+} from "../src/webview/workbenchState";
 
 const activeId = "6bd9a588-99e7-43ba-a674-840def2cb887";
+
+test("deleting the active chat starts a clean conversation without carrying over consent", () => {
+  const state = { activeId, draft: "Unsent message", consent: true };
+  const nextId = "12345678-1234-4234-8234-000000000000";
+  expect(chatAfterDeletion(state, activeId, () => nextId)).toEqual({
+    activeId: nextId,
+    draft: "",
+    consent: false,
+  });
+  expect(chatAfterDeletion(state, nextId, () => nextId)).toBe(state);
+});
 
 test("restores chat and task drafts together after the webview is recreated", () => {
   const saved = {

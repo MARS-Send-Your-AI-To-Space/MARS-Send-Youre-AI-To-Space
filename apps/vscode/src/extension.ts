@@ -222,6 +222,11 @@ class WorkbenchViewProvider
     view: vscode.WebviewView,
     request: AssistantRequest,
   ): Promise<void> {
+    if (request.type === "assistantDelete") {
+      const update = await this.assistant.deleteChat(request.id);
+      if (this.view === view) await view.webview.postMessage(update);
+      return;
+    }
     let update: HostMessage;
     try {
       if (request.type === "assistantSetKey") {

@@ -1,10 +1,11 @@
 import { z } from "zod";
 import {
+  type AssistantDeletion,
   type AssistantRequest,
   type AssistantSession,
   AssistantSessionsSchema,
+  type AssistantState,
   type AssistantTurn,
-  type AssistantUpdate,
 } from "./assistantMessages";
 
 const responseSchema = z.object({
@@ -66,7 +67,7 @@ export class Assistant {
 
   constructor(private readonly options: AssistantOptions) {}
 
-  async load(): Promise<AssistantUpdate> {
+  async load(): Promise<AssistantState> {
     const configured = Boolean(await this.options.getKey());
     const sessions = this.readSessions();
     return sessions
@@ -78,9 +79,31 @@ export class Assistant {
         };
   }
 
+  async deleteChat(id: string): Promise<AssistantDeletion> {
+    const result = { type: "assistantDeleted", id } as const;
+    if (this.busy)
+      return { ...result, error: "Chat is busy. Please try again." };
+    this.busy = true;
+    try {
+      const sessions = this.readSessions();
+      if (!sessions)
+        return {
+          ...result,
+          error: "Chat history could not be read. It has not been overwritten.",
+        };
+      const next = sessions.filter((session) => session.id !== id);
+      if (next.length !== sessions.length) await this.options.save(next);
+      return { ...result, sessions: next };
+    } catch {
+      return { ...result, error: "Could not delete this chat. Try again." };
+    } finally {
+      this.busy = false;
+    }
+  }
+
   async send(
     request: Extract<AssistantRequest, { type: "assistantSend" }>,
-  ): Promise<AssistantUpdate> {
+  ): Promise<AssistantState> {
     const key = await this.options.getKey();
     const result = {
       type: "assistantState",
@@ -107,7 +130,8 @@ export class Assistant {
     if (!existing && sessions.length >= 50)
       return {
         ...result,
-        error: "This workspace has reached its 50 conversation limit.",
+        error:
+          "This workspace has reached its 50 conversation limit. Delete an old chat from Conversations to make room.",
       };
     const messages: AssistantTurn[] = [
       ...(existing?.messages ?? []),

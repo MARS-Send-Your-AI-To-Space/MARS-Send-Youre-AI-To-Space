@@ -67,6 +67,14 @@ export function confirmDraftReplacement(
     replace();
     return;
   }
+  confirmAction(message, confirmLabel, replace);
+}
+
+export function confirmAction(
+  message: string,
+  confirmLabel: string,
+  confirm: () => void,
+): void {
   const dialog = h("dialog", { class: "draft-confirmation", label: message });
   dialog.append(
     h("p", {}, message),
@@ -81,7 +89,7 @@ export function confirmDraftReplacement(
         "confirm-draft-replacement",
         () => {
           dialog.close();
-          replace();
+          confirm();
         },
         { danger: true },
       ),

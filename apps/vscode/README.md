@@ -18,7 +18,7 @@ bun run smoke        # builds, then loads dist/extension.js in plain Node with a
 
 Run it in VS Code: open `apps/vscode` and launch an Extension Development Host (`code --extensionDevelopmentPath=$PWD`), then open the **MARS** activity-bar view.
 
-For **Chat**, choose **Connect model** and add an OpenRouter API key in the native password prompt. Chat sends only the conversation to OpenRouter's fixed free route when you opt in. The key stays in VS Code Secret Storage, and completed conversations are saved locally in VS Code workspace storage. **Make a task** copies an assistant reply into the task draft for review; it never submits or starts a task.
+For **Chat**, choose **Connect model** and add an OpenRouter API key in the native password prompt. Chat sends only the conversation to OpenRouter's fixed free route when you opt in. The key stays in VS Code Secret Storage, and completed conversations are saved locally in VS Code workspace storage. Use **Delete** next to a saved chat in **Conversations** to remove it and free a slot. **Make a task** copies an assistant reply into the task draft for review; it never submits or starts a task.
 
 For **Agent tasks**, connect a MARS workbench separately:
 
