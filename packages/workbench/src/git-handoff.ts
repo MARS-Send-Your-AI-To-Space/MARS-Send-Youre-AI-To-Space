@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import type { GitHandoffParams, GitHandoffResult } from "./protocol";
 
@@ -68,6 +69,11 @@ export function createGitHandoff(source: string) {
       return preserveOutput ? stdout : stdout.trim();
     };
     const head = () => git(["rev-parse", "--verify", "HEAD"]);
+    const headRef = () =>
+      git(["symbolic-ref", "--quiet", "HEAD"]).catch((error) => {
+        if (error.code === 1) return null;
+        throw error;
+      });
     let filterOverrides: string[] = [];
     const configEntries = async () => {
       const config = await git([
@@ -134,7 +140,7 @@ export function createGitHandoff(source: string) {
     const hiddenIndexReason =
       "Git handoff cannot replay CRLF patches when tracked files are marked assume-unchanged or skip-worktree. Save the verified patch and apply it manually.";
     let base: string;
-    let baseBranch: string | null = null;
+    let baseRef: string | null;
     try {
       const root = await git(["rev-parse", "--show-toplevel"]);
       if ((await realpath(root)) !== source)
@@ -142,18 +148,13 @@ export function createGitHandoff(source: string) {
           "Git handoff requires the project to be opened at its Git repository root.",
         );
       base = await head();
+      baseRef = await headRef();
       const unsafe = await unsafeWorktree();
       if (unsafe) return blocked(unsafe);
       if (!(await clean()))
         return blocked(
           "The project Git worktree is dirty. Commit or stash your changes before handing off the patch.",
         );
-      baseBranch = await git([
-        "symbolic-ref",
-        "--quiet",
-        "--short",
-        "HEAD",
-      ]).catch(() => null);
     } catch {
       return blocked(
         "Git handoff requires an available Git repository with an existing commit.",
@@ -174,6 +175,50 @@ export function createGitHandoff(source: string) {
     const branch = `mars/verified-${randomUUID()}`;
     const ref = `refs/heads/${branch}`;
     const scratch = await mkdtemp(join(tmpdir(), "mars-git-"));
+    const createBranch = async (commit: string) => {
+      // Git before 2.34 buffers prepare's reply until EOF. Check the ref
+      // immediately before that single batch rather than waiting for a reply.
+      const version = /^git version (\d+)\.(\d+)/.exec(
+        await git(["--version"]),
+      );
+      const interactive =
+        Number(version?.[1]) > 2 ||
+        (version?.[1] === "2" && Number(version[2]) >= 34);
+      if (!interactive && (await headRef()) !== baseRef) return false;
+      const updates = `verify HEAD ${base}\noption no-deref\ncreate ${ref} ${commit}\n`;
+      const transaction = exec(
+        "git",
+        [
+          "-c",
+          "core.fsmonitor=false",
+          "-c",
+          `core.hooksPath=${scratch}`,
+          "update-ref",
+          "--stdin",
+        ],
+        { cwd: source, env, timeout: 10_000 },
+      );
+      const { stdin, stdout } = transaction.child;
+      stdin?.on("error", () => transaction.child.kill());
+      if (!interactive) {
+        stdin?.end(updates);
+        await transaction;
+        return true;
+      }
+      // prepare locks HEAD and verifies its commit. Check the branch name
+      // under that lock too: two branches can point at the same commit.
+      if (stdout)
+        createInterface({ input: stdout }).on("line", (line) => {
+          if (line !== "prepare: ok") return;
+          void headRef().then(
+            (current) =>
+              stdin?.end(current === baseRef ? "commit\n" : "abort\n"),
+            () => stdin?.end("abort\n"),
+          );
+        });
+      stdin?.write(`start\n${updates}prepare\n`);
+      return (await transaction).stdout.includes("commit: ok");
+    };
     let commit: string;
     try {
       const index = join(scratch, "index");
@@ -311,22 +356,17 @@ export function createGitHandoff(source: string) {
       if (unsafe) return blocked(unsafe);
       if (replayCheckout && (await hiddenIndexPaths()))
         return blocked(hiddenIndexReason);
-      if (!(await clean()) || (await head()) !== base)
+      if (
+        !(await clean()) ||
+        (await head()) !== base ||
+        !(await createBranch(commit))
+      )
         return blocked(
           "The project Git worktree or HEAD changed during handoff. No branch was created.",
         );
-      await git([
-        "-c",
-        `core.hooksPath=${scratch}`,
-        "update-ref",
-        "--no-deref",
-        ref,
-        commit,
-        "",
-      ]);
     } catch {
       return blocked(
-        "Could not create a Git commit and branch. Check your Git identity and repository permissions.",
+        "Could not create a Git commit and branch. Check your Git identity and repository permissions, and retry when no other Git operation is running.",
       );
     } finally {
       await rm(scratch, { recursive: true, force: true }).catch(
@@ -355,13 +395,17 @@ export function createGitHandoff(source: string) {
       "origin",
     ]).catch(() => "");
     const repo = githubRepo(fetchRemote);
-    if (!repo || githubRepo(pushRemotes) !== repo || !baseBranch)
+    if (
+      !repo ||
+      githubRepo(pushRemotes) !== repo ||
+      !baseRef?.startsWith("refs/heads/")
+    )
       return manual(
         "Automatic publishing needs a matching GitHub origin and a checked-out base branch. " +
           next,
       );
 
-    const baseRef = `refs/heads/${baseBranch}`;
+    const baseBranch = baseRef.slice("refs/heads/".length);
     const remoteBase = await git([
       "ls-remote",
       "--exit-code",
@@ -373,6 +417,15 @@ export function createGitHandoff(source: string) {
     if (remoteBase !== `${base}\t${baseRef}`)
       return manual(
         "Could not confirm the local base commit matches the remote base branch. Nothing was pushed. " +
+          next,
+      );
+    // The checkout can change during a legacy batch transaction or remote lookup.
+    if (
+      (await head().catch(() => null)) !== base ||
+      (await headRef().catch(() => null)) !== baseRef
+    )
+      return manual(
+        "Could not confirm the checked-out base is unchanged. Nothing was pushed. " +
           next,
       );
     try {
