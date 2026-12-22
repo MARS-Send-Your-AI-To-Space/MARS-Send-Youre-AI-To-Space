@@ -144,3 +144,68 @@ test("delivery refresh does not mark messages read while search results replace 
     controller.close();
   }
 });
+
+test("delivery refresh loads every page skipped between successful polls", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({ service: new FixtureTeamService() }),
+  );
+  const initial = await base["team.state"]({});
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const conversationId = initial.value.conversations[0]?.conversation_id;
+  if (!conversationId) throw new Error("fixture has no conversation");
+
+  let holdLatestPage = false;
+  let olderPageCalls = 0;
+  const api: TeamChatBridgeApi = {
+    ...base,
+    "team.open": async (params) => {
+      if (params.before !== undefined) olderPageCalls++;
+      if (holdLatestPage && params.before === undefined)
+        return { ok: false, code: "unavailable" };
+      return base["team.open"](params);
+    },
+  };
+  const controller = createTeamChatController(
+    api,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 10 },
+  );
+
+  try {
+    await controller.open();
+    holdLatestPage = true;
+    const markerBodies = Array.from(
+      { length: 250 },
+      (_, index) => `poll backlog marker ${index}`,
+    );
+    for (const [index, body] of markerBodies.entries()) {
+      const sent = await base["team.send"]({
+        input: {
+          conversation_id: conversationId,
+          body,
+          client_message_id: `poll-backlog-${index}`,
+          reply_to: null,
+          references: [],
+        },
+      });
+      if (!sent.ok) throw new Error(`fixture send failed: ${sent.code}`);
+    }
+
+    holdLatestPage = false;
+    await waitFor(() => {
+      const messages = controller.view([]).activeView?.messages ?? [];
+      return (
+        messages.filter((message) =>
+          message.body.startsWith("poll backlog marker "),
+        ).length === markerBodies.length
+      );
+    });
+
+    expect(olderPageCalls).toBeGreaterThanOrEqual(2);
+  } finally {
+    controller.close();
+  }
+});

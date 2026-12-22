@@ -95,6 +95,7 @@ export function createTeamChatController(
     try {
       const res = await teamChat["team.open"]({
         conversation_id: conversationId,
+        limit: 100,
       });
       if (context !== teamContext || !teamState.open) return;
       if (!res.ok) {
@@ -109,10 +110,54 @@ export function createTeamChatController(
         teamState.activeView?.conversation.conversation_id === conversationId
           ? teamState.activeView
           : undefined;
-      const freshIds = new Set(res.value.messages.map((m) => m.message_id));
+      let refreshedMessages = [...res.value.messages];
+      let olderCursor = res.value.older_cursor;
+      const previousLastSequence = previousView?.messages.at(-1)?.sequence;
+      let reachedPreviousTranscript =
+        previousLastSequence === undefined ||
+        !olderCursor ||
+        refreshedMessages.some(
+          (message) => message.sequence <= previousLastSequence,
+        );
+      const seenCursors = new Set<string>();
+      while (olderCursor && !reachedPreviousTranscript) {
+        if (seenCursors.has(olderCursor)) break;
+        seenCursors.add(olderCursor);
+        const older = await teamChat["team.open"]({
+          conversation_id: conversationId,
+          before: olderCursor,
+          limit: 100,
+        });
+        if (context !== teamContext || !teamState.open) return;
+        if (!older.ok) {
+          teamState = {
+            ...teamState,
+            notice: "Team chat is catching up; retrying automatically.",
+          };
+          render();
+          return;
+        }
+        refreshedMessages = [...older.value.messages, ...refreshedMessages];
+        reachedPreviousTranscript =
+          previousLastSequence !== undefined &&
+          older.value.messages.some(
+            (message) => message.sequence <= previousLastSequence,
+          );
+        olderCursor = older.value.older_cursor;
+        if (!olderCursor) reachedPreviousTranscript = true;
+      }
+      if (!reachedPreviousTranscript) {
+        teamState = {
+          ...teamState,
+          notice: "Team chat is catching up; retrying automatically.",
+        };
+        render();
+        return;
+      }
+      const freshIds = new Set(refreshedMessages.map((m) => m.message_id));
       const keptOlder =
         previousView?.messages.filter((m) => !freshIds.has(m.message_id)) ?? [];
-      const lastSeq = res.value.messages.at(-1)?.sequence;
+      const lastSeq = refreshedMessages.at(-1)?.sequence;
       if (
         lastSeq !== undefined &&
         lastSeq > 0 &&
@@ -128,12 +173,13 @@ export function createTeamChatController(
       if (context !== teamContext || !teamState.open) return;
       const latest = {
         ...res.value,
-        messages: [...keptOlder, ...res.value.messages].sort(
+        messages: [...keptOlder, ...refreshedMessages].sort(
           (a, b) => a.sequence - b.sequence,
         ),
-        ...(keptOlder.length > 0 && previousView
-          ? { older_cursor: previousView.older_cursor }
-          : {}),
+        older_cursor:
+          keptOlder.length > 0 && previousView
+            ? previousView.older_cursor
+            : olderCursor,
       };
       teamState = {
         ...teamState,
