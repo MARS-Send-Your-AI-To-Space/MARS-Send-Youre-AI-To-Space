@@ -113,7 +113,11 @@ export function createTeamChatController(
       const keptOlder =
         previousView?.messages.filter((m) => !freshIds.has(m.message_id)) ?? [];
       const lastSeq = res.value.messages.at(-1)?.sequence;
-      if (lastSeq !== undefined && lastSeq > 0) {
+      if (
+        lastSeq !== undefined &&
+        lastSeq > 0 &&
+        teamState.searchHits === undefined
+      ) {
         await teamChat["team.markRead"]({
           conversation_id: conversationId,
           sequence: lastSeq,

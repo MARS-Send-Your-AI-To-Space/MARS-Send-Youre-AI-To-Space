@@ -86,3 +86,61 @@ test("open Team Chat refreshes delivered messages and retries after a disconnect
     controller.close();
   }
 });
+
+test("delivery refresh does not mark messages read while search results replace the feed", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({ service: new FixtureTeamService() }),
+  );
+  const initial = await base["team.state"]({});
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const conversationId = initial.value.conversations[0]?.conversation_id;
+  if (!conversationId) throw new Error("fixture has no conversation");
+
+  let markReadCalls = 0;
+  const api: TeamChatBridgeApi = {
+    ...base,
+    "team.markRead": async (params) => {
+      markReadCalls++;
+      return base["team.markRead"](params);
+    },
+  };
+  const controller = createTeamChatController(
+    api,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 30 },
+  );
+
+  try {
+    await controller.open();
+    controller.view([]).onSearch?.("no matching message phrase");
+    await waitFor(() => controller.view([]).searchHits !== undefined);
+    const readsWhileSearching = markReadCalls;
+
+    const sent = await base["team.send"]({
+      input: {
+        conversation_id: conversationId,
+        body: "hidden search delivery marker",
+        client_message_id: "hidden-search-delivery-marker",
+        reply_to: null,
+        references: [],
+      },
+    });
+    expect(sent.ok).toBe(true);
+    await waitFor(
+      () =>
+        controller
+          .view([])
+          .activeView?.messages.some(
+            (message) => message.body === "hidden search delivery marker",
+          ) ?? false,
+    );
+
+    expect(controller.view([]).searchHits).toEqual([]);
+    expect(markReadCalls).toBe(readsWhileSearching);
+  } finally {
+    controller.close();
+  }
+});
