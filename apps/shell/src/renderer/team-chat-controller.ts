@@ -193,6 +193,7 @@ export function createTeamChatController(
             }
           : {}),
       };
+      delete teamState.error;
       if (
         teamState.notice ===
         "Team chat is reconnecting; retrying automatically."

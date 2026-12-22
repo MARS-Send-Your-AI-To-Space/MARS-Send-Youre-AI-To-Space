@@ -209,3 +209,36 @@ test("delivery refresh loads every page skipped between successful polls", async
     controller.close();
   }
 });
+
+test("delivery refresh clears the blocking error after an initial open recovers", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({ service: new FixtureTeamService() }),
+  );
+  let failInitialOpen = true;
+  const api: TeamChatBridgeApi = {
+    ...base,
+    "team.open": async (params) => {
+      if (failInitialOpen) {
+        failInitialOpen = false;
+        return { ok: false, code: "unavailable" };
+      }
+      return base["team.open"](params);
+    },
+  };
+  const controller = createTeamChatController(
+    api,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 10 },
+  );
+
+  try {
+    await controller.open();
+    expect(controller.view([]).error).toBe("Team chat error: unavailable");
+    await waitFor(() => controller.view([]).activeView !== undefined);
+    expect(controller.view([]).error).toBeUndefined();
+  } finally {
+    controller.close();
+  }
+});
