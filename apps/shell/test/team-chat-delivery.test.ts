@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FixtureTeamService } from "@mars/team-chat";
+import { FIXTURE, FixtureTeamService } from "@mars/team-chat";
 import { createTeamChatBridge } from "../src/main/team-chat-bridge";
 import type { ShellElement } from "../src/renderer/dom";
 import { createTeamChatController } from "../src/renderer/team-chat-controller";
@@ -130,6 +130,76 @@ test("delivery refresh preserves the loaded history boundary when no messages ar
       before.messages.map((message) => message.message_id),
     );
     expect(after?.older_cursor).toBe(before.older_cursor);
+  } finally {
+    controller.close();
+  }
+});
+
+test("delivery refresh backfills messages after an empty conversation receives a backlog", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({
+      service: new FixtureTeamService({
+        dataset: { ...FIXTURE, messages: [], reactions: [], shares: [] },
+      }),
+    }),
+  );
+  const initial = await base["team.state"]({});
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const conversationId = initial.value.conversations[0]?.conversation_id;
+  if (!conversationId) throw new Error("fixture has no conversation");
+
+  let holdLatestPage = false;
+  let olderPageCalls = 0;
+  const api: TeamChatBridgeApi = {
+    ...base,
+    "team.open": async (params) => {
+      if (params.before !== undefined) olderPageCalls++;
+      if (holdLatestPage && params.before === undefined)
+        return { ok: false, code: "unavailable" };
+      return base["team.open"](params);
+    },
+  };
+  const controller = createTeamChatController(
+    api,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 10 },
+  );
+
+  try {
+    await controller.open();
+    expect(controller.view([]).activeView?.messages).toEqual([]);
+    holdLatestPage = true;
+    const markerBodies = Array.from(
+      { length: 250 },
+      (_, index) => `empty-chat backlog marker ${index}`,
+    );
+    for (const [index, body] of markerBodies.entries()) {
+      const sent = await base["team.send"]({
+        input: {
+          conversation_id: conversationId,
+          body,
+          client_message_id: `empty-chat-backlog-${index}`,
+          reply_to: null,
+          references: [],
+        },
+      });
+      if (!sent.ok) throw new Error(`fixture send failed: ${sent.code}`);
+    }
+
+    holdLatestPage = false;
+    await waitFor(() => {
+      const messages = controller.view([]).activeView?.messages ?? [];
+      return (
+        messages.filter((message) =>
+          message.body.startsWith("empty-chat backlog marker "),
+        ).length === markerBodies.length
+      );
+    });
+
+    expect(olderPageCalls).toBeGreaterThanOrEqual(2);
   } finally {
     controller.close();
   }

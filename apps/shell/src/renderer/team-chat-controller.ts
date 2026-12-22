@@ -114,11 +114,12 @@ export function createTeamChatController(
       let olderCursor = res.value.older_cursor;
       const previousLastSequence = previousView?.messages.at(-1)?.sequence;
       let reachedPreviousTranscript =
-        previousLastSequence === undefined ||
+        previousView === undefined ||
         !olderCursor ||
-        refreshedMessages.some(
-          (message) => message.sequence <= previousLastSequence,
-        );
+        (previousLastSequence !== undefined &&
+          refreshedMessages.some(
+            (message) => message.sequence <= previousLastSequence,
+          ));
       const seenCursors = new Set<string>();
       while (olderCursor && !reachedPreviousTranscript) {
         if (seenCursors.has(olderCursor)) break;
@@ -183,7 +184,10 @@ export function createTeamChatController(
         messages: [...keptOlder, ...visibleMessages].sort(
           (a, b) => a.sequence - b.sequence,
         ),
-        older_cursor: previousView ? previousView.older_cursor : olderCursor,
+        older_cursor:
+          previousView && previousView.messages.length > 0
+            ? previousView.older_cursor
+            : olderCursor,
       };
       teamState = {
         ...teamState,
