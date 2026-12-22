@@ -87,6 +87,54 @@ test("open Team Chat refreshes delivered messages and retries after a disconnect
   }
 });
 
+test("delivery refresh preserves the loaded history boundary when no messages arrive", async () => {
+  const base = toTeamChatApi(
+    createTeamChatBridge({ service: new FixtureTeamService() }),
+  );
+  const initial = await base["team.state"]({});
+  expect(initial.ok).toBe(true);
+  if (!initial.ok) return;
+  const conversationId = initial.value.conversations[0]?.conversation_id;
+  if (!conversationId) throw new Error("fixture has no conversation");
+
+  for (const index of Array.from({ length: 25 }, (_, index) => index)) {
+    const sent = await base["team.send"]({
+      input: {
+        conversation_id: conversationId,
+        body: `history boundary marker ${index}`,
+        client_message_id: `history-boundary-${index}`,
+        reply_to: null,
+        references: [],
+      },
+    });
+    if (!sent.ok) throw new Error(`fixture send failed: ${sent.code}`);
+  }
+
+  const controller = createTeamChatController(
+    base,
+    { querySelectorAll: () => [] } as unknown as ShellElement,
+    () => {},
+    () => {},
+    { deliveryPollIntervalMs: 10 },
+  );
+
+  try {
+    await controller.open();
+    const before = controller.view([]).activeView;
+    if (!before) throw new Error("fixture conversation did not open");
+    expect(before.messages).toHaveLength(20);
+    await waitFor(() => controller.view([]).activeView !== before);
+
+    const after = controller.view([]).activeView;
+    expect(after?.messages.map((message) => message.message_id)).toEqual(
+      before.messages.map((message) => message.message_id),
+    );
+    expect(after?.older_cursor).toBe(before.older_cursor);
+  } finally {
+    controller.close();
+  }
+});
+
 test("delivery refresh does not mark messages read while search results replace the feed", async () => {
   const base = toTeamChatApi(
     createTeamChatBridge({ service: new FixtureTeamService() }),

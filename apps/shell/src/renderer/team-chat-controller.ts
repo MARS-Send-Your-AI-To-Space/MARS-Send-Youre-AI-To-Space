@@ -154,7 +154,14 @@ export function createTeamChatController(
         render();
         return;
       }
-      const freshIds = new Set(refreshedMessages.map((m) => m.message_id));
+      const firstVisibleSequence = previousView?.messages[0]?.sequence;
+      const visibleMessages =
+        firstVisibleSequence === undefined
+          ? refreshedMessages
+          : refreshedMessages.filter(
+              (message) => message.sequence >= firstVisibleSequence,
+            );
+      const freshIds = new Set(visibleMessages.map((m) => m.message_id));
       const keptOlder =
         previousView?.messages.filter((m) => !freshIds.has(m.message_id)) ?? [];
       const lastSeq = refreshedMessages.at(-1)?.sequence;
@@ -173,13 +180,10 @@ export function createTeamChatController(
       if (context !== teamContext || !teamState.open) return;
       const latest = {
         ...res.value,
-        messages: [...keptOlder, ...refreshedMessages].sort(
+        messages: [...keptOlder, ...visibleMessages].sort(
           (a, b) => a.sequence - b.sequence,
         ),
-        older_cursor:
-          keptOlder.length > 0 && previousView
-            ? previousView.older_cursor
-            : olderCursor,
+        older_cursor: previousView ? previousView.older_cursor : olderCursor,
       };
       teamState = {
         ...teamState,
