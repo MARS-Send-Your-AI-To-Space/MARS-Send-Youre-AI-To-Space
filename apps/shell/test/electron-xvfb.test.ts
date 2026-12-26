@@ -441,14 +441,23 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         const native = await main.evaluate<{
           path: string | null;
           resourcesPath: string;
+          rendererCommandLine: string;
         }>(`(() => {
           const fs = process.getBuiltinModule("fs");
           const entry = fs.readFileSync("/proc/self/maps", "utf8")
             .split("\\n")
             .find((line) => line.includes("pi_natives.") && line.includes(".node"));
+          const { BrowserWindow } = process.getBuiltinModule("module")
+            .createRequire(process.resourcesPath + "/app/main.cjs")("electron");
+          const renderer = BrowserWindow.getAllWindows()[0]?.webContents;
+          const rendererCommandLine = renderer
+            ? fs.readFileSync("/proc/" + renderer.getOSProcessId() + "/cmdline", "utf8")
+                .split(String.fromCharCode(0)).join(" ")
+            : "";
           return {
             path: entry ? entry.slice(entry.indexOf("/")) : null,
             resourcesPath: process.resourcesPath,
+            rendererCommandLine,
           };
         })()`);
         const nativePath = native.path ?? "";
@@ -458,6 +467,8 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         expect(nativePath).toMatch(
           /pi_natives\.linux-(?:x64|arm64)(?:-(?:baseline|modern))?\.node/,
         );
+        expect(native.rendererCommandLine).toContain("--enable-sandbox");
+        expect(native.rendererCommandLine).not.toContain("--no-sandbox");
         if (loadedAddon !== nativePath) {
           loadedAddon = nativePath;
           console.log(`Installed MARS loaded ${loadedAddon}`);

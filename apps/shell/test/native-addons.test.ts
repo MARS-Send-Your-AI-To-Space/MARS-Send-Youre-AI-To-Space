@@ -15,7 +15,13 @@ import { stagePackagedNativeAddons } from "../scripts/native-addons";
 test("native addon aliases resolve from Linux and macOS executable directories", async () => {
   const root = await mkdtemp(join(tmpdir(), "mars-native-addons-"));
   try {
-    const fixtures = [
+    const fixtures: {
+      platform: NodeJS.Platform;
+      arch: NodeJS.Architecture;
+      executableDirectory: string;
+      resourcesDirectory: string;
+      addons: string[];
+    }[] = [
       {
         platform: "linux",
         arch: "x64",

@@ -157,7 +157,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb "$PWD"/apps/shell/dist/installers/*.deb
+          sudo apt-get install -y bubblewrap xvfb "$PWD"/apps/shell/dist/installers/*.deb
           MARS_PACKAGED_ELECTRON=/opt/mars/mars bun test apps/shell/test/electron-xvfb.test.ts -t '^installed MARS opens its own workbench and workspace mods without a connection file$'
           MARS_PACKAGED_ELECTRON=/opt/mars/mars bun test apps/shell/test/electron-xvfb.test.ts -t '^installed desktop verified patch export and workbench flows$'
       - name: Smoke-test the installed Windows workbench
