@@ -10,12 +10,13 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { serveWorkbench, WorkbenchError } from "@mars/workbench";
 import shellManifest from "../package.json" with { type: "json" };
 import { buildShell } from "../scripts/build";
@@ -38,6 +39,7 @@ const CAN_RUN_ELECTRON_XVFB = HAS_ELECTRON && HAS_XVFB;
 /** CI sets this so a missing Electron binary or Xvfb fails instead of skipping. */
 const REQUIRE_ELECTRON_XVFB = process.env.MARS_REQUIRE_ELECTRON_XVFB === "1";
 const PACKAGED_ELECTRON = process.env.MARS_PACKAGED_ELECTRON;
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
 
 function stopXvfb(child: ReturnType<typeof spawn> | undefined) {
   if (child?.pid === undefined || child.exitCode !== null) return;
@@ -371,15 +373,19 @@ test("readiness polling does not retry renderer exceptions", async () => {
   expect(attempts).toBe(1);
 });
 
-test.skipIf(!PACKAGED_ELECTRON)(
+test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
   "installed MARS opens its own workbench and workspace mods without a connection file",
   async () => {
     const home = await mkdtemp(join(tmpdir(), "mars-installed-"));
+    const hiddenCheckout = `${REPO_ROOT}.hidden-${process.pid}`;
     const children: ReturnType<typeof spawn>[] = [];
     const config = join(home, "config");
+    let loadedAddon: string | undefined;
+    let checkoutHidden = false;
     const launch = async () => {
       const port = await freePort();
       const mainPort = await freePort();
+      let startupOutput = "";
       const child = spawn(
         "xvfb-run",
         [
@@ -391,7 +397,8 @@ test.skipIf(!PACKAGED_ELECTRON)(
         ],
         {
           detached: true,
-          stdio: "ignore",
+          cwd: "/tmp",
+          stdio: ["ignore", "pipe", "pipe"],
           env: {
             ...process.env,
             HOME: home,
@@ -403,20 +410,78 @@ test.skipIf(!PACKAGED_ELECTRON)(
           },
         },
       );
+      const captureStartupOutput = (chunk: Buffer) => {
+        startupOutput = `${startupOutput}${chunk.toString()}`.slice(-12_000);
+      };
+      child.stdout?.on("data", captureStartupOutput);
+      child.stderr?.on("data", captureStartupOutput);
       children.push(child);
       const exited = new Promise<number | null>((resolve) =>
         child.once("exit", resolve),
       );
-      const renderer = await CdpClient.connect(await waitForPageTarget(port));
+      let rendererTarget: string;
+      try {
+        rendererTarget = await Promise.race([
+          waitForPageTarget(port, 30_000),
+          exited.then((exitCode) => {
+            throw new Error(
+              `Electron exited before DevTools became available (exit ${exitCode}).`,
+            );
+          }),
+        ]);
+      } catch (error) {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\n` +
+            `Electron launcher state: ${child.exitCode ?? child.signalCode ?? "running"}\n` +
+            `Recent Electron output:\n${startupOutput || "(none)"}`,
+          { cause: error },
+        );
+      }
+      const renderer = await CdpClient.connect(rendererTarget);
       await waitForCondition(
         renderer,
         "!!window.marsIde && document.readyState === 'complete'",
         "packaged renderer to finish loading",
       );
       const main = await CdpClient.connect(
-        await waitForPageTarget(mainPort, 15_000, "node"),
+        await waitForPageTarget(mainPort, 30_000, "node"),
       );
       try {
+        const native = await main.evaluate<{
+          path: string | null;
+          resourcesPath: string;
+          rendererCommandLine: string;
+        }>(`(() => {
+          const fs = process.getBuiltinModule("fs");
+          const entry = fs.readFileSync("/proc/self/maps", "utf8")
+            .split("\\n")
+            .find((line) => line.includes("pi_natives.") && line.includes(".node"));
+          const { BrowserWindow } = process.getBuiltinModule("module")
+            .createRequire(process.resourcesPath + "/app/main.cjs")("electron");
+          const renderer = BrowserWindow.getAllWindows()[0]?.webContents;
+          const rendererCommandLine = renderer
+            ? fs.readFileSync("/proc/" + renderer.getOSProcessId() + "/cmdline", "utf8")
+                .split(String.fromCharCode(0)).join(" ")
+            : "";
+          return {
+            path: entry ? entry.slice(entry.indexOf("/")) : null,
+            resourcesPath: process.resourcesPath,
+            rendererCommandLine,
+          };
+        })()`);
+        const nativePath = native.path ?? "";
+        expect(nativePath).toContain(
+          `${native.resourcesPath}/workbench/node_modules/.bun/`,
+        );
+        expect(nativePath).toMatch(
+          /pi_natives\.linux-(?:x64|arm64)(?:-(?:baseline|modern))?\.node/,
+        );
+        expect(native.rendererCommandLine).toContain("--enable-sandbox");
+        expect(native.rendererCommandLine).not.toContain("--no-sandbox");
+        if (loadedAddon !== nativePath) {
+          loadedAddon = nativePath;
+          console.log(`Installed MARS loaded ${loadedAddon}`);
+        }
         await main.evaluate(`const dialog = process.getBuiltinModule("module").createRequire(process.resourcesPath+"/app/main.cjs")("electron").dialog;
           const show = dialog.showMessageBox;
           dialog.showMessageBox = (...args) => args.at(-1)?.detail?.startsWith("Git status and diff")
@@ -439,6 +504,9 @@ test.skipIf(!PACKAGED_ELECTRON)(
     };
     let cdp: CdpClient | undefined;
     try {
+      await rename(REPO_ROOT, hiddenCheckout);
+      checkoutHidden = true;
+      expect(existsSync(REPO_ROOT)).toBe(false);
       const first = await launch();
       cdp = first.renderer;
       await waitForCondition(
@@ -649,6 +717,18 @@ test.skipIf(!PACKAGED_ELECTRON)(
     } finally {
       cdp?.close();
       for (const child of children) stopXvfb(child);
+      await Promise.all(
+        children.map((child) =>
+          child.pid === undefined ||
+          child.exitCode !== null ||
+          child.signalCode !== null
+            ? Promise.resolve()
+            : new Promise<void>((resolve) =>
+                child.once("exit", () => resolve()),
+              ),
+        ),
+      );
+      if (checkoutHidden) await rename(hiddenCheckout, REPO_ROOT);
       await rm(home, { recursive: true, force: true });
     }
   },
