@@ -10,6 +10,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -375,12 +376,12 @@ test("readiness polling does not retry renderer exceptions", async () => {
 test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
   "installed MARS opens its own workbench and workspace mods without a connection file",
   async () => {
-    if (!Bun.which("bwrap"))
-      throw new Error("bubblewrap is required to hide the build checkout");
     const home = await mkdtemp(join(tmpdir(), "mars-installed-"));
+    const hiddenCheckout = `${REPO_ROOT}.hidden-${process.pid}`;
     const children: ReturnType<typeof spawn>[] = [];
     const config = join(home, "config");
     let loadedAddon: string | undefined;
+    let checkoutHidden = false;
     const launch = async () => {
       const port = await freePort();
       const mainPort = await freePort();
@@ -389,23 +390,6 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         "xvfb-run",
         [
           "-a",
-          "bwrap",
-          "--ro-bind",
-          "/",
-          "/",
-          "--bind",
-          "/tmp",
-          "/tmp",
-          "--dev-bind",
-          "/dev",
-          "/dev",
-          "--proc",
-          "/proc",
-          "--tmpfs",
-          REPO_ROOT,
-          "--chdir",
-          "/tmp",
-          "--",
           PACKAGED_ELECTRON as string,
           `--inspect=${mainPort}`,
           `--remote-debugging-port=${port}`,
@@ -413,6 +397,7 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         ],
         {
           detached: true,
+          cwd: "/tmp",
           stdio: ["ignore", "pipe", "pipe"],
           env: {
             ...process.env,
@@ -436,7 +421,14 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
       );
       let rendererTarget: string;
       try {
-        rendererTarget = await waitForPageTarget(port, 30_000);
+        rendererTarget = await Promise.race([
+          waitForPageTarget(port, 30_000),
+          exited.then((exitCode) => {
+            throw new Error(
+              `Electron exited before DevTools became available (exit ${exitCode}).`,
+            );
+          }),
+        ]);
       } catch (error) {
         throw new Error(
           `${error instanceof Error ? error.message : String(error)}\n` +
@@ -512,6 +504,9 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
     };
     let cdp: CdpClient | undefined;
     try {
+      await rename(REPO_ROOT, hiddenCheckout);
+      checkoutHidden = true;
+      expect(existsSync(REPO_ROOT)).toBe(false);
       const first = await launch();
       cdp = first.renderer;
       await waitForCondition(
@@ -722,6 +717,18 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
     } finally {
       cdp?.close();
       for (const child of children) stopXvfb(child);
+      await Promise.all(
+        children.map((child) =>
+          child.pid === undefined ||
+          child.exitCode !== null ||
+          child.signalCode !== null
+            ? Promise.resolve()
+            : new Promise<void>((resolve) =>
+                child.once("exit", () => resolve()),
+              ),
+        ),
+      );
+      if (checkoutHidden) await rename(hiddenCheckout, REPO_ROOT);
       await rm(home, { recursive: true, force: true });
     }
   },
