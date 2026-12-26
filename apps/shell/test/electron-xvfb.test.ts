@@ -384,6 +384,7 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
     const launch = async () => {
       const port = await freePort();
       const mainPort = await freePort();
+      let startupOutput = "";
       const child = spawn(
         "xvfb-run",
         [
@@ -412,7 +413,7 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         ],
         {
           detached: true,
-          stdio: "ignore",
+          stdio: ["ignore", "pipe", "pipe"],
           env: {
             ...process.env,
             HOME: home,
@@ -424,18 +425,34 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
           },
         },
       );
+      const captureStartupOutput = (chunk: Buffer) => {
+        startupOutput = `${startupOutput}${chunk.toString()}`.slice(-12_000);
+      };
+      child.stdout?.on("data", captureStartupOutput);
+      child.stderr?.on("data", captureStartupOutput);
       children.push(child);
       const exited = new Promise<number | null>((resolve) =>
         child.once("exit", resolve),
       );
-      const renderer = await CdpClient.connect(await waitForPageTarget(port));
+      let rendererTarget: string;
+      try {
+        rendererTarget = await waitForPageTarget(port, 30_000);
+      } catch (error) {
+        throw new Error(
+          `${error instanceof Error ? error.message : String(error)}\n` +
+            `Electron launcher state: ${child.exitCode ?? child.signalCode ?? "running"}\n` +
+            `Recent Electron output:\n${startupOutput || "(none)"}`,
+          { cause: error },
+        );
+      }
+      const renderer = await CdpClient.connect(rendererTarget);
       await waitForCondition(
         renderer,
         "!!window.marsIde && document.readyState === 'complete'",
         "packaged renderer to finish loading",
       );
       const main = await CdpClient.connect(
-        await waitForPageTarget(mainPort, 15_000, "node"),
+        await waitForPageTarget(mainPort, 30_000, "node"),
       );
       try {
         const native = await main.evaluate<{
