@@ -25,9 +25,9 @@ export function unexpectedResponseShape(providerId: string): ProviderError {
   );
 }
 
-/** A token count is reported only when it is an integer; otherwise it is unknown. */
+/** A token count is reported only when it is a non-negative integer. */
 export function tokenCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isInteger(value)
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
     ? value
     : undefined;
 }
@@ -140,10 +140,11 @@ export function requireToolCall(
 }
 
 export function parseRetryAfter(header: string | null): number | undefined {
-  if (!header) return undefined;
-  const seconds = Number(header);
+  const trimmed = header?.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const timestamp = Date.parse(header);
+  const timestamp = Date.parse(trimmed);
   return Number.isNaN(timestamp)
     ? undefined
     : Math.max(0, timestamp - Date.now());
