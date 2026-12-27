@@ -19,6 +19,10 @@ Covers all three repositories:
 
 Authoritative spec: `documentation/MASTER_SPECIFICATION.md` (10 milestones, section 16).
 
+## VS Code: assistant Workbench
+
+Ported fork PRs #10 and #17: the Chat-first Workbench uses the Bold design and bundles OFL-licensed Geist and Commit Mono. Chat requires opt-in to the fixed OpenRouter free route, keeps keys in VS Code Secret Storage, and can copy a reply into a task draft without running it. Users can explicitly delete saved chats to free slots without automatic eviction. Agent tasks still use the canonical Workbench server; task recovery, verification logs, Skills, and Team Chat retain their existing behavior. Extensions links to Skills but does not install into an attached workbench.
+
 ## Desktop: bot sessions and folders
 
 Bot-created tasks carry durable bot ownership, folder, model, and skill metadata. The sidebar keeps each bot's sessions separate from My Sessions, and Dashboard brings all bots and their sessions together. Users can name, reorder, and customize bot folders in the desktop; agent folder tools are limited to their verified bot. The port retains the upstream desktop layout and theme.

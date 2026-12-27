@@ -1,0 +1,97 @@
+@font-face {
+  font-family: "Commit Mono";
+  src: url("./CommitMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Geist;
+  src: url("./Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+body:has(.workspace-rail) {
+  color-scheme: dark;
+  /* Desktop shell's Mars appearance. */
+  --page: #1c1715;
+  --sidebar: #201a17;
+  --card: #241d1a;
+  --surface: #2b211d;
+  --selected: #362721;
+  --text: #f5e9e2;
+  --quiet: #bdaaa0;
+  --accent: #f3a580;
+  --edge: #554036;
+  --divider: #3b2e28;
+  --success: #a8ceaa;
+  --error: #f4a49a;
+  --button-hover: color-mix(in srgb, var(--accent) 88%, white);
+  --primary-text: #21150f;
+  --selection: var(--accent);
+  --selection-text: var(--primary-text);
+  --composer-background: var(--card);
+  --composer-ink: var(--text);
+  --composer-muted: var(--quiet);
+  --composer-edge: var(--edge);
+  --composer-radius: 14px;
+  --prompt-radius: 9px;
+  --radius: 8px;
+  --display: Inter, Geist, system-ui, sans-serif;
+  --body: var(--display);
+  --numeral: var(--display);
+  --mono: "Commit Mono", ui-monospace, monospace;
+  --display-weight: 550;
+  --body-weight: 400;
+  --numeral-weight: 600;
+  --mono-weight: 400;
+  --emphasis-weight: 600;
+  --space: clamp(12px, 3vw, 28px);
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light):has(
+    .workspace-rail
+  ) {
+  color-scheme: light dark;
+  --page: var(--vscode-editor-background);
+  --card: var(--vscode-sideBar-background);
+  --surface: var(--vscode-editor-background);
+  --text: var(--vscode-editor-foreground);
+  --accent: var(--vscode-textLink-foreground);
+  --edge: var(--vscode-contrastBorder);
+  --divider: var(--vscode-contrastBorder);
+  --quiet: var(--vscode-editor-foreground);
+  --success: var(--vscode-editor-foreground);
+  --error: var(--vscode-errorForeground);
+  --button-hover: var(--surface);
+  --primary-text: var(--text);
+  --selection: Highlight;
+  --selection-text: HighlightText;
+  --sidebar: var(--page);
+  --selected: var(--surface);
+}
+
+#app:has(.workspace-rail) {
+  --vscode-font-family: var(--body);
+  --vscode-editor-font-family: var(--mono);
+  --vscode-foreground: var(--text);
+  --vscode-descriptionForeground: var(--quiet);
+  --vscode-panel-border: var(--divider);
+  --vscode-focusBorder: var(--accent);
+  --vscode-button-background: var(--accent);
+  --vscode-button-foreground: var(--primary-text);
+  --vscode-button-hoverBackground: var(--button-hover);
+  --vscode-button-secondaryBackground: var(--surface);
+  --vscode-button-secondaryForeground: var(--text);
+  --vscode-button-secondaryHoverBackground: var(--selected);
+  --vscode-button-border: var(--divider);
+  --vscode-input-background: var(--card);
+  --vscode-input-foreground: var(--text);
+  --vscode-input-border: var(--edge);
+}
+
+:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  #app:has(.workspace-rail) {
+  --vscode-button-background: var(--surface);
+}
