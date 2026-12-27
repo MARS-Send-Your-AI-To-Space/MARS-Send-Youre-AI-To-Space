@@ -4025,53 +4025,22 @@ export async function createWorkbenchHost(
         instruction +=
           " The last run was interrupted. Check saved progress first. Do not repeat completed actions or retry any action whose outcome is uncertain; ask for guidance instead.";
       const steeringEventIds: string[] = [];
-      let remainingCapacity = Infinity;
-      if (replayInitial && queued.length) {
-        const fallbackIds = savedLaunch.fallback_model_ids?.filter((id) =>
-          options.registry.routes.default?.includes(id),
-        );
-        const needsTools =
-          task.created_by_kind === "bot" ||
-          toolsRequired(
-            savedLaunch.approvals,
-            Boolean(savedLaunch.collaboration),
-          );
-        let model = selectModel(savedLaunch.model_id, needsTools, fallbackIds);
-        for (const id of fallbackIds ?? []) {
-          const fallback = options.registry.getModel(id);
+      const appendSteering = (remainingCapacity: number) => {
+        for (const [eventId, text] of queued) {
+          const addition = `${steeringEventIds.length ? "\n\n" : "\n\nQueued steering instructions:\n"}${text}`;
           if (
-            fallback?.pricing.free &&
-            (!needsTools || fallback.capabilities.tools) &&
-            !options.registry.unavailableReason(fallback.providerId) &&
-            fallback.capabilities.contextWindow >
-              model.capabilities.contextWindow
+            instruction.length + addition.length >
+            MAX_RUNTIME_INSTRUCTION_LENGTH
           )
-            model = fallback;
+            break;
+          const bytes = Buffer.byteLength(JSON.stringify(addition)) - 2;
+          if (bytes > remainingCapacity) break;
+          remainingCapacity -= bytes;
+          instruction += addition;
+          steeringEventIds.push(eventId);
         }
-        remainingCapacity = optionalInstructionCapacity({
-          model,
-          budget: runtimeTask(task, savedLaunch.collaboration).budget,
-          ...launchSurface(
-            savedLaunch.approvals,
-            instruction,
-            Boolean(savedLaunch.collaboration?.delegation),
-          ),
-          botSessions: model.capabilities.tools,
-        });
-      }
-      for (const [eventId, text] of queued) {
-        const addition = `${steeringEventIds.length ? "\n\n" : "\n\nQueued steering instructions:\n"}${text}`;
-        if (
-          instruction.length + addition.length >
-          MAX_RUNTIME_INSTRUCTION_LENGTH
-        )
-          break;
-        const bytes = Buffer.byteLength(JSON.stringify(addition)) - 2;
-        if (bytes > remainingCapacity) break;
-        remainingCapacity -= bytes;
-        instruction += addition;
-        steeringEventIds.push(eventId);
-      }
+      };
+      if (!replayInitial) appendSteering(Infinity);
       if (queued.length && !steeringEventIds.length && !replayInitial)
         throw new WorkbenchError("too_large");
       const launch = await rerouteResume(
@@ -4094,6 +4063,33 @@ export async function createWorkbenchHost(
           toolsRequired(launch.approvals, Boolean(launch.collaboration)),
         fallbackModelIds,
       );
+      // Rebind a rolled-back specialist before sizing optional replay guidance.
+      if (replayInitial && queued.length) {
+        let model = resumeModel;
+        for (const id of fallbackModelIds ?? []) {
+          const fallback = options.registry.getModel(id);
+          if (
+            fallback?.pricing.free &&
+            (!resumeModel.capabilities.tools || fallback.capabilities.tools) &&
+            !options.registry.unavailableReason(fallback.providerId) &&
+            fallback.capabilities.contextWindow >
+              model.capabilities.contextWindow
+          )
+            model = fallback;
+        }
+        appendSteering(
+          optionalInstructionCapacity({
+            model,
+            budget: runtimeTask(task, launch.collaboration).budget,
+            ...launchSurface(
+              launch.approvals,
+              instruction,
+              Boolean(launch.collaboration?.delegation),
+            ),
+            botSessions: resumeModel.capabilities.tools,
+          }),
+        );
+      }
       const workspace = await options.workspace.reopen(context, taskId);
       if (
         workspace.workspace_id !== launch.workspace.workspace_id ||
