@@ -971,8 +971,7 @@ export async function createWorkbenchHost(
           // Selection alone does not dispatch old steering. Recovery may
           // return an uncertainty pause without ever prompting the agent.
           awaitingGuidance =
-            dispatchedThrough != null &&
-            preRecoveryIds.has(dispatchedThrough);
+            dispatchedThrough != null && preRecoveryIds.has(dispatchedThrough);
         }
         if (payload.change === "recovered") {
           // The interrupted batch may already have caused effects. Quarantine it,
@@ -4026,6 +4025,22 @@ export async function createWorkbenchHost(
         instruction +=
           " The last run was interrupted. Check saved progress first. Do not repeat completed actions or retry any action whose outcome is uncertain; ask for guidance instead.";
       const steeringEventIds: string[] = [];
+      let remainingCapacity = Infinity;
+      if (replayInitial && queued.length) {
+        const model = options.registry.getModel(savedLaunch.model_id);
+        remainingCapacity = model
+          ? optionalInstructionCapacity({
+              model,
+              budget: runtimeTask(task, savedLaunch.collaboration).budget,
+              ...launchSurface(
+                savedLaunch.approvals,
+                instruction,
+                Boolean(savedLaunch.collaboration?.delegation),
+              ),
+              botSessions: model.capabilities.tools,
+            })
+          : 0;
+      }
       for (const [eventId, text] of queued) {
         const addition = `${steeringEventIds.length ? "\n\n" : "\n\nQueued steering instructions:\n"}${text}`;
         if (
@@ -4033,6 +4048,9 @@ export async function createWorkbenchHost(
           MAX_RUNTIME_INSTRUCTION_LENGTH
         )
           break;
+        const bytes = Buffer.byteLength(JSON.stringify(addition)) - 2;
+        if (bytes > remainingCapacity) break;
+        remainingCapacity -= bytes;
         instruction += addition;
         steeringEventIds.push(eventId);
       }

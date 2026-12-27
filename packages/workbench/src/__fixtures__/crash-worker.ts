@@ -23,6 +23,7 @@ const repairDeadline = phase === "resume-repair-deadline";
 const resume = [
   "resume",
   "resume-before-prompt",
+  "replay-small",
   "resume-repair",
   "resume-repair-deadline",
   "confirm",
@@ -217,6 +218,11 @@ const api = await createWorkbenchHost({
     return {
       ...runtime,
       async run(instruction) {
+        if (phase === "replay-small") {
+          assert.match(instruction, /Write two files/);
+          assert.doesNotMatch(instruction, /deferred guidance/);
+          crash();
+        }
         if (phase === "before-prompt") crash();
         const outcome = await runtime.run(instruction);
         if (
@@ -237,6 +243,8 @@ const api = await createWorkbenchHost({
 if (phase === "reopen") {
   assert.equal((await api.inspect(context(), "task")).status, "completed");
 } else if (resume) {
+  if (phase === "replay-small")
+    await api.steer(context(), "task", "deferred guidance".padEnd(16000, '"'));
   if (phase === "resume-before-prompt")
     await api.steer(context(), "task", "Use the smallest change.");
   if (phase === "queued" || phase === "queued-after") {

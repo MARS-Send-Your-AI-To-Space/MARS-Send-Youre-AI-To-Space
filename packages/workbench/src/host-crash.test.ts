@@ -89,6 +89,24 @@ test(
   30_000,
 );
 
+test(
+  "a second crash retains steering that exceeds the frozen launch model window",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      const path = join(root, ".mars", "models.json");
+      const models = await readFile(path, "utf8");
+      await writeFile(path, models.replace("524288", "24576"));
+      await worker(root, "replay-small", true);
+      await writeFile(path, models);
+      await worker(root, "resume");
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("deferred guidance");
+    }),
+  30000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
