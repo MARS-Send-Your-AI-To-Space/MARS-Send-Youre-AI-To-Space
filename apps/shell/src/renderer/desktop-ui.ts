@@ -314,6 +314,7 @@ export function createDesktopUI(host: DesktopHost) {
     root as unknown as ShellElement,
     render,
     () => navigate("home"),
+    { deliveryPollIntervalMs: 2_000 },
   );
   const ide = host.marsIde && createIdeController(shellDoc, host.marsIde);
   const knowledge: KnowledgeViewState = { query: "", kind: "all" };
