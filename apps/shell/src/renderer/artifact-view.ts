@@ -286,7 +286,7 @@ export function renderTaskArtifact(
             { class: "muted" },
             "SHA-256 verified · untrusted content",
           ),
-          preview(doc, language, content),
+          preview(doc, language, content.replace(/^\uFEFF/, "")),
           disclosure(
             doc,
             "task-artifact-source",

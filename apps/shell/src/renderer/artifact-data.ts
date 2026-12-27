@@ -17,11 +17,17 @@ export function textLike(mediaType: string): boolean {
   return media.startsWith("text/") || TEXT_MEDIA_TYPES.has(media);
 }
 
-export function decodeBase64Utf8(dataBase64: string): string {
+export function decodeBase64Utf8(
+  dataBase64: string,
+  { preserveBOM = false } = {},
+): string {
   const bytes = Uint8Array.from(atob(dataBase64), (character) =>
     character.charCodeAt(0),
   );
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  return new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: preserveBOM,
+  }).decode(bytes);
 }
 
 export async function loadTaskArtifact(
@@ -48,7 +54,9 @@ export async function loadTaskArtifact(
       return {
         ref,
         status: "verified",
-        content: decodeBase64Utf8(fetched.result.data_base64),
+        content: decodeBase64Utf8(fetched.result.data_base64, {
+          preserveBOM: true,
+        }),
       };
     } catch {
       return {

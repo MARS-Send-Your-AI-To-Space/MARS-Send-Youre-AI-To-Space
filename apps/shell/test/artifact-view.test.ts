@@ -114,8 +114,8 @@ test("task details preview Markdown and JSON from a real workspace collection", 
   const { provider, workspace, artifacts } = fixture;
   try {
     for (const [path, text] of [
-      ["notes.md", "# Results\n"],
-      ["report.json", '{"passed":3}'],
+      ["notes.md", "\uFEFF# Results\n"],
+      ["report.json", '\uFEFF{"passed":3}'],
     ] as const) {
       const input = await artifacts.put(
         context,
@@ -146,6 +146,13 @@ test("task details preview Markdown and JSON from a real workspace collection", 
         new MiniDocument(),
         view,
       ) as MiniElement;
+      const source = findAll(
+        article,
+        (el) => el.getAttribute("class") === "untrusted-text",
+      )[0];
+      expect(new TextEncoder().encode(source?.textContent)).toEqual(
+        await artifacts.get(context, ref),
+      );
       previews.push(
         findAll(
           article,
