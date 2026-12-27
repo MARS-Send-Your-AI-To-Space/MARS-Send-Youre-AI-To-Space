@@ -22,7 +22,6 @@ const collectedTextTypes = new Map([
   [".md", "text/markdown; charset=utf-8"],
   [".markdown", "text/markdown; charset=utf-8"],
   [".json", "application/json"],
-  [".txt", "text/plain; charset=utf-8"],
 ]);
 
 export function collectedFileMediaType(path: string, data: Uint8Array): string {

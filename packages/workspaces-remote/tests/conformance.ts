@@ -524,6 +524,7 @@ export function defineProviderConformance(
         await writeText(fx, ws, "binary.json", "a\0b");
         await writeText(fx, ws, "docs/report.JSON", '{"ok":true}');
         await writeText(fx, ws, "unknown.bin", "hello");
+        await writeText(fx, ws, "output.txt", "not the task answer");
         const invalid = await fx.artifacts.put(
           context,
           new Uint8Array([255]),
@@ -537,6 +538,7 @@ export function defineProviderConformance(
           "text/markdown; charset=utf-8",
           "application/octet-stream",
           "application/json",
+          "application/octet-stream",
           "application/octet-stream",
           "application/octet-stream",
         ]);
