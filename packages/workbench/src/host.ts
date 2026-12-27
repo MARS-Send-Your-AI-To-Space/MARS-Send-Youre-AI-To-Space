@@ -4081,7 +4081,11 @@ export async function createWorkbenchHost(
         appendSteering(
           replayInstructionCapacity({
             model,
-            committed: await options.store.budgetCommitted?.(context, taskId),
+            committed: await options.store.budgetCommitted?.(
+              context,
+              taskId,
+              launch.collaboration ? DELEGATION_HOLD : undefined,
+            ),
             budget: runtimeTask(task, launch.collaboration).budget,
             ...launchSurface(
               launch.approvals,
