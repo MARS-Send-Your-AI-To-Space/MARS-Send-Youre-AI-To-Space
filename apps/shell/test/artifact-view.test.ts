@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import {
+  context,
+  makeFixture,
+} from "../../../packages/workspaces/tests/helpers";
 import { StreamRenderer } from "../src/gen-ui/StreamRenderer";
+import { loadTaskArtifact } from "../src/renderer/artifact-data";
 import {
   chatArtifact,
   renderArtifactCard,
@@ -101,6 +106,56 @@ test("fenced snippets remove only the opening fence's indentation", () => {
     });
     stream.append(source, true);
     expect(snippets).toEqual([expected]);
+  }
+});
+
+test("task details preview Markdown and JSON from a real workspace collection", async () => {
+  const fixture = await makeFixture({ git: false });
+  const { provider, workspace, artifacts } = fixture;
+  try {
+    for (const [path, text] of [
+      ["notes.md", "# Results\n"],
+      ["report.json", '{"passed":3}'],
+    ] as const) {
+      const input = await artifacts.put(
+        context,
+        new TextEncoder().encode(text),
+        "application/octet-stream",
+      );
+      await provider.write(context, workspace, path, input);
+    }
+    const current = await provider.inspect(context, workspace.workspace_id);
+    const [, ...files] = await provider.collect(context, current);
+    const previews = [];
+    for (const ref of files) {
+      const view = await loadTaskArtifact(
+        async ({ artifact }) => ({
+          ok: true,
+          result: {
+            media_type: artifact.media_type,
+            data_base64: Buffer.from(
+              await artifacts.get(context, artifact),
+            ).toString("base64"),
+          },
+        }),
+        "task-test",
+        ref,
+      );
+      expect(view.status).toBe("verified");
+      const article = renderTaskArtifact(
+        new MiniDocument(),
+        view,
+      ) as MiniElement;
+      previews.push(
+        findAll(
+          article,
+          (el) => el.tagName === "H1" || el.tagName === "CODE",
+        )[0]?.textContent?.trim(),
+      );
+    }
+    expect(previews).toEqual(["Results", '{\n  "passed": 3\n}']);
+  } finally {
+    await fixture.close();
   }
 });
 
