@@ -862,6 +862,7 @@ export interface RuntimeSessionOptions {
   approvals: { read: boolean; write: boolean; execute: boolean };
   tools: RuntimeTools;
   mcp?: RuntimeMcp;
+  onMcpSchemaBytes?(bytes: number): void;
   recall?(query: string): Promise<string>;
   collaboration?: RuntimeCollaboration;
   botSessions?: RuntimeBotSessions;
@@ -1317,9 +1318,23 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         scope: task.scope,
         request_id: task.task_id,
       };
-      customTools.push(
-        ...(await admittedMcpTools(deps, mcp, context, controller.signal)),
+      const admitted = await admittedMcpTools(
+        deps,
+        mcp,
+        context,
+        controller.signal,
       );
+      customTools.push(...admitted);
+      if (options.onMcpSchemaBytes) {
+        const request = toChatRequest({
+          messages: [],
+          tools: admitted as never,
+        });
+        options.onMcpSchemaBytes(
+          Buffer.byteLength(JSON.stringify(request)) -
+            Buffer.byteLength(JSON.stringify({ messages: [] })),
+        );
+      }
     }
     const model = models.find(providerId, binding.model_id);
     if (!model)

@@ -4,7 +4,7 @@ import { appendFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { applyPatch } from "@mars/codex-tools";
 import type { RequestContext } from "@mars/contracts";
-import { openRuntimeSession } from "@mars/execution";
+import { openRuntimeSession, type RuntimeMcp } from "@mars/execution";
 import { loadModelRegistry } from "@mars/providers";
 import { createTaskStore } from "@mars/tasks";
 import { createLocalWorkspaceProvider } from "@mars/workspaces";
@@ -25,6 +25,7 @@ const resume = [
   "resume-before-prompt",
   "race-reopen",
   "replay-small",
+  "replay-mcp",
   "replay-fallback",
   "resume-repair",
   "resume-repair-deadline",
@@ -76,7 +77,33 @@ const workspace = await createLocalWorkspaceProvider({
 const crash = () => process.kill(process.pid, "SIGKILL");
 const done = Promise.withResolvers<void>();
 let requests = 0;
+const replayMcp: RuntimeMcp = async () => {
+  const tools = Array.from({ length: Number(queueLength) }, (_, i) => ({
+    name: "lookup_" + i,
+    inputSchema: { type: "object", properties: { query: { type: "string" } } },
+  }));
+  return {
+    listServerIds: async () => ["fixture"],
+    loader: {
+      closeAll: async () => {},
+      admitServers: async () => [
+        {
+          server_id: "fixture",
+          status: "fulfilled",
+          value: {
+            descriptor: { tools },
+            permissions: tools.map(({ name }) => ({
+              capability: "tool.invoke",
+              resource: name,
+            })),
+          },
+        },
+      ],
+    } as unknown as Awaited<ReturnType<RuntimeMcp>>["loader"],
+  };
+};
 const api = await createWorkbenchHost({
+  ...(phase === "replay-mcp" ? { mcp: replayMcp } : {}),
   scope,
   workspaceLabel: "offline",
   canExecute: true,
@@ -221,14 +248,14 @@ const api = await createWorkbenchHost({
     });
     return {
       ...runtime,
-      async run(instruction) {
+      async run(instruction, repair) {
         if (phase === "replay-small") {
           assert.match(instruction, /Write two files/);
           assert.doesNotMatch(instruction, /deferred guidance/);
           crash();
         }
         if (phase === "before-prompt" || phase === "race-reopen") crash();
-        const outcome = await runtime.run(instruction);
+        const outcome = await runtime.run(instruction, repair);
         if (
           (phase === "final" || phase === "final-repair") &&
           outcome.status === "completed"
@@ -247,7 +274,11 @@ const api = await createWorkbenchHost({
 if (phase === "reopen") {
   assert.equal((await api.inspect(context(), "task")).status, "completed");
 } else if (resume) {
-  if (phase === "replay-small" || phase === "replay-fallback")
+  if (
+    phase === "replay-small" ||
+    phase === "replay-fallback" ||
+    phase === "replay-mcp"
+  )
     await api.steer(context(), "task", "deferred guidance".padEnd(16000, '"'));
   if (phase === "resume-before-prompt")
     await api.steer(context(), "task", "Use the smallest change.");

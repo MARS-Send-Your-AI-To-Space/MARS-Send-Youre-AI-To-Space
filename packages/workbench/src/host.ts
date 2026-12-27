@@ -987,6 +987,14 @@ export async function createWorkbenchHost(
           dispatchedThrough = undefined;
         }
       }
+      if (
+        event.producer === WORKBENCH_PRODUCER &&
+        payload.operation === "replay.steering" &&
+        typeof payload.steering_through === "string"
+      ) {
+        dispatchedThrough = payload.steering_through;
+        awaitingGuidance = preRecoveryIds.has(payload.steering_through);
+      }
       const steering = z
         .object({
           change: z.literal("steered"),
@@ -4065,6 +4073,7 @@ export async function createWorkbenchHost(
         fallbackModelIds,
       );
       // Rebind a rolled-back specialist before sizing optional replay guidance.
+      let mcpReplayCapacity: number | undefined;
       if (replayInitial && queued.length) {
         let model = resumeModel;
         for (const id of fallbackModelIds ?? []) {
@@ -4078,23 +4087,26 @@ export async function createWorkbenchHost(
           )
             model = fallback;
         }
-        appendSteering(
-          replayInstructionCapacity({
-            model,
-            committed: await options.store.budgetCommitted?.(
-              context,
-              taskId,
-              launch.collaboration ? DELEGATION_HOLD : undefined,
-            ),
-            budget: runtimeTask(task, launch.collaboration).budget,
-            ...launchSurface(
-              launch.approvals,
-              instruction,
-              Boolean(launch.collaboration?.delegation),
-            ),
-            botSessions: resumeModel.capabilities.tools,
-          }),
-        );
+        const capacity = replayInstructionCapacity({
+          model,
+          committed: await options.store.budgetCommitted?.(
+            context,
+            taskId,
+            launch.collaboration ? DELEGATION_HOLD : undefined,
+          ),
+          budget: runtimeTask(task, launch.collaboration).budget,
+          ...launchSurface(
+            launch.approvals,
+            instruction,
+            Boolean(launch.collaboration?.delegation),
+          ),
+          botSessions: resumeModel.capabilities.tools,
+        });
+        // Dynamic schemas are only known after admission. Keep a null cursor
+        // until the runtime has selected the batch that actually fits.
+        if (options.mcp && resumeModel.capabilities.tools)
+          mcpReplayCapacity = capacity;
+        else appendSteering(capacity);
       }
       const workspace = await options.workspace.reopen(context, taskId);
       if (
@@ -4137,6 +4149,13 @@ export async function createWorkbenchHost(
         );
         runtime = await runtimeFactory({
           redactOutput: clean,
+          ...(mcpReplayCapacity !== undefined
+            ? {
+                onMcpSchemaBytes(bytes: number) {
+                  appendSteering((mcpReplayCapacity ?? 0) - bytes);
+                },
+              }
+            : {}),
           ...(options.mcp ? { mcp: options.mcp } : {}),
           ...foregroundBudget(context, running.task_id),
           ...editFormat,
@@ -4221,6 +4240,19 @@ export async function createWorkbenchHost(
           ...launch,
           edit_format: runtime.editFormat,
         });
+        if (mcpReplayCapacity !== undefined && steeringEventIds.length) {
+          await options.store.appendEvent(
+            context,
+            taskId,
+            workbenchEvent(
+              {
+                operation: "replay.steering",
+                steering_through: steeringEventIds.at(-1),
+              },
+              runtime.sessionId,
+            ),
+          );
+        }
         await recordEditFormat(taskId, runtime);
         run(
           running,

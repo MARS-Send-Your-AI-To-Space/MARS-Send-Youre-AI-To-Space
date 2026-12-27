@@ -107,6 +107,25 @@ test(
   30000,
 );
 
+test("replay counts admitted MCP schemas before selecting queued guidance", async () => {
+  for (const count of [1, 60]) {
+    await withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      const path = join(root, ".mars", "models.json");
+      await writeFile(
+        path,
+        (await readFile(path, "utf8")).replace("524288", "49000"),
+      );
+      await worker(root, "replay-mcp", false, count);
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("mars_mcp_lookup");
+      expect(history.includes("deferred guidance")).toBe(count === 1);
+      if (count > 1) expect(await read("status")).toBe("paused");
+    });
+  }
+}, 30000);
+
 test(
   "replay keeps guidance when a frozen free fallback has room",
   () =>
