@@ -1636,7 +1636,7 @@ export async function createWorkbenchHost(
               const next = nextVerificationRepair(seen, repair.signature);
               if (next.decision === "repair") {
                 stage = "run";
-                raw = await runtime.run(repair.prompt);
+                raw = await runtime.run(repair.prompt, true);
                 const admissionFailed =
                   raw.failure_code === "budget_exhausted" ||
                   (raw.failure_code === "deadline_exceeded" &&

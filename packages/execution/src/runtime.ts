@@ -1143,6 +1143,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     await manager.ensureOnDisk();
     await manager.flush();
   };
+  let repairPending = false;
   let modelFailure: ModelFailureCode | undefined;
   const bridge = createModelBridge({
     registry: options.registry,
@@ -1171,7 +1172,16 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     },
     budget: task.budget,
     ledger,
-    persistLedger,
+    persistLedger: async (value) => {
+      if (repairPending) {
+        manager.appendCustomEntry(
+          "mars.run",
+          options.resume?.steeringIds ?? [],
+        );
+        repairPending = false;
+      }
+      await persistLedger(value);
+    },
     ...(options.sharedBudget ? { sharedBudget: options.sharedBudget } : {}),
     signal: controller.signal,
     onFailure: (code) => {
@@ -1533,7 +1543,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ],
       });
     },
-    async run(instruction: string): Promise<RuntimeOutcome> {
+    async run(instruction: string, repair = false): Promise<RuntimeOutcome> {
       if (disposed || running || controller.signal.aborted)
         throw new Error("Runtime is stopped or already running.");
       if (
@@ -1568,7 +1578,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             };
           }
         }
-        const restored = checkpoints.begin();
+        repairPending = repair;
+        const restored = checkpoints.begin(repair);
         if (restored) return { ...restored, usage: { ...ledger } };
         if (!session) throw new Error("Execution runtime is unavailable.");
         await session.prompt(instruction);

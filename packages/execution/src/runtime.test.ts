@@ -2143,6 +2143,37 @@ test("a run never outlives the task's fixed deadline, even when resumed", async 
   }
 }, 30000);
 
+test("a crash after a refused repair restores the last funded answer", async () => {
+  const f = await fixture();
+  try {
+    let refused = false;
+    const first = await f.open({
+      sharedBudget: {
+        reserve: async () => {
+          if (refused) throw new Error("full");
+        },
+        record: async () => {},
+      },
+      fetch: async () => sse({ content: "Saved answer" }),
+    });
+    const result = await first.run("First task");
+    refused = true;
+    expect(await first.run("Try repair", true)).toMatchObject({
+      failure_code: "budget_exhausted",
+    });
+    await first.dispose();
+    const recovered = await f.open({
+      sessionFile: first.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      fetch: async () => sse({ content: "Unexpected" }),
+    });
+    expect(await recovered.run("Resume")).toEqual(result);
+    await recovered.dispose();
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
 test("a reviewed crash can publish a saved answer after the deadline but cannot run another turn", async () => {
   const f = await fixture();
   try {
