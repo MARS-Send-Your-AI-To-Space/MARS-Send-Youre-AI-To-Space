@@ -938,7 +938,7 @@ export async function createWorkbenchHost(
       }
       return pending;
     };
-    let dispatchedThrough: string | undefined;
+    let dispatchedThrough: string | null | undefined;
     let lastCheckpoint: string | undefined;
     let input = 0;
     let output = 0;
@@ -971,13 +971,13 @@ export async function createWorkbenchHost(
           // Selection alone does not dispatch old steering. Recovery may
           // return an uncertainty pause without ever prompting the agent.
           awaitingGuidance =
-            dispatchedThrough !== undefined &&
+            dispatchedThrough != null &&
             preRecoveryIds.has(dispatchedThrough);
         }
         if (payload.change === "recovered") {
           // The interrupted batch may already have caused effects. Quarantine it,
           // but keep later, undispatched batches. Legacy runs lack a boundary.
-          if (!awaitingGuidance) {
+          if (!awaitingGuidance && dispatchedThrough !== null) {
             for (const id of queued.keys()) {
               queued.delete(id);
               if (id === dispatchedThrough) break;
