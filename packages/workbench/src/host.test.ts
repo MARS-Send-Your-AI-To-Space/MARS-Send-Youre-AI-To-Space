@@ -7944,7 +7944,7 @@ test("a protected host check binds its verdict to the exact patch bytes; a faili
   expect(storedDiagnostics).toHaveLength(2);
   expect(storedDiagnostics[0]).toMatchObject({
     run_id: failed.records[0]?.run_id,
-    feedback: required(f.sessions[1]).instructions[1],
+    feedback: expect.stringContaining("Host check sum-test exited 1"),
   });
   expect(JSON.stringify(storedDiagnostics)).not.toContain(f.root);
   expect(failed.state).toBe("failed");

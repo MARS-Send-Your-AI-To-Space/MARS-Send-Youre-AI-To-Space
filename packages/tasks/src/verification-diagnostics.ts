@@ -218,6 +218,7 @@ function normalizeFallback(output: string): string {
 
 export function formatVerificationFeedback(failures: readonly Failure[]): {
   prompt: string;
+  repairPrompt: string;
   signature: string;
 } {
   const entries = failures.map(({ check, reason, output }) => {
@@ -263,7 +264,20 @@ export function formatVerificationFeedback(failures: readonly Failure[]): {
     }
     prompt += `\n${line}`;
   }
-  return { prompt: wasOmitted ? prompt + omitted : prompt, signature };
+  // Check output is controlled by the candidate. Only a closed vocabulary
+  // belongs in a user turn; keep the free-form evidence for human review.
+  const kinds = new Set(
+    entries.flatMap(({ diagnostics }) => diagnostics.map(({ kind }) => kind)),
+  );
+  const repairPrompt =
+    "Host verification found failures" +
+    (kinds.size ? " (" + [...kinds].join(", ") + ")" : "") +
+    ". Review the original task and fix the implementation. Do not modify protected tests or check configuration.";
+  return {
+    prompt: wasOmitted ? prompt + omitted : prompt,
+    signature,
+    repairPrompt,
+  };
 }
 
 export function nextVerificationRepair(

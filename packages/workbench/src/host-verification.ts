@@ -202,7 +202,7 @@ export async function verifyCandidate(
   },
 ): Promise<{
   record: VerificationEvidenceRecord;
-  repair?: ReturnType<typeof formatVerificationFeedback>;
+  repair?: { prompt: string; signature: string };
 } | null> {
   const context = internalContext(host.scope);
   const signal = expected?.signal;
@@ -439,7 +439,10 @@ export async function verifyCandidate(
     [...failedOutput.values()].some(hasPromptInjection)
   )
     return saved;
-  return { ...saved, repair: { ...feedback, prompt } };
+  return {
+    ...saved,
+    repair: { signature: feedback.signature, prompt: feedback.repairPrompt },
+  };
 }
 
 async function runFileContentCheck(
