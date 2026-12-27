@@ -2120,7 +2120,7 @@ test("all four adapter paths report usage only for non-negative integer token co
                 `event: message_delta\ndata: ${JSON.stringify({
                   type: "message_delta",
                   delta: { stop_reason: "end_turn" },
-                  usage: { output_tokens: output },
+                  usage: { input_tokens: null, output_tokens: output },
                 })}\n\n`,
                 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
               ])

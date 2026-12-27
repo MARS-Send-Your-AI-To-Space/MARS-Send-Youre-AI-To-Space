@@ -281,7 +281,7 @@ export function createAnthropicAdapter(
             if (typeof message.model === "string")
               responseModel = message.model;
             const usage = asObject(message.usage);
-            if ("input_tokens" in usage)
+            if (usage.input_tokens != null)
               inputTokens = tokenCount(usage.input_tokens);
             cacheReadTokens = cacheReadCount(usage) ?? cacheReadTokens;
             cacheWriteTokens = cacheWriteCount(usage) ?? cacheWriteTokens;
@@ -330,7 +330,7 @@ export function createAnthropicAdapter(
             if (typeof delta.stop_reason === "string")
               finishReason = delta.stop_reason;
             const usage = asObject(payload.usage);
-            if ("input_tokens" in usage)
+            if (usage.input_tokens != null)
               inputTokens = tokenCount(usage.input_tokens);
             if ("output_tokens" in usage)
               outputTokens = tokenCount(usage.output_tokens);
