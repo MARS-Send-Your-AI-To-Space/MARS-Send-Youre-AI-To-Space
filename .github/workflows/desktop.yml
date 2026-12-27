@@ -233,7 +233,7 @@ jobs:
   release:
     name: Publish desktop installers
     needs: [source, package, cloud-test]
-    if: needs.source.outputs.tag != '' && github.repository == 'tanaypatel917-lab/MARS-Send-Youre-AI-To-Space'
+    if: needs.source.outputs.tag != '' && github.repository == 'MARS-Send-Your-AI-To-Space/MARS-Send-Youre-AI-To-Space'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
