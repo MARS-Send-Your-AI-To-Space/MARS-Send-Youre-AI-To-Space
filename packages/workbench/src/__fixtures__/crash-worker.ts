@@ -23,6 +23,7 @@ const repairDeadline = phase === "resume-repair-deadline";
 const resume = [
   "resume",
   "resume-before-prompt",
+  "race-reopen",
   "replay-small",
   "replay-fallback",
   "resume-repair",
@@ -102,6 +103,8 @@ const api = await createWorkbenchHost({
     },
     cwd: workspace.workspacePath,
     async reopen(ctx, id) {
+      if (phase === "race-reopen")
+        await store.steer(context(), id, "Saved during workspace reopen");
       const ref = await workspace.discover(ctx, id);
       if (!ref) throw new Error("Lost workspace");
       return ref;
@@ -224,7 +227,7 @@ const api = await createWorkbenchHost({
           assert.doesNotMatch(instruction, /deferred guidance/);
           crash();
         }
-        if (phase === "before-prompt") crash();
+        if (phase === "before-prompt" || phase === "race-reopen") crash();
         const outcome = await runtime.run(instruction);
         if (
           (phase === "final" || phase === "final-repair") &&

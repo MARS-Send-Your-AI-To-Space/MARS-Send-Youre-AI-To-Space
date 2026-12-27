@@ -2684,7 +2684,7 @@ test.each(["specialist", "baseline", "manual"])(
   },
 );
 
-test("step routing resumes a specialist rolled back mid-task on its base fallback", async () => {
+async function launchRollbackSpecialist() {
   const f = await fixture();
   const routed = await f.routedRegistry();
   const specialists = new MemoryArtifacts();
@@ -2722,11 +2722,12 @@ test("step routing resumes a specialist rolled back mid-task on its base fallbac
   });
   await registry.registerSpecialist(context(), next.registration);
   await registry.promote(context(), "specialist-1", "2", "1");
-  const api = await f.makeHost(routed, undefined, undefined, {
+  const routing = {
     router: registry,
     steps: new SpecialistTaskRouter(registry),
     domain: "coding/mechanical-edit",
-  });
+  };
+  const api = await f.makeHost(routed, undefined, undefined, routing);
   const input = task();
   await api.create(context(), {
     ...input,
@@ -2742,6 +2743,43 @@ test("step routing resumes a specialist rolled back mid-task on its base fallbac
   expect((await api.inspect(context(), "task")).specialist_revision).toBe(
     "specialist:specialist-1@2",
   );
+  return { f, api, registry, routing, session };
+}
+
+test("reviewed pre-prompt replay sizes queued guidance after a retired specialist rebinds", async () => {
+  const { f, api, registry, routing, session } =
+    await launchRollbackSpecialist();
+  await writeFile(
+    join(session.options.stateDir, "session.jsonl"),
+    JSON.stringify({ type: "session", id: "upstream" }) + "\n",
+    { mode: 0o600 },
+  );
+  await f.interrupt();
+  session.finish("cancelled");
+  await session.disposed;
+  await api.close();
+  await registry.rollback(context(), "specialist-1", "2");
+  expect(f.registry.getModel("fixture/specialist")).toBeUndefined();
+  const replacement = await f.makeHost(
+    f.registry,
+    undefined,
+    undefined,
+    routing,
+  );
+  await replacement.steer(context(), "task", "Use the smallest change.");
+  const paused = await replacement.inspect(context(), "task");
+  await replacement.resume(context(), "task", paused.revision, true);
+  const resumed = required(f.sessions[1]);
+  expect(resumed.options.modelId).toBe("fixture/free");
+  expect(resumed.instructions[0]).toContain("Acceptance criteria:");
+  expect(resumed.instructions[0]).toContain("Use the smallest change.");
+  resumed.finish("completed");
+  await resumed.disposed;
+  await replacement.close();
+});
+
+test("step routing resumes a specialist rolled back mid-task on its base fallback", async () => {
+  const { f, api, registry, session } = await launchRollbackSpecialist();
   session.finish("paused");
   await session.disposed;
 

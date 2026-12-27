@@ -130,6 +130,18 @@ test(
   30000,
 );
 
+test(
+  "ordinary resume preserves steering saved during reopen across a pre-prompt crash",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      await worker(root, "race-reopen", true);
+      await worker(root, "resume");
+      expect(await read("history")).toContain("Saved during workspace reopen");
+    }),
+  30000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
