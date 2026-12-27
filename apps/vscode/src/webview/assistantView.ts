@@ -66,11 +66,9 @@ function quickStarts(): HTMLElement {
         }
       });
       suggestion.className = "suggestion";
-      const number = h("span", { class: "suggestion-number" }, `0${index + 1}`);
       const arrow = h("span", { class: "suggestion-arrow" }, "↗");
-      number.setAttribute("aria-hidden", "true");
       arrow.setAttribute("aria-hidden", "true");
-      suggestion.replaceChildren(number, document.createTextNode(title), arrow);
+      suggestion.replaceChildren(document.createTextNode(title), arrow);
       return suggestion;
     }),
   );

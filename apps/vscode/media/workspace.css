@@ -6,8 +6,8 @@ body:has(.workspace-rail) {
 
 #app:has(.workspace-rail) {
   display: grid;
-  grid-template-columns: clamp(156px, 23%, 246px) minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-columns: clamp(180px, 22%, 224px) minmax(0, 1fr);
+  height: 100vh;
   color: var(--text);
   background: var(--page);
   font: var(--body-weight) 13px / 1.45 var(--body);
@@ -38,57 +38,27 @@ body:has(.workspace-rail) {
   align-self: start;
   min-width: 0;
   height: 100vh;
-  padding: clamp(14px, 2.2vw, 30px) clamp(10px, 1.6vw, 20px) 18px;
+  padding: 12px;
   overflow: auto;
-  color: var(--paper-ink);
-  background: var(--paper);
-  border-right: 1px solid var(--paper-edge);
-  color-scheme: var(--paper-scheme);
+  background: var(--sidebar);
+  border-right: 1px solid var(--divider);
 }
 
 .workspace-identity {
-  margin-bottom: clamp(15px, 3vw, 34px);
-  padding-bottom: 15px;
-  border-bottom: 1px solid var(--paper-edge);
-}
-
-.workspace-wordmark {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
+  padding: 4px 8px 16px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
 }
 
 .workspace-brand-orbit {
-  position: relative;
-  flex: 0 0 clamp(15px, 1.8vw, 26px);
-  aspect-ratio: 1;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  transform: rotate(-30deg);
-}
-
-.workspace-brand-orbit::after {
-  position: absolute;
-  inset: 28% -24%;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-  content: "";
-}
-
-.workspace-brand {
-  margin: 0;
-  font-size: clamp(26px, 4.1vw, 46px);
-  font-family: var(--display);
-  font-weight: var(--display-weight);
-  line-height: 1;
-  letter-spacing: -0.065em;
-}
-
-.workspace-tagline {
-  margin: 10px 0 0;
-  color: var(--paper-quiet);
-  font: var(--mono-weight) 8px / 1.5 var(--mono);
-  letter-spacing: 0.09em;
+  width: 26px;
+  height: 26px;
+  background: var(--accent);
+  mask: url("./mars.svg") center / contain no-repeat;
 }
 
 .workspace-nav,
@@ -105,8 +75,7 @@ body:has(.workspace-rail) {
   min-width: 0;
   margin-top: 18px;
   padding-top: 12px;
-  border-top: 1px solid var(--paper-edge);
-  --vscode-descriptionForeground: var(--paper-quiet);
+  border-top: 1px solid var(--divider);
 }
 
 .workspace-rail button.secondary {
@@ -139,7 +108,7 @@ body:has(.workspace-rail) {
 
 .chat-history summary {
   padding: 8px 4px;
-  color: var(--paper-quiet);
+  color: var(--quiet);
   cursor: pointer;
   text-transform: uppercase;
 }
@@ -162,48 +131,54 @@ body:has(.workspace-rail) {
 #app .workspace-nav .workspace-destination {
   display: flex;
   align-items: center;
-  gap: clamp(6px, 1vw, 14px);
-  min-height: clamp(34px, 4.2vw, 45px);
+  gap: 10px;
+  min-height: 34px;
   text-align: left;
 }
 
 .workspace-destination::before {
-  min-width: 1.35em;
-  font: var(--numeral-weight) 15px / 1 var(--numeral);
-  font-variant-numeric: tabular-nums;
+  width: 16px;
+  color: var(--quiet);
+  font-size: 16px;
+  text-align: center;
 }
 
 .workspace-destination[data-destination="chat"]::before {
-  content: "01" / "";
+  content: "✧" / "";
 }
 
 .workspace-destination[data-destination="tasks"]::before {
-  content: "02" / "";
+  content: "☷" / "";
 }
 
 .workspace-destination[data-destination="extensions"]::before {
-  content: "03" / "";
+  content: "◇" / "";
 }
 
 .workspace-destination[data-destination="settings"]::before {
-  content: "04" / "";
+  content: "⚙︎" / "";
 }
 
-.workspace-destination[aria-current="page"]::after {
-  content: "↗" / "";
-  margin-left: auto;
+.workspace-rail
+  button.secondary:is([aria-current="page"], [aria-pressed="true"]) {
+  background: var(--selected);
+  color: var(--text);
+  font-weight: 550;
+  box-shadow: inset 2px 0 var(--accent);
 }
 
-.workspace-rail button.secondary[aria-current="page"],
-.workspace-rail button.secondary[aria-pressed="true"] {
-  color: var(--paper);
-  background: var(--paper-ink);
-  border-color: var(--paper-ink);
+.workspace-destination[aria-current="page"]::before,
+#app .workspace-rail [data-focus-key="new-chat"] {
+  color: var(--accent);
 }
 
-.workspace-rail button.secondary[aria-current="page"]:hover,
-.workspace-rail button.secondary[aria-pressed="true"]:hover {
-  background: var(--paper-action-hover);
+.chat-history-row button + button {
+  color: var(--quiet);
+  font-size: 12px;
+}
+
+.chat-history-row button + button:hover {
+  color: var(--error);
 }
 
 .workspace-page {
@@ -223,7 +198,7 @@ body:has(.workspace-rail) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 54px;
+  height: 44px;
   padding: 0 var(--space);
   border-bottom: 1px solid var(--divider);
 }
@@ -260,26 +235,18 @@ body:has(.workspace-rail) {
   min-height: 0;
 }
 
-.assistant-main.is-empty {
-  background: radial-gradient(
-    ellipse at 65% 44%,
-    var(--welcome-glow),
-    transparent 66%
-  );
-}
-
 .assistant-scroll {
   flex: 1;
   min-height: 190px;
   overflow: auto;
-  padding: var(--space) max(var(--space), calc((100% - 1000px) / 2));
+  padding: var(--space) max(var(--space), calc((100% - 740px) / 2));
 }
 
 .is-empty .assistant-scroll {
   flex: 0 0 auto;
   min-height: 0;
   margin-top: auto;
-  padding: var(--space) max(var(--space), calc((100% - 820px) / 2)) 4px;
+  padding: var(--space) max(var(--space), calc((100% - 740px) / 2)) 4px;
 }
 
 .assistant-welcome {
@@ -288,12 +255,11 @@ body:has(.workspace-rail) {
 }
 
 .orbit-mark {
-  width: 74px;
-  height: 48px;
+  width: 94px;
+  height: 64px;
   margin: 0 auto 8px;
   pointer-events: none;
   background: url("./orbit.svg") center / contain no-repeat;
-  filter: var(--orbit-art-filter);
 }
 
 .eyebrow {
@@ -305,7 +271,7 @@ body:has(.workspace-rail) {
 .assistant-welcome h1,
 .workspace-content h1 {
   margin: 0;
-  font-size: clamp(36px, 5.4vw, 68px);
+  font-size: clamp(23px, 3vw, 34px);
   font-family: var(--display);
   font-weight: var(--display-weight);
   letter-spacing: -0.045em;
@@ -315,7 +281,7 @@ body:has(.workspace-rail) {
 
 .assistant-welcome .eyebrow {
   margin-bottom: 8px;
-  color: var(--welcome-label);
+  color: var(--accent);
 }
 
 .welcome-subtitle {
@@ -341,19 +307,13 @@ body:has(.workspace-rail) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 10px;
+  padding: 9px 10px;
   color: var(--text);
   background: var(--card);
   border: 1px solid var(--divider);
   border-radius: var(--prompt-radius);
   text-align: left;
-  font-size: 11px;
-}
-
-.suggestion-number {
-  color: var(--prompt-number);
-  font: var(--numeral-weight) 17px / 1 var(--numeral);
-  font-variant-numeric: tabular-nums;
+  font-size: 12px;
 }
 
 .suggestion-arrow {
@@ -367,7 +327,7 @@ body:has(.workspace-rail) {
 }
 
 .assistant-compose-wrap {
-  width: min(calc(100% - 2 * var(--space)), 820px);
+  width: min(calc(100% - 2 * var(--space)), 740px);
   margin: 0 auto;
   padding: 8px 0 14px;
 }
@@ -377,7 +337,7 @@ body:has(.workspace-rail) {
 }
 
 .assistant-composer {
-  padding: clamp(12px, 2.3vw, 22px);
+  padding: 14px;
   color: var(--composer-ink);
   background: var(--composer-background);
   border: 1px solid var(--composer-edge);
@@ -385,7 +345,7 @@ body:has(.workspace-rail) {
 }
 
 .assistant-composer:focus-within {
-  outline: 1px solid var(--edge);
+  outline: 1px solid var(--accent);
   outline-offset: 3px;
 }
 
@@ -394,7 +354,7 @@ body:has(.workspace-rail) {
   min-height: 64px;
   max-height: 180px;
   color: var(--composer-ink);
-  font-size: 16px;
+  font-size: 14px;
   padding: 0;
   outline: none;
   border: 0;
@@ -418,7 +378,7 @@ body:has(.workspace-rail) {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--divider);
-  font: var(--mono-weight) 9px / 1.5 var(--mono);
+  font: var(--mono-weight) 11px / 1.5 var(--mono);
 }
 
 .thinking {
@@ -447,7 +407,7 @@ body:has(.workspace-rail) {
 .extensions-note {
   margin: 4px 0 0;
   color: var(--quiet);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .chat-consent {
@@ -509,7 +469,7 @@ body:has(.workspace-rail) {
 }
 
 .workspace-content h1 {
-  font-size: clamp(34px, 5vw, 68px);
+  font-size: clamp(22px, 3vw, 28px);
 }
 
 .workspace-content :is(h2, h3, h4) {
@@ -541,16 +501,16 @@ body:has(.workspace-rail) {
 .model-connection,
 .extension-library {
   padding: clamp(16px, 3vw, 28px);
-  color: var(--paper-ink);
-  background: var(--paper);
-  border: 1px solid var(--paper-edge);
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--divider);
   border-radius: var(--radius);
 }
 
 .model-connection h2,
 .extension-library h2 {
   margin-top: 0;
-  font-size: clamp(19px, 2.5vw, 28px);
+  font-size: 18px;
   letter-spacing: -0.035em;
 }
 
@@ -581,11 +541,11 @@ body:has(.workspace-rail) {
 
 .model-connection p:not(.eyebrow, .chat-error),
 .extension-library p {
-  color: var(--paper-quiet);
+  color: var(--quiet);
 }
 
 .model-connection .chat-error {
-  color: var(--paper-error);
+  color: var(--error);
 }
 
 .model-connection .row {
@@ -615,20 +575,11 @@ body:has(.workspace-rail) {
     height: auto;
     padding: 8px 12px;
     border-right: 0;
-    border-bottom: 1px solid var(--paper-edge);
+    border-bottom: 1px solid var(--divider);
   }
 
   .workspace-identity {
-    display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin: 0 0 6px;
-    padding: 0;
-    border: 0;
-  }
-
-  .workspace-brand {
-    margin: 0 0 4px;
+    display: none;
   }
 
   .workspace-nav,
@@ -646,7 +597,7 @@ body:has(.workspace-rail) {
 
   #app .workspace-nav button {
     padding: 4px 5px;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   #app .workspace-nav .workspace-destination {
@@ -665,19 +616,15 @@ body:has(.workspace-rail) {
 
   .workspace-page {
     height: auto;
-    overflow: visible;
+    min-height: 0;
+  }
+
+  .workspace-rail {
+    max-height: 40vh;
   }
 
   .workspace-toolbar {
-    height: 42px;
-  }
-
-  .assistant-scroll {
-    overflow: visible;
-  }
-
-  .workspace-destination::before {
-    font-size: 12px;
+    height: 36px;
   }
 
   .extension-grid,
@@ -686,19 +633,41 @@ body:has(.workspace-rail) {
   }
 }
 
-@media (max-width: 385px) {
+@media (max-width: 760px) {
   .suggestion-grid {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  #app:has(.workspace-rail) .suggestion {
+    flex: 1 1 auto;
+    padding: 6px 8px;
   }
 }
 
-@media (max-height: 670px) {
-  .page-chat {
-    height: auto;
-    min-height: 100vh;
+@media (max-width: 490px) {
+  .workspace-destination::before,
+  .mode-badge,
+  .composer-mode,
+  .suggestion-arrow {
+    display: none;
   }
 
-  .assistant-scroll {
-    overflow: visible;
+  .workspace-nav {
+    justify-content: space-between;
+  }
+
+  .orbit-mark {
+    width: 64px;
+    height: 44px;
+  }
+
+  .assistant-welcome .welcome-subtitle {
+    margin-top: 6px;
+  }
+
+  .connect-callout {
+    padding: 4px 0;
   }
 }

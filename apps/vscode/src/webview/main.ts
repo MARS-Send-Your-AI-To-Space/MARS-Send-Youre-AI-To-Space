@@ -1034,13 +1034,8 @@ function navigation(): HTMLElement {
     h(
       "div",
       { class: "workspace-identity" },
-      h(
-        "div",
-        { class: "workspace-wordmark" },
-        h("span", { class: "workspace-brand-orbit" }),
-        h("p", { class: "workspace-brand" }, "MARS"),
-      ),
-      h("p", { class: "workspace-tagline" }, "YOUR IDEAS. IN ORBIT."),
+      h("span", { class: "workspace-brand-orbit" }),
+      "MARS",
     ),
     h(
       "nav",
@@ -1136,7 +1131,7 @@ function renderPage(): [HTMLElement, HTMLElement?] {
       h(
         "section",
         { class: "workspace-content task-content" },
-        h("p", { class: "eyebrow" }, "02 / AGENT WORKBENCH"),
+        h("p", { class: "eyebrow" }, "WORKBENCH"),
         h("h1", {}, "Agent tasks"),
         state ? taskContent(state) : h("p", {}, "Connecting to workbench…"),
       ),

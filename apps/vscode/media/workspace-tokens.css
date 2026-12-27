@@ -14,42 +14,32 @@
 
 body:has(.workspace-rail) {
   color-scheme: dark;
-  --page: #050407;
-  --card: #0e0d10;
-  --surface: #19171b;
-  --text: #ece6dc;
-  --accent: #ece6dc;
-  --edge: #8a847c;
-  --divider: #363238;
-  --quiet: #aaa49c;
-  --selected: #29252b;
-  --success: #b0cfaa;
-  --error: #fd929d;
-  --button-hover: color-mix(in srgb, var(--accent) 88%, var(--card));
-  --primary-text: var(--page);
-  --selection: #5a17b0;
-  --selection-text: #ffffff;
-  --paper: #ece6dc;
-  --paper-ink: #18161a;
-  --paper-quiet: #625e58;
-  --paper-edge: #c8c1b7;
-  --paper-hover: #ded7cb;
-  --paper-action-hover: #302c32;
-  --paper-error: #a1293c;
-  --paper-scheme: light;
-  --welcome-glow: #211c2080;
-  --welcome-label: #cab596;
-  --prompt-number: #cfb994;
-  --composer-background: var(--page);
+  /* Desktop shell's Mars appearance. */
+  --page: #1c1715;
+  --sidebar: #201a17;
+  --card: #241d1a;
+  --surface: #2b211d;
+  --selected: #362721;
+  --text: #f5e9e2;
+  --quiet: #bdaaa0;
+  --accent: #f3a580;
+  --edge: #554036;
+  --divider: #3b2e28;
+  --success: #a8ceaa;
+  --error: #f4a49a;
+  --button-hover: color-mix(in srgb, var(--accent) 88%, white);
+  --primary-text: #21150f;
+  --selection: var(--accent);
+  --selection-text: var(--primary-text);
+  --composer-background: var(--card);
   --composer-ink: var(--text);
   --composer-muted: var(--quiet);
   --composer-edge: var(--edge);
   --composer-radius: 14px;
   --prompt-radius: 9px;
-  --orbit-art-filter: grayscale(1);
-  --radius: 2px;
-  --display: Switzer, "General Sans", Geist, system-ui, sans-serif;
-  --body: "General Sans", Geist, system-ui, sans-serif;
+  --radius: 8px;
+  --display: Inter, Geist, system-ui, sans-serif;
+  --body: var(--display);
   --numeral: var(--display);
   --mono: "Commit Mono", ui-monospace, monospace;
   --display-weight: 550;
@@ -57,7 +47,7 @@ body:has(.workspace-rail) {
   --numeral-weight: 600;
   --mono-weight: 400;
   --emphasis-weight: 600;
-  --space: clamp(16px, 4vw, 38px);
+  --space: clamp(12px, 3vw, 28px);
 }
 
 body:is(.vscode-high-contrast, .vscode-high-contrast-light):has(
@@ -72,35 +62,14 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light):has(
   --edge: var(--vscode-contrastBorder);
   --divider: var(--vscode-contrastBorder);
   --quiet: var(--vscode-editor-foreground);
-  --selected: var(--vscode-list-activeSelectionBackground);
   --success: var(--vscode-editor-foreground);
   --error: var(--vscode-errorForeground);
   --button-hover: var(--surface);
   --primary-text: var(--text);
   --selection: Highlight;
   --selection-text: HighlightText;
-  --paper: var(--vscode-editor-background);
-  --paper-ink: var(--vscode-editor-foreground);
-  --paper-quiet: var(--vscode-editor-foreground);
-  --paper-edge: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
-  --paper-hover: var(--vscode-editor-background);
-  --paper-action-hover: var(--vscode-editor-foreground);
-  --paper-error: var(--vscode-errorForeground);
-  --paper-scheme: light dark;
-  --welcome-glow: transparent;
-  --welcome-label: var(--text);
-  --prompt-number: var(--text);
-}
-
-#app:has(.workspace-rail) :is(.workspace-rail, .model-connection) {
-  --vscode-focusBorder: var(--paper-ink);
-  --vscode-button-background: var(--paper-ink);
-  --vscode-button-foreground: var(--paper);
-  --vscode-button-hoverBackground: var(--paper-action-hover);
-  --vscode-button-secondaryBackground: var(--paper);
-  --vscode-button-secondaryForeground: var(--paper-ink);
-  --vscode-button-secondaryHoverBackground: var(--paper-hover);
-  --vscode-button-border: var(--paper-edge);
+  --sidebar: var(--page);
+  --selected: var(--surface);
 }
 
 #app:has(.workspace-rail) {

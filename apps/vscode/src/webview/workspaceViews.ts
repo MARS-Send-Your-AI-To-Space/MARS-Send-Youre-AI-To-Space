@@ -58,8 +58,8 @@ export function renderSettings(
       class: "model-settings workspace-content",
       label: "Settings",
     },
-    h("p", { class: "eyebrow" }, "04 / MAKE YOURSELF AT HOME"),
-    h("h1", {}, "Settings."),
+    h("p", { class: "eyebrow" }, "WORKSPACE"),
+    h("h1", {}, "Settings"),
     h(
       "p",
       { class: "welcome-subtitle" },
@@ -186,8 +186,8 @@ export function renderExtensions(openSkills: () => void): HTMLElement {
   return h(
     "section",
     { class: "extensions-content workspace-content", label: "Extensions" },
-    h("p", { class: "eyebrow" }, "03 / EXPAND YOUR ORBIT"),
-    h("h1", {}, "More possibility.", h("span", {}, "Same MARS.")),
+    h("p", { class: "eyebrow" }, "LIBRARY"),
+    h("h1", {}, "Extensions"),
     h(
       "p",
       { class: "welcome-subtitle" },
