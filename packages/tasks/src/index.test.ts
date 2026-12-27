@@ -2511,6 +2511,7 @@ describe("@mars/tasks durable store", () => {
       to: "running",
       from_revision: paused.revision,
       to_revision: paused.revision + 1,
+      steering_through: null,
       specialist_revision: { from: "specialist:specialist-1@2", to: null },
     });
     await store.close();

@@ -2339,9 +2339,7 @@ export async function createTaskStore(
           ? { reviewed_interruption: true }
           : {}),
         // Null means no batch was selected. Legacy events lack a cursor.
-        ...(patch?.steering_through || patch?.reviewed_interruption
-          ? { steering_through: patch.steering_through ?? null }
-          : {}),
+        steering_through: patch?.steering_through ?? null,
         ...(patch?.upstream_package_version
           ? { upstream_package_version: patch.upstream_package_version }
           : {}),
