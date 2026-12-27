@@ -773,10 +773,12 @@ export function createDesktopUI(host: DesktopHost) {
           const previous = task();
           tasks = t.result;
           const current = task();
-          // Load against the refreshed revision, including the final poll after completion.
+          // A short run can start and finish between polls or while hidden.
           if (
             current &&
-            (current.status === "running" || previous?.status === "running")
+            (current.status === "running" ||
+              previous?.status !== current.status ||
+              previous.revision !== current.revision)
           )
             detailsNeedRefresh = true;
         }
