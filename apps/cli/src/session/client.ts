@@ -114,7 +114,7 @@ export function httpTransport(
       Array.isArray(parsed)
     ) {
       throw new SessionRpcError(
-        "protocol",
+        response.status === 401 ? "unauthorized" : "protocol",
         "Workbench answered with an invalid response.",
         response.status,
       );

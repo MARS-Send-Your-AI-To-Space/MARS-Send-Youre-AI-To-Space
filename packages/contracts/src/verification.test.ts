@@ -97,6 +97,16 @@ describe("verificationStateFor", () => {
       verificationStateFor("r1", [wholeSecond, halfSecondLater]).state,
     ).toBe("failed");
   });
+  test("sub-millisecond verdicts keep their order and equal instants use the last record", () => {
+    const pass = record("r1", "passed", "2026-11-03T10:00:00.0001Z");
+    const failure = record("r1", "failed", "2026-11-03T11:00:00.0002+01:00", [
+      "failed",
+    ]);
+    expect(verificationStateFor("r1", [failure, pass]).state).toBe("failed");
+    const equal = record("r1", "passed", "2026-11-03T10:00:00.00020Z");
+    expect(verificationStateFor("r1", [failure, equal]).state).toBe("verified");
+    expect(verificationStateFor("r1", [equal, failure]).state).toBe("failed");
+  });
   test("a verdict without a candidate is inconclusive for any presented candidate", () => {
     const unbound = VerificationEvidenceRecordSchema.parse({
       ...record("r1", "inconclusive", "2026-11-03T00:00:02Z", [

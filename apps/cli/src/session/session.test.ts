@@ -405,23 +405,25 @@ test("platform fixtures parse with the host's own strict schemas", async () => {
 
 test("httpTransport rejects non-object JSON replies as SessionRpcError instead of TypeError", async () => {
   for (const body of ["true", "null", "42", '"text"', "[1,2]"]) {
-    const transport = httpTransport(
-      {
-        url: "http://127.0.0.1:7331",
-        token: "a".repeat(32),
-        scope: { owner_id: "o", project_id: "p" },
-      },
-      (async () =>
-        new Response(body, {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        })) as unknown as typeof fetch,
-    );
-    await expect(
-      transport({ method: "workbench.describe", params: {} }),
-    ).rejects.toMatchObject({
-      code: "protocol",
-      status: 200,
-    });
+    for (const status of [200, 401]) {
+      const transport = httpTransport(
+        {
+          url: "http://127.0.0.1:7331",
+          token: "a".repeat(32),
+          scope: { owner_id: "o", project_id: "p" },
+        },
+        (async () =>
+          new Response(body, {
+            status,
+            headers: { "content-type": "application/json" },
+          })) as unknown as typeof fetch,
+      );
+      await expect(
+        transport({ method: "workbench.describe", params: {} }),
+      ).rejects.toMatchObject({
+        code: status === 401 ? "unauthorized" : "protocol",
+        status,
+      });
+    }
   }
 });
