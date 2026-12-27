@@ -159,7 +159,8 @@ test(
       await worker(root, "resume-repair");
       const history = await read("history");
       expect(history).toContain("Finished.");
-      expect(history).toContain("Error: second.txt is missing");
+      expect(history).toContain("Host verification found failures");
+      expect(history).not.toContain("Error: second.txt is missing");
       expect(history).not.toContain("Continue the task from the saved session");
       expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
       expect(await read("verdicts")).toBe("failed,passed");
