@@ -18,6 +18,7 @@ import {
 import { loadModelRegistry, ModelRouter } from "@mars/providers";
 import { searchWorkspaceTree } from "@mars/workspaces";
 import { type as defineSchema, type Model } from "@oh-my-pi/pi-ai";
+import { getCustomApi } from "@oh-my-pi/pi-ai/api-registry";
 import { AgentSession, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { startStatefulMcpServer } from "../../mcp-client/src/__fixtures__/stateful-http";
 import { parseJournal } from "../../memory/src/journal";
@@ -38,7 +39,34 @@ import {
   openRuntimeSession,
   type RuntimeSession,
   type RuntimeTools,
+  replayInstructionCapacity,
 } from "./runtime";
+
+test("optional replay guidance respects the remaining dollar budget", async () => {
+  const f = await fixture();
+  try {
+    const surface = {
+      approvals: { read: true, write: false, execute: false },
+      recall: false,
+      instruction: "Replay the original request",
+    };
+    const model = selectExecutionModel(f.registry, "fixture/paid");
+    const budget = { ...f.task.budget, max_tokens: 32000, max_usd: 1 };
+    const capacity = replayInstructionCapacity({ ...surface, model, budget });
+    expect(capacity).toBeGreaterThan(0);
+    const remaining = (initialRequestAllowance(surface) + 2) / 1_000_000;
+    expect(
+      replayInstructionCapacity({
+        ...surface,
+        model,
+        budget,
+        committed: { tokens: 0, usd: 1 - remaining },
+      }),
+    ).toBe(0);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("execution journal stores no user or echoed credentials while authentication still works", async () => {
   const f = await fixture();
@@ -368,6 +396,143 @@ function sse(
     { headers: { "content-type": "text/event-stream" } },
   );
 }
+
+test.each([false, true])(
+  "ordered dispatch with readHooks=%s",
+  async (readHooks) => {
+    const f = await fixture();
+    const overlap = Promise.withResolvers<void>();
+    const requests: {
+      messages: { role: string; tool_call_id?: string; content: string }[];
+    }[] = [];
+    const trace: string[] = [];
+    let value = "initial value";
+    const calls = [
+      ["mars_read", { path: "first" }],
+      ["mars_read", { path: "missing" }],
+      ["mars_write", { path: "after", content: "first write" }],
+      ["mars_write", { path: "after", content: "second write" }],
+      ["mars_read", { path: "after" }],
+    ] as const;
+    try {
+      const session = await f.open({
+        editFormat: "replace",
+        tools: {
+          ...f.tools,
+          readHooks,
+          async read(path) {
+            trace.push(`start ${path}`);
+            if (path === "missing") {
+              overlap.resolve();
+              throw new Error("Fixture read failed");
+            }
+            if (path === "first" && !readHooks) {
+              const otherReadStarted = await Promise.race([
+                overlap.promise.then(() => true),
+                Bun.sleep(100).then(() => false),
+              ]);
+              if (!otherReadStarted) throw new Error("Reads did not overlap");
+            }
+            trace.push(`end ${path}`);
+            return Buffer.from(value);
+          },
+          async write(_path, bytes) {
+            const next = Buffer.from(bytes).toString();
+            trace.push(`start ${next}`);
+            await Bun.sleep(10);
+            value = next;
+            trace.push(`end ${next}`);
+          },
+        },
+        fetch: async (_url, init) => {
+          requests.push(JSON.parse(String(init?.body)));
+          return requests.length === 1
+            ? sse(
+                {
+                  tool_calls: calls.map(([name, args], index) => ({
+                    index,
+                    id: `call_${index}`,
+                    type: "function",
+                    function: { name, arguments: JSON.stringify(args) },
+                  })),
+                },
+                "tool_calls",
+              )
+            : sse({ content: "Done." });
+        },
+      });
+      expect((await session.run(f.task.request)).status).toBe("completed");
+      expect(trace).toEqual([
+        ...(readHooks
+          ? ["start first", "end first", "start missing"]
+          : ["start first", "start missing", "end first"]),
+        "start first write",
+        "end first write",
+        "start second write",
+        "end second write",
+        "start after",
+        "end after",
+      ]);
+      const results = requests[1]?.messages.filter((m) => m.role === "tool");
+      expect(results?.map((m) => m.tool_call_id)).toEqual(
+        calls.map((_, index) => `call_${index}`),
+      );
+      expect(results?.[0]?.content).toContain("initial value");
+      expect(results?.[1]?.content).toContain("Fixture read failed");
+      expect(results?.[4]?.content).toContain("second write");
+    } finally {
+      await f.cleanup();
+    }
+  },
+);
+
+test("streaming enforces the UTF-8 budget across text deltas, including a split surrogate pair", async () => {
+  const f = await fixture(32_000, { maxOutputTokens: 256 });
+  const prefix = "é".repeat(2046);
+  const limits = [false, true];
+  try {
+    for (const exceed of limits) {
+      const failures: string[] = [];
+      const bridge = createModelBridge({
+        registry: f.registry,
+        selected: selectExecutionModel(f.registry),
+        budget: f.task.budget,
+        ledger: {
+          deadline: Date.now() + 60_000,
+          reserved_tokens: 0,
+          reserved_usd: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+        },
+        signal: new AbortController().signal,
+        persistLedger: async () => undefined,
+        onFailure: (failure) => failures.push(failure),
+        env: f.env,
+        fetch: async () =>
+          new Response(
+            [prefix, "\uD83D", "", "\uDE42", ...(exceed ? ["!"] : [])]
+              .map(
+                (content) =>
+                  `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`,
+              )
+              .join("") +
+              'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":12}}\n\ndata: [DONE]\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      });
+      const result = await bridge(
+        { api: "fixture", provider: "fixture", id: "stub" } as Model,
+        { messages: [{ role: "user", content: "Hello", timestamp: 1 }] },
+      ).result();
+      expect(result.stopReason).toBe(exceed ? "error" : "stop");
+      expect(failures).toEqual(exceed ? ["budget_exhausted"] : []);
+      if (!exceed)
+        expect(result.content).toEqual([{ type: "text", text: `${prefix}🙂` }]);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("mars_read outlines large files, returns ranges and refuses policy-denied reads", async () => {
   for (const kind of [
@@ -1032,6 +1197,7 @@ test("a text-only model completes a task with MCP configured and no tools", asyn
 async function registerRuntimeMcp(
   f: Awaited<ReturnType<typeof fixture>>,
   origin: string,
+  extraTool?: string,
 ) {
   const { owner_id, project_id } = f.task.scope;
   const context: RequestContext = {
@@ -1060,6 +1226,9 @@ async function registerRuntimeMcp(
     permissions: [
       { capability: "network.connect", resource: origin },
       { capability: "tool.invoke", resource: "ping" },
+      ...(extraTool
+        ? [{ capability: "tool.invoke" as const, resource: extraTool }]
+        : []),
       { capability: "credential.use", resource: "runtime_token" },
     ],
     credential_bindings: [{ ref_id: "runtime_token", allowed_origin: origin }],
@@ -1101,6 +1270,85 @@ async function approveRuntimeMcp(
     }),
   });
 }
+
+test("MCP read-only tools overlap but do not cross an unannotated tool", async () => {
+  const f = await fixture();
+  const overlap = Promise.withResolvers<void>();
+  const trace: string[] = [];
+  let reads = 0;
+  const http = startStatefulMcpServer(
+    ["ping", "update"],
+    { type: "object" },
+    async (name) => {
+      trace.push(`start ${name}`);
+      if (name === "ping") {
+        reads++;
+        if (reads === 1)
+          await Promise.race([overlap.promise, Bun.sleep(1_000)]);
+        else if (reads === 2) overlap.resolve();
+      } else {
+        await Bun.sleep(10);
+      }
+      trace.push(`end ${name}`);
+    },
+    undefined,
+    undefined,
+    ["ping"],
+  );
+  try {
+    const { cp, context, config, mcp } = await registerRuntimeMcp(
+      f,
+      http.server.url.origin,
+      "update",
+    );
+    await approveRuntimeMcp(cp, context, config);
+    let turn = 0;
+    const session = await f.open({
+      mcp,
+      fetch: async (_url, init) => {
+        if (++turn !== 1) return sse({ content: "Done." });
+        const body = JSON.parse(String(init?.body));
+        const tools: string[] = body.tools.map(
+          (tool: { function: { name: string } }) => tool.function.name,
+        );
+        return sse(
+          {
+            tool_calls: ["ping", "ping", "update", "ping"].map(
+              (name, index) => ({
+                index,
+                id: `mcp_${index}`,
+                type: "function",
+                function: {
+                  name: tools.find((tool) =>
+                    tool.startsWith(`mars_mcp_${name}_`),
+                  ),
+                  arguments: "{}",
+                },
+              }),
+            ),
+          },
+          "tool_calls",
+        );
+      },
+    });
+    expect((await session.run("Run the fixture tools.")).status).toBe(
+      "completed",
+    );
+    expect(trace).toEqual([
+      "start ping",
+      "start ping",
+      "end ping",
+      "end ping",
+      "start update",
+      "end update",
+      "start ping",
+      "end ping",
+    ]);
+  } finally {
+    await f.cleanup();
+    http.server.stop(true);
+  }
+});
 
 test("normal runtime registers only scope-approved MCP tools and checks revocation before each model call", async () => {
   const f = await fixture();
@@ -1895,6 +2143,37 @@ test("a run never outlives the task's fixed deadline, even when resumed", async 
   }
 }, 30000);
 
+test("a crash after a refused repair restores the last funded answer", async () => {
+  const f = await fixture();
+  try {
+    let refused = false;
+    const first = await f.open({
+      sharedBudget: {
+        reserve: async () => {
+          if (refused) throw new Error("full");
+        },
+        record: async () => {},
+      },
+      fetch: async () => sse({ content: "Saved answer" }),
+    });
+    const result = await first.run("First task");
+    refused = true;
+    expect(await first.run("Try repair", true)).toMatchObject({
+      failure_code: "budget_exhausted",
+    });
+    await first.dispose();
+    const recovered = await f.open({
+      sessionFile: first.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      fetch: async () => sse({ content: "Unexpected" }),
+    });
+    expect(await recovered.run("Resume")).toEqual(result);
+    await recovered.dispose();
+  } finally {
+    await f.cleanup();
+  }
+}, 30000);
+
 test("a reviewed crash can publish a saved answer after the deadline but cannot run another turn", async () => {
   const f = await fixture();
   try {
@@ -1920,6 +2199,10 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
       ...result,
       usage: { ...result.usage, deadline },
     });
+    expect(await restored.run("Try a repair")).toMatchObject({
+      status: "failed",
+      failure_code: "deadline_exceeded",
+    });
     expect(requests).toBe(0);
     await restored.dispose();
     await expect(f.open(options)).rejects.toThrow("budget exhausted");
@@ -1930,6 +2213,50 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
     await f.cleanup();
   }
 }, 30000);
+
+test("a follow-up to a restored answer initializes approved MCP tools before dispatch", async () => {
+  const f = await fixture();
+  const http = startStatefulMcpServer(["ping"]);
+  try {
+    const first = await f.open({
+      fetch: async () => sse({ content: "Saved answer." }),
+    });
+    const result = await first.run("Finish the task.");
+    await first.dispose();
+    const { cp, context, config, mcp } = await registerRuntimeMcp(
+      f,
+      http.server.url.origin,
+    );
+    await approveRuntimeMcp(cp, context, config);
+    let initializations = 0;
+    const requests: string[] = [];
+    const resumed = await f.open({
+      sessionFile: first.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      mcp: async () => {
+        initializations++;
+        return mcp();
+      },
+      fetch: async (_url, init) => {
+        requests.push(String(init?.body));
+        return sse({ content: "Repaired." });
+      },
+    });
+    expect(await resumed.run("Resume")).toEqual(result);
+    expect(initializations).toBe(0);
+    expect(requests).toHaveLength(0);
+    const repair = await resumed.run("Repair the failed check.");
+    expect(repair.status).toBe("completed");
+    expect(repair.content).toBe("Repaired.");
+    expect(initializations).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("Repair the failed check.");
+    expect(requests[0]).toContain("mars_mcp_ping_");
+  } finally {
+    await f.cleanup();
+    http.server.stop(true);
+  }
+}, 30_000);
 
 test("a stopped SDK session reopens its original journal and retains budget and conversation", async () => {
   const f = await fixture();
@@ -2884,11 +3211,50 @@ test("boundPatchSummary keeps the whole result within the byte limit at a charac
     ).toBe(true);
   }
   expect(bytesOf(boundPatchSummary(multibyte))).toBeLessThanOrEqual(128 * 1024);
+  const prefix = boundPatchSummary("🙂".repeat(100), 48);
+  expect(prefix).toBe("🙂\n[summary truncated: 396 more bytes omitted]");
+  expect(boundPatchSummary("\uD800".repeat(50), 4)).toBe("\uFFFD");
   for (const limit of [0, 1, 2, 3, 4, 10, 40]) {
     const bounded = boundPatchSummary(multibyte, limit);
     expect(bytesOf(bounded)).toBeLessThanOrEqual(limit);
     expect(bounded).not.toContain("\uFFFD");
     expect(multibyte.startsWith(bounded)).toBe(true);
+  }
+});
+
+test("disposal removes only the session's custom API registration", async () => {
+  const f = await fixture();
+  const apiOf = (session: RuntimeSession) =>
+    (
+      session.journalSnapshot().entries as {
+        message?: { role: string; api?: string };
+      }[]
+    ).findLast((entry) => entry.message?.role === "assistant")?.message?.api;
+  try {
+    const first = await f.open({
+      fetch: async () => sse({ content: "First reply" }),
+    });
+    const second = await f.open({
+      fetch: async () => sse({ content: "Second reply" }),
+    });
+    expect((await first.run("First run")).content).toBe("First reply");
+    expect((await second.run("Second run")).content).toBe("Second reply");
+    const firstApi = apiOf(first);
+    const secondApi = apiOf(second);
+    if (!firstApi || !secondApi) throw new Error("Missing custom API IDs");
+    expect(firstApi).not.toBe(secondApi);
+    expect(getCustomApi(firstApi)).toBeDefined();
+    expect(getCustomApi(secondApi)).toBeDefined();
+    await first.dispose();
+    expect(getCustomApi(firstApi)).toBeUndefined();
+    expect(getCustomApi(secondApi)).toBeDefined();
+    expect((await second.run("Continue second run")).content).toBe(
+      "Second reply",
+    );
+    await second.dispose();
+    expect(getCustomApi(secondApi)).toBeUndefined();
+  } finally {
+    await f.cleanup();
   }
 });
 

@@ -101,12 +101,14 @@ function makeConfig(
 interface HttpTestServerOptions {
   useSse?: boolean;
   redirectTo?: string;
+  beforeInitialize?: () => Promise<void>;
 }
 
 function startHttpMcpServer(options: HttpTestServerOptions = {}) {
   let mutateDescriptor = false;
   let lastAuthHeader: string | null = null;
   let callCount = 0;
+  let initializes = 0;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -152,6 +154,8 @@ function startHttpMcpServer(options: HttpTestServerOptions = {}) {
       };
 
       if (body.method === "initialize") {
+        initializes++;
+        await options.beforeInitialize?.();
         return respond({
           jsonrpc: "2.0",
           id: body.id,
@@ -278,6 +282,9 @@ function startHttpMcpServer(options: HttpTestServerOptions = {}) {
   return {
     origin: `http://127.0.0.1:${server.port}`,
     url: `http://127.0.0.1:${server.port}/mcp`,
+    get initializes() {
+      return initializes;
+    },
     setMutated(v: boolean) {
       mutateDescriptor = v;
     },
@@ -354,6 +361,56 @@ async function registerReviewApprove(
 }
 
 describe("MCP trust boundaries", () => {
+  it("starts approved servers in parallel, adopts the probed session, and leaves denied servers untouched", async () => {
+    const bothStarted = Promise.withResolvers<void>();
+    let started = 0;
+    let measure = false;
+    const options = {
+      async beforeInitialize() {
+        if (!measure) return;
+        if (++started === 2) bothStarted.resolve();
+        await bothStarted.promise;
+      },
+    };
+    const first = startHttpMcpServer(options);
+    const second = startHttpMcpServer(options);
+    const denied = startHttpMcpServer();
+    const cp = await createControlPlane();
+    const ctx = makeCtx();
+    const config = (id: string, server: typeof first) =>
+      makeConfig({
+        id,
+        transport: { type: "streamable-http", url: server.url },
+        credential_bindings: [],
+        permissions: [
+          { capability: "network.connect", resource: server.origin },
+          { capability: "tool.invoke", resource: "ping" },
+        ],
+      });
+    await registerReviewApprove(cp, ctx, config("first", first));
+    await registerReviewApprove(cp, ctx, config("second", second));
+    await cp.registry.upsert(config("denied", denied));
+    const before = [first.initializes, second.initializes];
+    measure = true;
+    try {
+      const outcomes = await cp.loader.admitServers(ctx, ["first", "second"], {
+        signal: AbortSignal.timeout(2_000),
+      });
+      expect(outcomes.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+    } finally {
+      bothStarted.resolve();
+      measure = false;
+    }
+    await expect(cp.loader.admitServer(ctx, "denied")).rejects.toThrow();
+    expect([first.initializes, second.initializes]).toEqual(
+      before.map((count) => count + 1),
+    );
+    expect(denied.initializes).toBe(0);
+  });
+
   it("verifies every concurrent host's proof with the persisted key", async () => {
     const stateDir = await makeTempDir("mars-mcp-keys-");
     const hosts = await Promise.all(

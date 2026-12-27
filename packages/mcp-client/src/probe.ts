@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createReadStream } from "node:fs";
 import type { RequestContext, Scope } from "@mars/contracts";
 import {
@@ -21,7 +22,20 @@ import {
   normalizeOrigin,
   type StdioTransportConfig,
 } from "./schemas";
-import { createMcpTransport } from "./transports";
+import { createMcpTransport, type McpTransportConnection } from "./transports";
+
+export interface ProbedConnection {
+  configSha: string;
+  dependencySha: string | null;
+  descriptor: McpServerDescriptor;
+  transport: McpTransportConnection;
+}
+
+interface ProbeConnections {
+  serverId: string;
+  live?(configSha: string, dependencySha: string): ProbedConnection | undefined;
+  retain(connection: ProbedConnection): boolean;
+}
 
 export interface TrustedStdioBaseline {
   evidence: SourceEvidence;
@@ -156,13 +170,16 @@ function stdioDependencyHash(
   );
 }
 
-function buildToolEvidence(descriptor: McpServerDescriptor) {
+function buildToolEvidence(
+  descriptor: McpServerDescriptor,
+): SourceEvidence["tools"] {
   return descriptor.tools.map((tool) => ({
     name: tool.name,
     input_schema_sha256: sha256(
       canonicalJSON({
         description: tool.description ?? null,
         inputSchema: tool.inputSchema,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
       }),
     ),
     output_schema_sha256: tool.outputSchema
@@ -171,13 +188,45 @@ function buildToolEvidence(descriptor: McpServerDescriptor) {
   }));
 }
 
+const schemaDigests = new Map<
+  string,
+  {
+    descriptorSha: string;
+    tools: SourceEvidence["tools"];
+  }
+>();
+
+function descriptorEvidence(descriptor: McpServerDescriptor) {
+  const { protocolVersion, serverInfo, capabilities, tools } = descriptor;
+  const schema = { protocolVersion, serverInfo, capabilities, tools };
+  const key = canonicalJSON(schema);
+  const cached = schemaDigests.get(key);
+  if (cached) {
+    schemaDigests.delete(key);
+    schemaDigests.set(key, cached);
+    return cached;
+  }
+  const evidence = {
+    descriptorSha: sha256(key),
+    tools: buildToolEvidence(descriptor),
+  };
+  if (key.length <= 16_384) {
+    if (schemaDigests.size >= 64) {
+      const oldest = schemaDigests.keys().next().value;
+      if (oldest !== undefined) schemaDigests.delete(oldest);
+    }
+    schemaDigests.set(key, evidence);
+  }
+  return evidence;
+}
+
 export function matchesMcpToolEvidence(
   descriptor: McpServerDescriptor,
   evidence: SourceEvidence,
 ): boolean {
   return (
     canonicalJSON(
-      buildToolEvidence(descriptor).sort((a, b) =>
+      [...descriptorEvidence(descriptor).tools].sort((a, b) =>
         a.name.localeCompare(b.name),
       ),
     ) ===
@@ -188,14 +237,7 @@ export function matchesMcpToolEvidence(
 }
 
 export function buildDescriptorHash(descriptor: McpServerDescriptor): string {
-  return sha256(
-    canonicalJSON({
-      protocolVersion: descriptor.protocolVersion,
-      serverInfo: descriptor.serverInfo,
-      capabilities: descriptor.capabilities,
-      tools: descriptor.tools,
-    }),
-  );
+  return descriptorEvidence(descriptor).descriptorSha;
 }
 
 function deriveStdioRevision(contentHash: string): string {
@@ -210,17 +252,25 @@ async function probeMcpServerDescriptor(
   timeoutMs = 5_000,
   extraHeaders?: Record<string, string>,
   signal?: AbortSignal,
+  retain?: (
+    transport: McpTransportConnection,
+    descriptor: McpServerDescriptor,
+  ) => boolean,
 ): Promise<McpServerDescriptor> {
   signal?.throwIfAborted();
   const transport = createMcpTransport(server.transport);
+  let retained = false;
   try {
-    return await transport.initialize({
+    const descriptor = await transport.initialize({
       timeoutMs,
       ...(signal ? { signal } : {}),
       ...(extraHeaders ? { extraHeaders } : {}),
     });
+    signal?.throwIfAborted();
+    retained = retain?.(transport, descriptor) ?? false;
+    return descriptor;
   } finally {
-    await transport.close();
+    if (!retained) await transport.close();
   }
 }
 
@@ -233,6 +283,7 @@ async function probeMcpServerDescriptor(
  * detected and old grants are superseded.
  */
 export class McpEvidenceProbe implements EvidenceProbe {
+  private readonly connections = new AsyncLocalStorage<ProbeConnections>();
   private readonly packageStore: McpPackageStore | undefined;
   private readonly registry: McpServerRegistry;
   private readonly registryScope: string | undefined;
@@ -256,6 +307,46 @@ export class McpEvidenceProbe implements EvidenceProbe {
     this.getTrustedBaseline = options.getTrustedBaseline;
     this.allowUnapprovedStdioProbe = options.allowUnapprovedStdioProbe ?? false;
     this.credentialResolver = options.credentialResolver;
+  }
+
+  withConnections<T>(connections: ProbeConnections, work: () => Promise<T>) {
+    return this.connections.run(connections, work);
+  }
+
+  private async descriptor(
+    server: McpServerConfig,
+    configSha: string,
+    dependencySha: string | null,
+    signal: AbortSignal | undefined,
+    headers?: Record<string, string>,
+  ): Promise<McpServerDescriptor> {
+    const connections = this.connections.getStore();
+    const reusable =
+      connections?.serverId === server.id &&
+      !headers &&
+      server.credential_bindings.length === 0
+        ? connections
+        : undefined;
+    const active = dependencySha
+      ? reusable?.live?.(configSha, dependencySha)
+      : undefined;
+    if (active) {
+      const tools = await active.transport.listTools({
+        timeoutMs: this.probeTimeoutMs,
+        ...(signal ? { signal } : {}),
+      });
+      return { ...active.descriptor, tools };
+    }
+    return probeMcpServerDescriptor(
+      server,
+      this.probeTimeoutMs,
+      headers,
+      signal,
+      reusable
+        ? (transport, descriptor) =>
+            reusable.retain({ configSha, dependencySha, transport, descriptor })
+        : undefined,
+    );
   }
 
   async observe(
@@ -308,15 +399,15 @@ export class McpEvidenceProbe implements EvidenceProbe {
         "probe",
         options?.authorization,
       );
-      const descriptor = await probeMcpServerDescriptor(
-        server,
-        this.probeTimeoutMs,
-        authentication?.headers,
-        signal,
-      );
-      const tools = buildToolEvidence(descriptor);
-      const descriptorSha = buildDescriptorHash(descriptor);
       const configSha = buildConfigHash(server);
+      const descriptor = await this.descriptor(
+        server,
+        configSha,
+        null,
+        signal,
+        authentication?.headers,
+      );
+      const { tools, descriptorSha } = descriptorEvidence(descriptor);
       return {
         schema_version: 1,
         kind: "mcp",
@@ -338,7 +429,7 @@ export class McpEvidenceProbe implements EvidenceProbe {
           origin: canonicalOrigin,
           descriptor_sha256: descriptorSha,
         },
-        tools,
+        tools: structuredClone(tools),
         observed_at: observedAt,
       };
     }
@@ -414,14 +505,13 @@ export class McpEvidenceProbe implements EvidenceProbe {
     // Only an explicit discovery or a matched trust baseline reaches publication.
     await launch.install();
     await launch.verifyPublished();
-    const descriptor = await probeMcpServerDescriptor(
+    const descriptor = await this.descriptor(
       { ...server, transport: launch.config },
-      this.probeTimeoutMs,
-      undefined,
+      configSha,
+      dependencySha,
       signal,
     );
-    const tools = buildToolEvidence(descriptor);
-    const descriptorSha = buildDescriptorHash(descriptor);
+    const { tools, descriptorSha } = descriptorEvidence(descriptor);
     // Mix descriptorSha into content_sha256 so even if entrypoint bytes didn't
     // change (e.g. dynamic tool list), descriptor drift always changes the binding.
     const combinedContentSha = sha256(
@@ -444,7 +534,7 @@ export class McpEvidenceProbe implements EvidenceProbe {
       dependency_sha256: dependencySha,
       config_sha256: configSha,
       endpoint: null,
-      tools,
+      tools: structuredClone(tools),
       observed_at: observedAt,
     };
   }

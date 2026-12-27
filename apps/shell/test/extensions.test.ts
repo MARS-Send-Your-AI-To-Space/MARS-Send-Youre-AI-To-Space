@@ -448,6 +448,11 @@ test("Filesystem binds approval to the original directory, including across work
     // The old registered launch arguments cannot start the server on the new
     // directory, even with a fresh host that has not cached the old identity.
     await expect(runtime.loader.admitServer(ctx, id)).rejects.toThrow();
+    expect(
+      (await runtime.loader.admitServers(ctx, [id])).map(
+        (outcome) => outcome.status,
+      ),
+    ).toEqual(["rejected"]);
     await reopened.install(id);
     expect(await reopened.list()).toContain(id);
   } finally {

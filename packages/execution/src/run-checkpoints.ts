@@ -78,7 +78,14 @@ export function runCheckpoints(
   const missing = new Map<string, Step>();
   let final: { content: string; id: string } | undefined;
   let finished: string | undefined;
+  let pendingRepair = false;
   for (const entry of start < 0 ? [] : branch.slice(start)) {
+    // A repair is not a new run until the bridge reserves its first request.
+    if (entry.type === "custom" && entry.customType === "mars.repair_pending")
+      pendingRepair = true;
+    if (entry.type === "custom" && entry.customType === "mars.continue")
+      pendingRepair = false;
+    if (pendingRepair) continue;
     if (entry.type === "message") {
       const message = entry.message;
       if (message.role === "toolResult") missing.delete(message.toolCallId);
@@ -198,17 +205,26 @@ export function runCheckpoints(
 
   const restored = restore();
   let first = true;
+  const pendingRestore = () =>
+    first || restored?.status === "paused" ? restored : undefined;
   return {
-    restored,
-    begin() {
-      if (restored) return restored;
+    get restored() {
+      return pendingRestore();
+    },
+    begin(repair = false) {
+      const outcome = pendingRestore();
+      if (outcome) {
+        first = false;
+        return outcome;
+      }
       if (first && continuing) {
         for (const [step] of pending)
           manager.appendCustomEntry("mars.receipt", { step, text: null });
         manager.appendCustomEntry("mars.continue", newSteering);
       } else {
         replay.clear();
-        manager.appendCustomEntry("mars.run", resume?.steeringIds ?? []);
+        if (repair) manager.appendCustomEntry("mars.repair_pending", null);
+        else manager.appendCustomEntry("mars.run", resume?.steeringIds ?? []);
       }
       first = false;
       return undefined;

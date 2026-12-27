@@ -1,9 +1,10 @@
 export function startStatefulMcpServer(
   toolNames: string[] | ((identity: string | null) => string[]) = ["ping"],
   inputSchema: Record<string, unknown> = { type: "object" },
-  onCall?: () => void | Promise<void>,
+  onCall?: (name: string) => void | Promise<void>,
   beforeInitializeResponse?: () => Promise<void>,
   onDelete?: () => void,
+  readOnlyTools: readonly string[] = [],
 ) {
   const sessions = new Map<string, string | null>();
   const deleted: Array<{ id: string; identity: string | null }> = [];
@@ -26,7 +27,11 @@ export function startStatefulMcpServer(
       const id = request.headers.get("mcp-session-id");
       const rpc =
         request.method === "POST"
-          ? ((await request.json()) as { id?: number; method: string })
+          ? ((await request.json()) as {
+              id?: number;
+              method: string;
+              params?: { name?: string };
+            })
           : undefined;
       const result = (value: unknown, headers?: HeadersInit) =>
         Response.json(
@@ -73,11 +78,17 @@ export function startStatefulMcpServer(
             tools: (typeof toolNames === "function"
               ? toolNames(identity)
               : toolNames
-            ).map((name) => ({ name, inputSchema })),
+            ).map((name) => ({
+              name,
+              inputSchema,
+              ...(readOnlyTools.includes(name)
+                ? { annotations: { readOnlyHint: true } }
+                : {}),
+            })),
           });
         case "tools/call":
           calls.push({ id, identity });
-          await onCall?.();
+          await onCall?.(rpc.params?.name ?? "");
           return result({ content: [{ type: "text", text: "pong" }] });
         default:
           return new Response(null, { status: 404 });

@@ -163,6 +163,7 @@ export interface McpToolDescriptor {
   description?: string | undefined;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown> | undefined;
+  annotations?: { readOnlyHint: true };
 }
 
 export interface McpServerDescriptor {

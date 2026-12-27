@@ -13,7 +13,9 @@ import { McpReapprovalRequired } from "./package-launch";
 import type { McpPackageStore } from "./package-store";
 import {
   buildDescriptorHash,
+  type McpEvidenceProbe,
   matchesMcpToolEvidence,
+  type ProbedConnection,
   verifyMcpConfig,
 } from "./probe";
 import type { McpServerRegistry } from "./registry";
@@ -62,6 +64,7 @@ export interface TrustedMcpLoaderOptions {
   gate: IntegrationGate;
   /** Host-owned server registry. Default-deny: no ambient discovery. */
   registry: McpServerRegistry;
+  probe?: McpEvidenceProbe;
   /** Optional host-owned origin-bound credential resolver. */
   credentialResolver?: McpCredentialResolver;
   /**
@@ -85,6 +88,7 @@ interface ActiveConnection {
 
 interface ConnectionSlot {
   ready: Promise<ActiveConnection>;
+  observed?: ProbedConnection;
   ref: string | undefined;
   users: number;
 }
@@ -96,6 +100,13 @@ export interface TrustedMcpLoader {
     action?: "load" | "install" | "enable",
     signal?: AbortSignal,
   ): Promise<AdmittedMcpServer>;
+  admitServers(
+    ctx: RequestContext,
+    serverIds: readonly string[],
+    options?: { signal?: AbortSignal },
+  ): Promise<
+    Array<PromiseSettledResult<AdmittedMcpServer> & { server_id: string }>
+  >;
   invokeTool(
     ctx: RequestContext,
     request: InvokeMcpToolRequest,
@@ -112,7 +123,7 @@ export interface TrustedMcpLoader {
 export function createTrustedMcpLoader(
   options: TrustedMcpLoaderOptions,
 ): TrustedMcpLoader {
-  const { gate, registry, credentialResolver, isGrantActive } = options;
+  const { gate, registry, probe, credentialResolver, isGrantActive } = options;
   const revocationPollMs = options.revocationPollMs ?? 50;
   const defaultTimeoutMs = options.defaultTimeoutMs ?? 10_000;
   const authenticationKey = randomBytes(32);
@@ -144,12 +155,57 @@ export function createTrustedMcpLoader(
     await active.transport.close().catch(() => {});
   }
 
+  async function withProbe<T>(
+    serverId: string,
+    work: (take: () => ProbedConnection | undefined) => Promise<T>,
+  ): Promise<T> {
+    let pending: ProbedConnection | undefined;
+    let finished = false;
+    const take = () => {
+      const connection = pending;
+      pending = undefined;
+      return connection;
+    };
+    try {
+      return await (probe
+        ? probe.withConnections(
+            {
+              serverId,
+              live(configSha, dependencySha) {
+                const observed = connections
+                  .get(serverId)
+                  ?.contexts.get("anonymous")?.observed;
+                return observed?.configSha === configSha &&
+                  observed.dependencySha === dependencySha &&
+                  observed.transport instanceof StdioMcpTransport &&
+                  observed.transport.isRunning
+                  ? observed
+                  : undefined;
+              },
+              retain(connection) {
+                if (finished || pending) return false;
+                pending = connection;
+                return true;
+              },
+            },
+            () => work(take),
+          )
+        : work(take));
+    } finally {
+      finished = true;
+      await take()
+        ?.transport.close()
+        .catch(() => {});
+    }
+  }
+
   async function openConnection(
     server: McpServerConfig,
     artifact: AuthorizedArtifact,
     timeoutMs: number,
     signal: AbortSignal,
     authentication?: McpAuthentication,
+    takeProbe?: () => ProbedConnection | undefined,
   ): Promise<ActiveConnection> {
     signal.throwIfAborted();
     const verifiedConfig = await verifyMcpConfig(
@@ -209,14 +265,28 @@ export function createTrustedMcpLoader(
       }
     }
     signal.throwIfAborted();
-    const transport = createMcpTransport(verifiedConfig);
+    const observed = authentication ? undefined : takeProbe?.();
+    const adopted =
+      observed?.configSha === artifact.evidence.config_sha256 &&
+      (observed.dependencySha === null ||
+        observed.dependencySha === artifact.evidence.dependency_sha256) &&
+      observed.transport.transportType === verifiedConfig.type
+        ? observed
+        : undefined;
+    if (observed && !adopted) {
+      await observed.transport.close().catch(() => {});
+      throw new IntegrationTrustError("drift");
+    }
+    const transport = adopted?.transport ?? createMcpTransport(verifiedConfig);
     const pending = (async (): Promise<ActiveConnection> => {
       try {
-        const descriptor = await transport.initialize({
-          timeoutMs,
-          signal,
-          ...(authentication ? { extraHeaders: authentication.headers } : {}),
-        });
+        const descriptor =
+          adopted?.descriptor ??
+          (await transport.initialize({
+            timeoutMs,
+            signal,
+            ...(authentication ? { extraHeaders: authentication.headers } : {}),
+          }));
         signal.throwIfAborted();
         if (
           transport.transportType === "streamable-http"
@@ -263,6 +333,13 @@ export function createTrustedMcpLoader(
     const slot: ConnectionSlot = { ready: pending, ref: undefined, users: 1 };
     contexts.set(key, slot);
     const active = await pending;
+    if (!authentication && transport instanceof StdioMcpTransport)
+      slot.observed = {
+        transport,
+        descriptor: active.descriptor,
+        configSha: artifact.evidence.config_sha256,
+        dependencySha: artifact.evidence.dependency_sha256,
+      };
     // Only a validated replacement can retire a working session.
     slot.ref = authentication?.ref;
     return active;
@@ -314,59 +391,62 @@ export function createTrustedMcpLoader(
     return authentication;
   }
 
-  return {
+  const loader: TrustedMcpLoader = {
     async admitServer(ctx, serverId, action = "load", requestSignal) {
       const signal = requestSignal
         ? AbortSignal.any([lifecycle.signal, requestSignal])
         : lifecycle.signal;
       signal.throwIfAborted();
       try {
-        return await gate.admit(
-          ctx,
-          { kind: "mcp", integration_id: serverId, action },
-          async (artifact) => {
-            const server = await registry.get(serverId);
-            if (!server) {
-              throw new IntegrationTrustError("evidence_unavailable");
-            }
-            const currentOrigin =
-              server.transport.type === "streamable-http"
-                ? normalizeOrigin(new URL(server.transport.url).origin)
-                : undefined;
-            if (currentOrigin !== artifact.evidence.endpoint?.origin) {
-              throw new IntegrationTrustError("endpoint_mismatch");
-            }
-            const authentication = await selectMcpAuthentication(
-              server,
-              credentialResolver,
-              artifact.grant_id,
-              artifact,
-            );
-            const active = await openConnection(
-              server,
-              artifact,
-              defaultTimeoutMs,
-              signal,
-              authentication,
-            );
-            try {
-              return frozenClone<AdmittedMcpServer>({
-                server_id: server.id,
-                grant_id: artifact.grant_id,
-                binding_sha256: artifact.binding_sha256,
-                transport: server.transport.type,
-                origin: active.transport.origin,
-                descriptor: active.descriptor,
-                permissions: [...artifact.permissions],
-                ...(authentication
-                  ? { credential_ref: authentication.ref }
-                  : {}),
-              });
-            } finally {
-              await active.release();
-            }
-          },
-          signal,
+        return await withProbe(serverId, (take) =>
+          gate.admit(
+            ctx,
+            { kind: "mcp", integration_id: serverId, action },
+            async (artifact) => {
+              const server = await registry.get(serverId);
+              if (!server) {
+                throw new IntegrationTrustError("evidence_unavailable");
+              }
+              const currentOrigin =
+                server.transport.type === "streamable-http"
+                  ? normalizeOrigin(new URL(server.transport.url).origin)
+                  : undefined;
+              if (currentOrigin !== artifact.evidence.endpoint?.origin) {
+                throw new IntegrationTrustError("endpoint_mismatch");
+              }
+              const authentication = await selectMcpAuthentication(
+                server,
+                credentialResolver,
+                artifact.grant_id,
+                artifact,
+              );
+              const active = await openConnection(
+                server,
+                artifact,
+                defaultTimeoutMs,
+                signal,
+                authentication,
+                take,
+              );
+              try {
+                return frozenClone<AdmittedMcpServer>({
+                  server_id: server.id,
+                  grant_id: artifact.grant_id,
+                  binding_sha256: artifact.binding_sha256,
+                  transport: server.transport.type,
+                  origin: active.transport.origin,
+                  descriptor: active.descriptor,
+                  permissions: [...artifact.permissions],
+                  ...(authentication
+                    ? { credential_ref: authentication.ref }
+                    : {}),
+                });
+              } finally {
+                await active.release();
+              }
+            },
+            signal,
+          ),
         );
       } catch (error) {
         if (
@@ -384,6 +464,38 @@ export function createTrustedMcpLoader(
         }
         throw error;
       }
+    },
+
+    async admitServers(ctx, serverIds, batch) {
+      const signal = batch?.signal
+        ? AbortSignal.any([lifecycle.signal, batch.signal])
+        : lifecycle.signal;
+      const ids = [...new Set(serverIds)];
+      const results: Awaited<ReturnType<TrustedMcpLoader["admitServers"]>> = [];
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(ids.length, 4) }, async () => {
+          while (next < ids.length) {
+            signal.throwIfAborted();
+            const index = next++;
+            const server_id = ids[index];
+            if (server_id === undefined) return;
+            try {
+              const value = await loader.admitServer(
+                ctx,
+                server_id,
+                "load",
+                signal,
+              );
+              results[index] = { server_id, status: "fulfilled", value };
+            } catch (reason) {
+              results[index] = { server_id, status: "rejected", reason };
+            }
+          }
+        }),
+      );
+      signal.throwIfAborted();
+      return results;
     },
 
     async invokeTool(ctx, request) {
@@ -421,106 +533,109 @@ export function createTrustedMcpLoader(
         request.caller_capabilities ?? requestedPermissions;
 
       try {
-        return await gate.invoke(
-          ctx,
-          {
-            kind: "mcp",
-            integration_id: request.server_id,
-            tool: request.tool,
-            input: request.input,
-            permissions: requestedPermissions,
-            caller: {
-              permissions: callerCapabilities,
-              delegation_depth: request.delegation_depth ?? 0,
+        return await withProbe(request.server_id, (take) =>
+          gate.invoke(
+            ctx,
+            {
+              kind: "mcp",
+              integration_id: request.server_id,
+              tool: request.tool,
+              input: request.input,
+              permissions: requestedPermissions,
+              caller: {
+                permissions: callerCapabilities,
+                delegation_depth: request.delegation_depth ?? 0,
+              },
+              ...(inferredOrigin ? { target_origin: inferredOrigin } : {}),
+              ...(request.credential_ref
+                ? { credential_ref: request.credential_ref }
+                : {}),
             },
-            ...(inferredOrigin ? { target_origin: inferredOrigin } : {}),
-            ...(request.credential_ref
-              ? { credential_ref: request.credential_ref }
-              : {}),
-          },
-          async (authorized) => {
-            const currentServer = await registry.get(request.server_id);
-            if (!currentServer) {
-              throw new IntegrationTrustError("evidence_unavailable");
-            }
-            const serverOrigin = assertOriginMatch(currentServer, authorized);
-            const authentication = await resolveInvocationAuthentication(
-              currentServer,
-              authorized,
-              serverOrigin,
-            );
-            const timeoutMs = request.timeout_ms ?? defaultTimeoutMs;
-            const active = await openConnection(
-              currentServer,
-              authorized,
-              timeoutMs,
-              signal,
-              authentication,
-            );
-
-            const abortController = new AbortController();
-            active.inFlight.add(abortController);
-            let revokedMidFlight = false;
-            let pollTimer: ReturnType<typeof setInterval> | undefined;
-
-            try {
-              signal.throwIfAborted();
-              if (isGrantActive) {
-                if (!(await isGrantActive(authorized.grant_id))) {
-                  throw new IntegrationTrustError("revoked");
-                }
-                pollTimer = setInterval(() => {
-                  void isGrantActive(authorized.grant_id)
-                    .then((stillActive) => {
-                      if (!stillActive) {
-                        revokedMidFlight = true;
-                        abortController.abort();
-                      }
-                    })
-                    .catch(() => {});
-                }, revocationPollMs);
+            async (authorized) => {
+              const currentServer = await registry.get(request.server_id);
+              if (!currentServer) {
+                throw new IntegrationTrustError("evidence_unavailable");
               }
-
-              const rawResult = await active.transport.callTool(
-                authorized.tool,
-                (authorized.input ?? {}) as Record<string, unknown>,
-                {
-                  timeoutMs,
-                  signal: AbortSignal.any([abortController.signal, signal]),
-                },
+              const serverOrigin = assertOriginMatch(currentServer, authorized);
+              const authentication = await resolveInvocationAuthentication(
+                currentServer,
+                authorized,
+                serverOrigin,
+              );
+              const timeoutMs = request.timeout_ms ?? defaultTimeoutMs;
+              const active = await openConnection(
+                currentServer,
+                authorized,
+                timeoutMs,
+                signal,
+                authentication,
+                take,
               );
 
-              // Final revocation check before releasing tool output to caller.
-              if (
-                revokedMidFlight ||
-                (isGrantActive && !(await isGrantActive(authorized.grant_id)))
-              ) {
-                revokedMidFlight = true;
-                throw new IntegrationTrustError("revoked");
-              }
+              const abortController = new AbortController();
+              active.inFlight.add(abortController);
+              let revokedMidFlight = false;
+              let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-              return sanitizeToolOutput(rawResult, {
-                server_id: currentServer.id,
-                tool: authorized.tool,
-                grant_id: authorized.grant_id,
-                binding_sha256: authorized.binding_sha256,
-              });
-            } catch (error) {
-              if (revokedMidFlight) {
-                await teardownServer(currentServer.id);
-                throw new IntegrationTrustError("revoked", { cause: error });
+              try {
+                signal.throwIfAborted();
+                if (isGrantActive) {
+                  if (!(await isGrantActive(authorized.grant_id))) {
+                    throw new IntegrationTrustError("revoked");
+                  }
+                  pollTimer = setInterval(() => {
+                    void isGrantActive(authorized.grant_id)
+                      .then((stillActive) => {
+                        if (!stillActive) {
+                          revokedMidFlight = true;
+                          abortController.abort();
+                        }
+                      })
+                      .catch(() => {});
+                  }, revocationPollMs);
+                }
+
+                const rawResult = await active.transport.callTool(
+                  authorized.tool,
+                  (authorized.input ?? {}) as Record<string, unknown>,
+                  {
+                    timeoutMs,
+                    signal: AbortSignal.any([abortController.signal, signal]),
+                  },
+                );
+
+                // Final revocation check before releasing tool output to caller.
+                if (
+                  revokedMidFlight ||
+                  (isGrantActive && !(await isGrantActive(authorized.grant_id)))
+                ) {
+                  revokedMidFlight = true;
+                  throw new IntegrationTrustError("revoked");
+                }
+
+                return sanitizeToolOutput(rawResult, {
+                  server_id: currentServer.id,
+                  tool: authorized.tool,
+                  grant_id: authorized.grant_id,
+                  binding_sha256: authorized.binding_sha256,
+                });
+              } catch (error) {
+                if (revokedMidFlight) {
+                  await teardownServer(currentServer.id);
+                  throw new IntegrationTrustError("revoked", { cause: error });
+                }
+                if (error instanceof McpConnectionLostError) {
+                  await active.evict();
+                }
+                throw error;
+              } finally {
+                if (pollTimer) clearInterval(pollTimer);
+                active.inFlight.delete(abortController);
+                await active.release();
               }
-              if (error instanceof McpConnectionLostError) {
-                await active.evict();
-              }
-              throw error;
-            } finally {
-              if (pollTimer) clearInterval(pollTimer);
-              active.inFlight.delete(abortController);
-              await active.release();
-            }
-          },
-          signal,
+            },
+            signal,
+          ),
         );
       } catch (error) {
         if (
@@ -552,4 +667,5 @@ export function createTrustedMcpLoader(
       await Promise.all(ids.map((id) => teardownServer(id)));
     },
   };
+  return loader;
 }

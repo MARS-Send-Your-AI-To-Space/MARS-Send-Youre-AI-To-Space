@@ -383,6 +383,32 @@ export function projectExtensions(
           checkRoot(id);
           return inner.admitServer(ctx, id, action, signal);
         },
+        async admitServers(ctx, ids, options) {
+          const allowed: string[] = [];
+          const denied = new Map<string, unknown>();
+          const ordered = [...new Set(ids)];
+          for (const id of ordered) {
+            try {
+              checkRoot(id);
+              allowed.push(id);
+            } catch (error) {
+              denied.set(id, error);
+            }
+          }
+          const admitted = await inner.admitServers(ctx, allowed, options);
+          let next = 0;
+          return ordered.map((id) => {
+            if (denied.has(id))
+              return {
+                server_id: id,
+                status: "rejected",
+                reason: denied.get(id),
+              };
+            const result = admitted[next++];
+            if (!result) throw new Error("Missing MCP admission result.");
+            return result;
+          });
+        },
         async invokeTool(ctx, request) {
           checkRoot(request.server_id);
           try {

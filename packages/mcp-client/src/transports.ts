@@ -172,6 +172,11 @@ function parseToolsListPage(raw: unknown): {
         : {}),
       inputSchema,
       ...(outputSchema ? { outputSchema } : {}),
+      ...(isRecord(t.annotations) &&
+      t.annotations.readOnlyHint === true &&
+      t.annotations.destructiveHint !== true
+        ? { annotations: { readOnlyHint: true } }
+        : {}),
     });
   }
   const nextCursor =

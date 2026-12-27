@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
@@ -27,6 +27,10 @@ import {
   type WorkspaceSearchResult,
 } from "@mars/workspaces";
 import { type AssistantMessage, type as defineSchema } from "@oh-my-pi/pi-ai";
+import {
+  registerCustomApi,
+  unregisterCustomApis,
+} from "@oh-my-pi/pi-ai/api-registry";
 import type { CustomTool, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { z } from "zod";
 import {
@@ -35,7 +39,6 @@ import {
   applyEdits,
   applyReplace,
   editOpsSchema,
-  formatAnchored,
   parseText,
   replaceRecovery,
 } from "./anchored-edit";
@@ -45,8 +48,10 @@ import {
   createModelBridge,
   ExecutionLimitError,
   executionFallbacks,
+  INPUT_OVERHEAD,
   type ModelFailureCode,
   maxOutputTokens,
+  modelLimits,
   type SharedBudget,
   selectExecutionModel,
   toChatRequest,
@@ -262,7 +267,7 @@ export function initialRequestAllowance(options: {
     ],
     tools: tools as never,
   });
-  return Buffer.byteLength(JSON.stringify(request), "utf8") + 512;
+  return Buffer.byteLength(JSON.stringify(request), "utf8") + INPUT_OVERHEAD;
 }
 
 export function optionalInstructionCapacity(options: {
@@ -289,6 +294,35 @@ export function optionalInstructionCapacity(options: {
     options.budget.max_tokens,
   );
   return Math.max(0, limit - allowance - MIN_INITIAL_OUTPUT_RESERVE);
+}
+
+export function replayInstructionCapacity(
+  options: Parameters<typeof initialRequestAllowance>[0] & {
+    model: ModelConfig;
+    budget: Budget;
+    committed?: { tokens: number; usd: number } | undefined;
+  },
+): number {
+  const limits = modelLimits(
+    {
+      budget: options.budget,
+      ledger: {
+        reserved_tokens: options.committed?.tokens ?? 0,
+        reserved_usd: options.committed?.usd ?? 0,
+      },
+    },
+    options.model,
+  );
+  const reply = Math.min(
+    maxOutputTokens(options.model),
+    MIN_INITIAL_OUTPUT_RESERVE,
+  );
+  return Math.max(
+    0,
+    limits.inputLimit(reply) +
+      INPUT_OVERHEAD -
+      initialRequestAllowance(options),
+  );
 }
 
 function allowanceEditTool(format: EditFormat | undefined, patch: boolean) {
@@ -732,25 +766,24 @@ export function boundPatchSummary(
   text: string,
   limit = PATCH_OUTPUT_LIMIT,
 ): string {
-  const encoder = new TextEncoder();
-  const bytes = encoder.encode(text);
-  if (bytes.byteLength <= limit) return text;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= limit) return text;
   const marker = (omitted: number) =>
     `\n[summary truncated: ${omitted} more bytes omitted]`;
-  const boundary = (end: number) => {
-    let cut = Math.max(0, Math.min(end, bytes.byteLength));
-    while (cut > 0 && ((bytes[cut] ?? 0) & 0xc0) === 0x80) cut--;
-    return cut;
-  };
   // The omitted count never exceeds the total, so reserving the marker for
   // the total's digit count keeps the final text within the limit. A limit
   // too small for the marker yields a bare, boundary-aligned prefix.
-  const reserved = encoder.encode(marker(bytes.byteLength)).byteLength;
-  if (limit <= reserved)
-    return new TextDecoder().decode(bytes.subarray(0, boundary(limit)));
-  const keep = boundary(limit - reserved);
-  const prefix = new TextDecoder().decode(bytes.subarray(0, keep));
-  return `${prefix}${marker(bytes.byteLength - keep)}`;
+  const reserved = marker(bytes).length;
+  const kept = utf8Prefix(text, limit <= reserved ? limit : limit - reserved);
+  const prefix = new TextDecoder().decode(kept);
+  return limit <= reserved ? prefix : `${prefix}${marker(bytes - kept.length)}`;
+}
+
+function utf8Prefix(text: string, maxBytes: number): Buffer {
+  const bytes = Buffer.from(text.slice(0, Math.max(0, maxBytes) + 1), "utf8");
+  let end = Math.max(0, Math.min(maxBytes, bytes.length));
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end);
 }
 
 export interface RuntimePatch {
@@ -829,6 +862,7 @@ export interface RuntimeSessionOptions {
   approvals: { read: boolean; write: boolean; execute: boolean };
   tools: RuntimeTools;
   mcp?: RuntimeMcp;
+  onMcpSchemaBytes?(bytes: number): void;
   recall?(query: string): Promise<string>;
   collaboration?: RuntimeCollaboration;
   botSessions?: RuntimeBotSessions;
@@ -982,6 +1016,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     )
     .digest("hex");
   const providerId = `mars-${scopeKey}`;
+  const apiId = `mars-${randomUUID()}`;
+  const releaseApi = () => unregisterCustomApis(apiId);
   const binding = {
     scope_key: scopeKey,
     // A route can change its serving model without rebinding the SDK journal.
@@ -1108,6 +1144,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     await manager.ensureOnDisk();
     await manager.flush();
   };
+  let repairPending = false;
   let modelFailure: ModelFailureCode | undefined;
   const bridge = createModelBridge({
     registry: options.registry,
@@ -1136,7 +1173,16 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     },
     budget: task.budget,
     ledger,
-    persistLedger,
+    persistLedger: async (value) => {
+      if (repairPending) {
+        manager.appendCustomEntry(
+          "mars.run",
+          options.resume?.steeringIds ?? [],
+        );
+        repairPending = false;
+      }
+      await persistLedger(value);
+    },
     ...(options.sharedBudget ? { sharedBudget: options.sharedBudget } : {}),
     signal: controller.signal,
     onFailure: (code) => {
@@ -1148,10 +1194,9 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ...(options.seed !== undefined ? { seed: options.seed } : {}),
   });
   models.registerProvider(providerId, {
-    api: providerId,
+    api: apiId,
     apiKey: "mars-host-managed",
     baseUrl: "https://mars.invalid",
-    streamSimple: bridge,
     models: [
       {
         id: binding.model_id,
@@ -1252,7 +1297,6 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       : []),
     ...(approvals.execute ? [executeTool(deps, options.tools)] : []),
   ];
-  let created: Awaited<ReturnType<typeof createAgentSession>>;
   let mcp: Awaited<ReturnType<RuntimeMcp>> | undefined;
   let mcpClose: Promise<void> | undefined;
   const closeMcp = () => {
@@ -1266,23 +1310,37 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     },
     { once: true },
   );
-  try {
-    if (!checkpoints.restored && options.mcp && selected.capabilities.tools) {
+  async function createSession() {
+    if (options.mcp && selected.capabilities.tools) {
       mcp = await options.mcp(cwd, task.scope);
       const context: RequestContext = {
         schema_version: 1,
         scope: task.scope,
         request_id: task.task_id,
       };
-      customTools.push(
-        ...(await admittedMcpTools(deps, mcp, context, controller.signal)),
+      const admitted = await admittedMcpTools(
+        deps,
+        mcp,
+        context,
+        controller.signal,
       );
+      customTools.push(...admitted);
+      if (options.onMcpSchemaBytes) {
+        const request = toChatRequest({
+          messages: [],
+          tools: admitted as never,
+        });
+        options.onMcpSchemaBytes(
+          Buffer.byteLength(JSON.stringify(request)) -
+            Buffer.byteLength(JSON.stringify({ messages: [] })),
+        );
+      }
     }
-    await persistLedger(ledger);
     const model = models.find(providerId, binding.model_id);
     if (!model)
       throw new Error("Failed to register the selected execution model.");
-    created = await createAgentSession({
+    registerCustomApi(apiId, bridge, apiId);
+    const { session } = await createAgentSession({
       cwd,
       agentDir: resolve(stateDir, "agent"),
       authStorage,
@@ -1322,22 +1380,36 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       rebindModelAfterDiscovery: false,
       systemPrompt: systemPrompt,
     });
-  } catch (error) {
-    await closeMcp();
-    models.unregisterProvider(providerId);
-    await manager.close();
-    await authStorage.close();
-    throw error;
+    const registeredTools = expectedTools().map((name) =>
+      session.getToolByName(name),
+    );
+    const readOnlyMcpTools = new Set(
+      customTools
+        .filter((tool) => tool.mcpReadOnlyHint)
+        .map((tool) => tool.name),
+    );
+    if (
+      JSON.stringify(session.getActiveToolNames().sort()) !==
+        JSON.stringify(expectedTools()) ||
+      registeredTools.some((tool) => !tool)
+    ) {
+      await session.dispose();
+      throw new Error("Execution runtime enabled unexpected tools.");
+    }
+    for (const tool of registeredTools) {
+      if (!tool) continue;
+      const shared =
+        readOnlyMcpTools.has(tool.name) ||
+        (!options.tools.readHooks &&
+          (tool.name === "mars_read" || tool.name === "mars_grep"));
+      // The SDK's CustomTool registration does not propagate concurrency.
+      Object.defineProperty(tool, "concurrency", {
+        value: shared ? "shared" : "exclusive",
+      });
+    }
+    return session;
   }
-  const session = created.session;
-  manager.appendCustomEntry("mars.edit_format", editFormat);
-  const journalPath = manager.getSessionFile();
-  if (!journalPath) {
-    await closeMcp();
-    await session.dispose();
-    await authStorage.close();
-    throw new Error("Missing execution journal.");
-  }
+  const expectedTools = () => customTools.map((tool) => tool.name).sort();
   interface RunTurns {
     replyId: string | undefined;
     capped: AssistantMessage | undefined;
@@ -1345,7 +1417,8 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   }
   let activeRun: RunTurns | undefined;
   let queuedUpdate: RuntimeObservation | undefined;
-  const unsubscribe = session.subscribe((event) => {
+  type AgentSession = Awaited<ReturnType<typeof createSession>>;
+  const observeSession: Parameters<AgentSession["subscribe"]>[0] = (event) => {
     if (
       activeRun &&
       event.type === "message_end" &&
@@ -1367,6 +1440,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       event.message.stopReason === "length"
     )
       activeRun.capped = event.message;
+    if (!options.onEvent) return;
     const observation: RuntimeObservation = {
       type: event.type,
       session_id: manager.getSessionId(),
@@ -1400,35 +1474,59 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         controller.abort();
         void options.tools.stop().catch(() => undefined);
       });
-  });
-  const expectedTools = customTools.map((tool) => tool.name).sort();
-  if (
-    JSON.stringify(session.getActiveToolNames().sort()) !==
-    JSON.stringify(expectedTools)
-  ) {
-    await closeMcp();
-    await session.dispose();
-    models.unregisterProvider(providerId);
-    await authStorage.close();
-    throw new Error("Execution runtime enabled unexpected tools.");
+  };
+  let session: AgentSession | undefined;
+  let sessionInit: ReturnType<typeof createSession> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  function startSession() {
+    sessionInit ??= (async () => {
+      if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+      deadlineTimer = setTimeout(
+        () => {
+          controller.abort(new ExecutionLimitError());
+          void session?.abort().catch(() => undefined);
+          void options.tools.stop().catch(() => undefined);
+        },
+        Math.max(1, ledger.deadline - Date.now()),
+      );
+      deadlineTimer.unref();
+      const created = await createSession();
+      session = created;
+      controller.signal.throwIfAborted();
+      if (Date.now() >= ledger.deadline) throw new ExecutionLimitError();
+      unsubscribe = created.subscribe(observeSession);
+      return created;
+    })();
+    return sessionInit;
   }
-  const deadlineTimer = setTimeout(
-    () => {
-      if (checkpoints.restored) return;
-      controller.abort(new ExecutionLimitError());
-      void session.abort().catch(() => undefined);
-      void options.tools.stop().catch(() => undefined);
-    },
-    Math.max(1, ledger.deadline - Date.now()),
-  );
-  deadlineTimer.unref();
+  let journalPath: string;
+  try {
+    await persistLedger(ledger);
+    const file = manager.getSessionFile();
+    if (!file) throw new Error("Missing execution journal.");
+    journalPath = file;
+    // Restoring a durable outcome needs no SDK or MCP dispatch setup.
+    if (!checkpoints.restored) await startSession();
+    manager.appendCustomEntry("mars.edit_format", editFormat);
+  } catch (error) {
+    clearTimeout(deadlineTimer);
+    releaseApi();
+    await closeMcp();
+    if (session) await session.dispose();
+    else await manager.close();
+    await authStorage.close();
+    throw error;
+  }
   return {
     sessionId: manager.getSessionId(),
     journalPath,
     modelId: binding.model_id,
     editFormat,
     /** Exact tool allow-list of this session, sorted; nothing outside it exists for the model. */
-    toolNames: [...expectedTools],
+    get toolNames() {
+      return expectedTools();
+    },
     journalSnapshot(view: "full" | "history" = "full"): {
       session_id: string;
       entries: unknown[];
@@ -1460,7 +1558,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         ],
       });
     },
-    async run(instruction: string): Promise<RuntimeOutcome> {
+    async run(instruction: string, repair = false): Promise<RuntimeOutcome> {
       if (disposed || running || controller.signal.aborted)
         throw new Error("Runtime is stopped or already running.");
       if (
@@ -1477,8 +1575,28 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       };
       activeRun = run;
       try {
-        const restored = checkpoints.begin();
+        if (!checkpoints.restored) {
+          try {
+            await startSession();
+          } catch (error) {
+            if (
+              !(error instanceof ExecutionLimitError) &&
+              !(controller.signal.reason instanceof ExecutionLimitError)
+            )
+              throw error;
+            return {
+              status: "failed",
+              content: "",
+              error: "The execution deadline expired before dispatch.",
+              failure_code: "deadline_exceeded",
+              usage: { ...ledger },
+            };
+          }
+        }
+        repairPending = repair;
+        const restored = checkpoints.begin(repair);
         if (restored) return { ...restored, usage: { ...ledger } };
+        if (!session) throw new Error("Execution runtime is unavailable.");
         await session.prompt(instruction);
         await observations;
         if (observationFailure) {
@@ -1542,6 +1660,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     async steer(instruction: string) {
       if (
         !running ||
+        !session ||
         disposed ||
         controller.signal.aborted ||
         !instruction.trim() ||
@@ -1555,11 +1674,11 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       controller.abort();
       const stopped = await Promise.allSettled([
         Promise.resolve().then(closeMcp),
-        Promise.resolve().then(() => session.abort()),
+        Promise.resolve().then(() => session?.abort()),
         Promise.resolve().then(() => options.tools.stop()),
       ]);
       const persisted = await Promise.allSettled([
-        observations.then(() => session.flushToDisk()),
+        observations.then(() => session?.flushToDisk()),
       ]);
       if (
         [...stopped, ...persisted].some(
@@ -1573,15 +1692,18 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       disposed = true;
       controller.abort();
       clearTimeout(deadlineTimer);
-      unsubscribe();
+      await sessionInit?.catch(() => undefined);
+      unsubscribe?.();
       const stopped = await Promise.allSettled([
         Promise.resolve().then(closeMcp),
         Promise.resolve().then(() => options.tools.stop()),
-        Promise.resolve().then(() => session.dispose()),
+        Promise.resolve().then(() =>
+          session ? session.dispose() : manager.close(),
+        ),
       ]);
       const released = await Promise.allSettled([
         observations,
-        Promise.resolve().then(() => models.unregisterProvider(providerId)),
+        Promise.resolve().then(releaseApi),
         Promise.resolve().then(() => authStorage.close()),
       ]);
       if (
@@ -1609,19 +1731,12 @@ async function admittedMcpTools(
   sessionSignal: AbortSignal,
 ): Promise<CustomTool[]> {
   const tools: CustomTool[] = [];
-  for (const serverId of await listServerIds()) {
-    sessionSignal.throwIfAborted();
-    let admitted: Awaited<ReturnType<TrustedMcpLoader["admitServer"]>>;
-    try {
-      admitted = await loader.admitServer(
-        context,
-        serverId,
-        "load",
-        sessionSignal,
-      );
-    } catch {
-      continue;
-    }
+  const outcomes = await loader.admitServers(context, await listServerIds(), {
+    signal: sessionSignal,
+  });
+  for (const outcome of outcomes) {
+    if (outcome.status !== "fulfilled") continue;
+    const { server_id: serverId, value: admitted } = outcome;
     if (
       admitted.origin &&
       !admitted.permissions.some(
@@ -1630,7 +1745,8 @@ async function admittedMcpTools(
       )
     )
       continue;
-    for (const { name: tool, inputSchema } of admitted.descriptor.tools) {
+    for (const { name: tool, inputSchema, annotations } of admitted.descriptor
+      .tools) {
       if (
         !admitted.permissions.some(
           (p) => p.capability === "tool.invoke" && p.resource === tool,
@@ -1648,6 +1764,7 @@ async function admittedMcpTools(
         label: name,
         description: `Call approved MCP tool ${label} on server ${serverId}.`,
         parameters: mcpToolParameters(inputSchema),
+        ...(annotations?.readOnlyHint ? { mcpReadOnlyHint: true } : {}),
         async execute(_id, params, _update, _ctx, signal) {
           await checkTool(null, signal);
           const input = z.record(z.unknown()).parse(params);
@@ -1678,7 +1795,29 @@ async function admittedMcpTools(
   return tools;
 }
 
+const mcpParameterCache = new Map<string, Record<string, unknown>>();
+
 function mcpToolParameters(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const key = JSON.stringify(schema);
+  if (key.length > 16_384) return projectMcpToolParameters(schema);
+  const cached = mcpParameterCache.get(key);
+  if (cached) {
+    mcpParameterCache.delete(key);
+    mcpParameterCache.set(key, cached);
+    return structuredClone(cached);
+  }
+  const projected = projectMcpToolParameters(schema);
+  if (mcpParameterCache.size >= 256) {
+    const oldest = mcpParameterCache.keys().next().value;
+    if (oldest !== undefined) mcpParameterCache.delete(oldest);
+  }
+  mcpParameterCache.set(key, structuredClone(projected));
+  return projected;
+}
+
+function projectMcpToolParameters(
   schema: Record<string, unknown>,
 ): Record<string, unknown> {
   const types = new Set([
@@ -2057,7 +2196,8 @@ function readRows(
   let bytes = Buffer.byteLength(header, "utf8");
   let last = offset - 1;
   for (let n = offset; n <= end; n++) {
-    const row = hashed ? formatAnchored(lines, n, n) : (lines[n - 1] ?? "");
+    const line = lines[n - 1] ?? "";
+    const row = hashed ? `${anchorOf(n, line)}|${line}` : line;
     const notice = `[truncated at line ${n - 1} of ${lines.length}; continue with offset=${n}]`;
     const size = Buffer.byteLength(row, "utf8") + 1;
     if (bytes + size + Buffer.byteLength(notice, "utf8") + 1 > outputBytes) {
@@ -2068,13 +2208,9 @@ function readRows(
             ? "mars_apply_patch"
             : "mars_replace";
         const truncated = `[line ${n} truncated; options: ${editHint} or mars_execute to inspect; continue with offset=${n + 1}]`;
-        const encoded = Buffer.from(row, "utf8");
-        let end = Math.max(
-          0,
-          outputBytes - bytes - Buffer.byteLength(truncated, "utf8") - 2,
-        );
-        while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end--;
-        rows.push(encoded.subarray(0, end).toString("utf8"), truncated);
+        const room =
+          outputBytes - bytes - Buffer.byteLength(truncated, "utf8") - 2;
+        rows.push(utf8Prefix(row, room).toString("utf8"), truncated);
         return rows.join("\n");
       }
       rows.push(notice);

@@ -359,10 +359,16 @@ export interface ModelBridgeOptions {
   workspaceRoots?: readonly string[];
 }
 
-const INPUT_OVERHEAD = 512;
+export const INPUT_OVERHEAD = 512;
 
-function modelLimits(
-  { budget, ledger }: ModelBridgeOptions,
+export function modelLimits(
+  {
+    budget,
+    ledger,
+  }: {
+    budget: Budget;
+    ledger: Pick<BudgetLedger, "reserved_tokens" | "reserved_usd">;
+  },
   selected: ModelConfig,
   streamOptions?: SimpleStreamOptions,
 ) {
@@ -568,6 +574,8 @@ export function createModelBridge(options: ModelBridgeOptions) {
         let pendingFallback: string | undefined;
         let textIndex = -1;
         let emittedText = "";
+        let textBytes = 0;
+        let lastCodeUnit = 0;
         const toolCalls: ToolCall[] = [];
         let done = false;
         stream.push({ type: "start", partial: output });
@@ -649,9 +657,17 @@ export function createModelBridge(options: ModelBridgeOptions) {
                 partial: output,
               });
             }
+            textBytes += Buffer.byteLength(event.text, "utf8");
+            if (event.text.length > 0) {
+              if (
+                (lastCodeUnit & 0xfc00) === 0xd800 &&
+                (event.text.charCodeAt(0) & 0xfc00) === 0xdc00
+              )
+                textBytes -= 2; // A split surrogate pair encodes to 4 bytes, not 6.
+              lastCodeUnit = event.text.charCodeAt(event.text.length - 1);
+            }
+            if (textBytes > maxTokens * 16) throw new ExecutionLimitError();
             emittedText += event.text;
-            if (Buffer.byteLength(emittedText, "utf8") > maxTokens * 16)
-              throw new ExecutionLimitError();
             const block = output.content[textIndex];
             if (block?.type === "text") block.text = emittedText;
             stream.push({
