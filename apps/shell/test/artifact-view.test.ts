@@ -151,7 +151,7 @@ test("task details preview Markdown and JSON from a real workspace collection", 
         (el) => el.getAttribute("class") === "untrusted-text",
       )[0];
       expect(new TextEncoder().encode(source?.textContent)).toEqual(
-        await artifacts.get(context, ref),
+        new Uint8Array(await artifacts.get(context, ref)),
       );
       previews.push(
         findAll(
