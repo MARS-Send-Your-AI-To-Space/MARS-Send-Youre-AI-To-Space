@@ -109,6 +109,7 @@ export class Assistant {
       type: "assistantState",
       configured: Boolean(key),
       completesSend: true,
+      ...(request.sendId && { sendId: request.sendId }),
     } as const;
     if (!key)
       return {
@@ -153,6 +154,7 @@ export class Assistant {
       );
       const updated: AssistantSession = {
         id: request.id,
+        ...(request.sendId && { lastSendId: request.sendId }),
         title: existing?.title ?? request.text.slice(0, 80),
         messages: [...messages, { role: "assistant", content: reply }],
       };

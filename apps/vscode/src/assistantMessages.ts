@@ -10,6 +10,7 @@ export const AssistantSessionsSchema = z
   .array(
     z.object({
       id: sessionId,
+      lastSendId: z.string().uuid().optional(),
       title: z.string().max(80),
       messages: z.array(turn).max(100),
     }),
@@ -25,6 +26,7 @@ export const AssistantRequestSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("assistantSend"),
       id: sessionId,
+      sendId: z.string().uuid().optional(),
       text: z.string().trim().min(1).max(8000),
       consent: z.literal(true),
     })
@@ -51,6 +53,7 @@ export type AssistantState = {
   configured: boolean;
   sessions?: AssistantSession[];
   completesSend?: boolean;
+  sendId?: string;
   error?: string;
 };
 export type AssistantDeletion = { type: "assistantDeleted"; id: string } & (

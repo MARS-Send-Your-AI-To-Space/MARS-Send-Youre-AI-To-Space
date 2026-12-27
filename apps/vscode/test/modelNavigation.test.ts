@@ -34,6 +34,12 @@ class TestElement {
     if (!this.disabled) this.onClick?.();
   }
 
+  value = "";
+  focus() {}
+  dispatchEvent() {}
+  replaceChildren(...children: TestElement[]) {
+    this.children = children;
+  }
   showModal() {}
 
   close() {
@@ -297,5 +303,32 @@ test("task handoff copies a request at the limit but explains why longer replies
     expect(
       elements.some((node) => node.textContent.includes("20,000-character")),
     ).toBe(true);
+  });
+});
+
+test("quick starts keep an unsent message until replacement is confirmed", () => {
+  withDocument((body) => {
+    const noop = () => {};
+    const chat = renderChat(
+      {
+        activeId: "new",
+        sessions: [],
+        draft: "Keep this",
+        configured: true,
+        consent: false,
+        loading: false,
+      },
+      { draft: noop, consent: noop, send: noop, settings: noop, task: noop },
+    );
+    body.append(chat as unknown as TestElement);
+    const find = (key: string) =>
+      body.descendants().find((node) => node.dataset.focusKey === key);
+    find("suggestion-0")?.click();
+    expect(find("cancel-draft-replacement")).toBeDefined();
+    find("cancel-draft-replacement")?.click();
+    expect(find("assistant-input")?.value).toBe("Keep this");
+    find("suggestion-0")?.click();
+    find("confirm-draft-replacement")?.click();
+    expect(find("assistant-input")?.value).toContain("Help me think");
   });
 });

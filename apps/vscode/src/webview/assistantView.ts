@@ -1,5 +1,5 @@
 import type { AssistantSession, AssistantTurn } from "../assistantMessages";
-import { button, h } from "./dom";
+import { button, confirmDraftReplacement, h } from "./dom";
 
 export type Chat = {
   sessions: AssistantSession[];
@@ -51,20 +51,25 @@ function welcome(): HTMLElement {
   );
 }
 
-function quickStarts(): HTMLElement {
+function quickStarts(input: HTMLTextAreaElement): HTMLElement {
   return h(
     "div",
     { class: "suggestion-grid" },
     ...suggestions.map(([title, prompt], index) => {
       const suggestion = button(title, `suggestion-${index}`, () => {
-        const input =
-          document.querySelector<HTMLTextAreaElement>(".assistant-input");
-        if (input) {
-          input.value = prompt;
-          input.dispatchEvent(new Event("input"));
-          input.focus();
-        }
+        confirmDraftReplacement(
+          input.value,
+          prompt,
+          "Replace your unsent message with this suggestion?",
+          "Replace message",
+          () => {
+            input.value = prompt;
+            input.dispatchEvent(new Event("input"));
+            input.focus();
+          },
+        );
       });
+      suggestion.disabled = input.readOnly;
       suggestion.className = "suggestion";
       const arrow = h("span", { class: "suggestion-arrow" }, "↗");
       arrow.setAttribute("aria-hidden", "true");
@@ -199,7 +204,7 @@ function composer(
       consent,
       "Share this chat with OpenRouter",
     ),
-    empty ? quickStarts() : null,
+    empty ? quickStarts(input) : null,
   );
 }
 

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  acknowledgesDraft,
   chatAfterDeletion,
   restoreWorkbenchState,
 } from "../src/webview/workbenchState";
@@ -46,4 +47,38 @@ test("restores legacy task drafts and discards invalid chat navigation state", (
     activeId: undefined,
     page: "chat",
   });
+});
+
+test("only the matching saved exchange acknowledges a restored submitted draft", () => {
+  const submittedId = crypto.randomUUID();
+  const saved = restoreWorkbenchState({
+    activeId,
+    submittedId,
+    chatDraft: "same text",
+  });
+  const history = {
+    type: "assistantState" as const,
+    configured: true,
+    sessions: [
+      {
+        id: activeId,
+        lastSendId: submittedId,
+        title: "same text",
+        messages: [],
+      },
+    ],
+  };
+  expect(acknowledgesDraft(activeId, saved.submittedId, history)).toBe(true);
+  expect(acknowledgesDraft(activeId, undefined, history)).toBe(false);
+  expect(acknowledgesDraft(activeId, crypto.randomUUID(), history)).toBe(false);
+  expect(acknowledgesDraft(crypto.randomUUID(), submittedId, history)).toBe(
+    false,
+  );
+  expect(
+    acknowledgesDraft(activeId, submittedId, {
+      ...history,
+      completesSend: true,
+      sendId: crypto.randomUUID(),
+    }),
+  ).toBe(false);
 });

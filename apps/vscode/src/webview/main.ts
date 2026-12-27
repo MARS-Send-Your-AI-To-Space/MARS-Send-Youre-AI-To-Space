@@ -18,6 +18,7 @@ import { type Chat, renderChat } from "./assistantView";
 import { button, confirmAction, confirmDraftReplacement, h } from "./dom";
 import { renderOutput } from "./output";
 import {
+  acknowledgesDraft,
   chatAfterDeletion,
   restoreWorkbenchState,
   type WorkbenchPage,
@@ -45,6 +46,7 @@ let state: ViewState | null = null;
 let page = saved.page;
 let modelBusy = false;
 let modelError: string | undefined;
+let submittedId = saved.submittedId;
 let historyOpen = false;
 let historyError: string | undefined;
 const chat: Chat = {
@@ -906,6 +908,7 @@ function persistWorkbenchState(): void {
     request: newTask.request.value,
     criteria: newTask.criteria.value,
     chatDraft: chat.draft,
+    submittedId,
     activeId: chat.activeId,
     page,
   });
@@ -925,6 +928,7 @@ function setConversation(id: string): void {
     "Discard your unsent message and switch chats?",
     "Discard message",
     () => {
+      submittedId = undefined;
       chat.activeId = id;
       chat.draft = "";
       chat.consent = false;
@@ -1072,9 +1076,12 @@ function sendChat(): void {
   )
     return;
   chat.pending = text;
+  submittedId = crypto.randomUUID();
+  persistWorkbenchState();
   delete chat.error;
   vscode.postMessage({
     type: "assistantSend",
+    sendId: submittedId,
     id: chat.activeId,
     text,
     consent: true,
@@ -1086,14 +1093,14 @@ function updateChat(message: AssistantState): void {
   chat.loading = false;
   chat.configured = message.configured;
   if (message.sessions) chat.sessions = message.sessions;
-  if (message.completesSend) {
+  if (acknowledgesDraft(chat.activeId, submittedId, message)) {
     delete chat.pending;
-    if (!message.error) {
-      chat.draft = "";
-      persistWorkbenchState();
-    }
+    submittedId = undefined;
     if (message.error) chat.error = message.error;
-  } else {
+    else chat.draft = "";
+    persistWorkbenchState();
+  }
+  if (!message.completesSend) {
     modelBusy = false;
     modelError = message.error;
     if (message.error && page === "chat") chat.error = message.error;
@@ -1107,6 +1114,7 @@ function updateChatDeletion(message: AssistantDeletion): void {
   historyError = message.error;
   if (message.sessions) {
     chat.sessions = message.sessions;
+    if (message.id === chat.activeId) submittedId = undefined;
     Object.assign(
       chat,
       chatAfterDeletion(chat, message.id, () => crypto.randomUUID()),
@@ -1170,6 +1178,7 @@ function renderPage(): [HTMLElement, HTMLElement?] {
     toolbar(session?.title ?? "New conversation", "✧ Chat"),
     renderChat(chat, {
       draft: (value) => {
+        submittedId = undefined;
         chat.draft = value;
         persistWorkbenchState();
       },

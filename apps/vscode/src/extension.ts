@@ -262,6 +262,8 @@ class WorkbenchViewProvider
             .then(undefined, () => undefined),
         ),
         completesSend: request.type === "assistantSend",
+        ...(request.type === "assistantSend" &&
+          request.sendId && { sendId: request.sendId }),
         error:
           "Could not access MARS chat storage. Check VS Code and try again.",
       };

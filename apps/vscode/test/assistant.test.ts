@@ -49,7 +49,8 @@ describe("assistant", () => {
     });
     expect(calls).toBe(0);
     key = "test-only";
-    expect(await assistant.send(send)).toMatchObject({
+    const sendId = crypto.randomUUID();
+    expect(await assistant.send({ ...send, sendId })).toMatchObject({
       configured: true,
       completesSend: true,
     });
@@ -57,7 +58,12 @@ describe("assistant", () => {
       "Help me plan",
       "Reply to: Help me plan",
     ]);
-    const failed = await assistant.send({ ...send, text: "Retry this" });
+    const failed = await assistant.send({
+      ...send,
+      sendId: crypto.randomUUID(),
+      text: "Retry this",
+    });
+    expect((await assistant.load()).sessions?.[0]?.lastSendId).toBe(sendId);
     expect(failed.error).toContain("Your draft is kept");
     expect(failed.error).not.toContain("private provider response");
     expect(sessions[0]?.messages).toHaveLength(2);
