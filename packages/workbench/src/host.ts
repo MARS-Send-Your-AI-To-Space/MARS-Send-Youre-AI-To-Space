@@ -4027,19 +4027,37 @@ export async function createWorkbenchHost(
       const steeringEventIds: string[] = [];
       let remainingCapacity = Infinity;
       if (replayInitial && queued.length) {
-        const model = options.registry.getModel(savedLaunch.model_id);
-        remainingCapacity = model
-          ? optionalInstructionCapacity({
-              model,
-              budget: runtimeTask(task, savedLaunch.collaboration).budget,
-              ...launchSurface(
-                savedLaunch.approvals,
-                instruction,
-                Boolean(savedLaunch.collaboration?.delegation),
-              ),
-              botSessions: model.capabilities.tools,
-            })
-          : 0;
+        const fallbackIds = savedLaunch.fallback_model_ids?.filter((id) =>
+          options.registry.routes.default?.includes(id),
+        );
+        const needsTools =
+          task.created_by_kind === "bot" ||
+          toolsRequired(
+            savedLaunch.approvals,
+            Boolean(savedLaunch.collaboration),
+          );
+        let model = selectModel(savedLaunch.model_id, needsTools, fallbackIds);
+        for (const id of fallbackIds ?? []) {
+          const fallback = options.registry.getModel(id);
+          if (
+            fallback?.pricing.free &&
+            (!needsTools || fallback.capabilities.tools) &&
+            !options.registry.unavailableReason(fallback.providerId) &&
+            fallback.capabilities.contextWindow >
+              model.capabilities.contextWindow
+          )
+            model = fallback;
+        }
+        remainingCapacity = optionalInstructionCapacity({
+          model,
+          budget: runtimeTask(task, savedLaunch.collaboration).budget,
+          ...launchSurface(
+            savedLaunch.approvals,
+            instruction,
+            Boolean(savedLaunch.collaboration?.delegation),
+          ),
+          botSessions: model.capabilities.tools,
+        });
       }
       for (const [eventId, text] of queued) {
         const addition = `${steeringEventIds.length ? "\n\n" : "\n\nQueued steering instructions:\n"}${text}`;

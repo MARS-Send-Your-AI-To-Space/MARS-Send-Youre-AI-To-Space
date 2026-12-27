@@ -24,6 +24,7 @@ const resume = [
   "resume",
   "resume-before-prompt",
   "replay-small",
+  "replay-fallback",
   "resume-repair",
   "resume-repair-deadline",
   "confirm",
@@ -243,7 +244,7 @@ const api = await createWorkbenchHost({
 if (phase === "reopen") {
   assert.equal((await api.inspect(context(), "task")).status, "completed");
 } else if (resume) {
-  if (phase === "replay-small")
+  if (phase === "replay-small" || phase === "replay-fallback")
     await api.steer(context(), "task", "deferred guidance".padEnd(16000, '"'));
   if (phase === "resume-before-prompt")
     await api.steer(context(), "task", "Use the smallest change.");

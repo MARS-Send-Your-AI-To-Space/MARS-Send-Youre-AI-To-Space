@@ -107,6 +107,29 @@ test(
   30000,
 );
 
+test(
+  "replay keeps guidance when a frozen free fallback has room",
+  () =>
+    withTask(async (root, read) => {
+      const path = join(root, ".mars", "models.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      config.models.push({
+        ...structuredClone(config.models[0]),
+        id: "fixture/large",
+        model: "large",
+      });
+      config.models[0].capabilities.contextWindow = 24576;
+      config.routes.default.push("fixture/large");
+      await writeFile(path, JSON.stringify(config));
+      await worker(root, "before-prompt", true);
+      await worker(root, "replay-fallback");
+      const history = await read("history");
+      expect(JSON.parse(history).model).toBe("large");
+      expect(history).toContain("deferred guidance");
+    }),
+  30000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
