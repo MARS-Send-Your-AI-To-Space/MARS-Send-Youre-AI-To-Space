@@ -359,10 +359,16 @@ export interface ModelBridgeOptions {
   workspaceRoots?: readonly string[];
 }
 
-const INPUT_OVERHEAD = 512;
+export const INPUT_OVERHEAD = 512;
 
-function modelLimits(
-  { budget, ledger }: ModelBridgeOptions,
+export function modelLimits(
+  {
+    budget,
+    ledger,
+  }: {
+    budget: Budget;
+    ledger: Pick<BudgetLedger, "reserved_tokens" | "reserved_usd">;
+  },
   selected: ModelConfig,
   streamOptions?: SimpleStreamOptions,
 ) {

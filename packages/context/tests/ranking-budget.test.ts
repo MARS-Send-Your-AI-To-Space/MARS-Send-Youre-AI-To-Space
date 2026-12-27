@@ -5,6 +5,18 @@ import { extractTypeScript } from "../src/extract-ts";
 import { context, providerFor, putFile, tempRoot, workspace } from "./helpers";
 
 describe("extractors and ranking", () => {
+  test("ranks an unquoted dollar-prefixed call above its bare name", async () => {
+    const root = await tempRoot();
+    await putFile(root, "src/a.ts", "export function run() {}\n");
+    await putFile(root, "src/b.ts", "export function $run() {}\n");
+    const result = await providerFor(root).map(context, {
+      workspace,
+      query: "Locate $run()",
+      max_output_tokens: 300,
+    });
+    expect(result.files[0]?.symbols[0]?.name).toBe("$run");
+  });
+
   test("ranks a mentioned TypeScript symbol above unrelated modules", async () => {
     const root = await tempRoot();
     await putFile(

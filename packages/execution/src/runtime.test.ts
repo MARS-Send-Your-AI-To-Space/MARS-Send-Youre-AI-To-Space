@@ -39,7 +39,34 @@ import {
   openRuntimeSession,
   type RuntimeSession,
   type RuntimeTools,
+  replayInstructionCapacity,
 } from "./runtime";
+
+test("optional replay guidance respects the remaining dollar budget", async () => {
+  const f = await fixture();
+  try {
+    const surface = {
+      approvals: { read: true, write: false, execute: false },
+      recall: false,
+      instruction: "Replay the original request",
+    };
+    const model = selectExecutionModel(f.registry, "fixture/paid");
+    const budget = { ...f.task.budget, max_tokens: 32000, max_usd: 1 };
+    const capacity = replayInstructionCapacity({ ...surface, model, budget });
+    expect(capacity).toBeGreaterThan(0);
+    const remaining = (initialRequestAllowance(surface) + 2) / 1_000_000;
+    expect(
+      replayInstructionCapacity({
+        ...surface,
+        model,
+        budget,
+        committed: { tokens: 0, usd: 1 - remaining },
+      }),
+    ).toBe(0);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("execution journal stores no user or echoed credentials while authentication still works", async () => {
   const f = await fixture();
@@ -2141,6 +2168,10 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
       ...result,
       usage: { ...result.usage, deadline },
     });
+    expect(await restored.run("Try a repair")).toMatchObject({
+      status: "failed",
+      failure_code: "deadline_exceeded",
+    });
     expect(requests).toBe(0);
     await restored.dispose();
     await expect(f.open(options)).rejects.toThrow("budget exhausted");
@@ -2151,6 +2182,50 @@ test("a reviewed crash can publish a saved answer after the deadline but cannot 
     await f.cleanup();
   }
 }, 30000);
+
+test("a follow-up to a restored answer initializes approved MCP tools before dispatch", async () => {
+  const f = await fixture();
+  const http = startStatefulMcpServer(["ping"]);
+  try {
+    const first = await f.open({
+      fetch: async () => sse({ content: "Saved answer." }),
+    });
+    const result = await first.run("Finish the task.");
+    await first.dispose();
+    const { cp, context, config, mcp } = await registerRuntimeMcp(
+      f,
+      http.server.url.origin,
+    );
+    await approveRuntimeMcp(cp, context, config);
+    let initializations = 0;
+    const requests: string[] = [];
+    const resumed = await f.open({
+      sessionFile: first.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      mcp: async () => {
+        initializations++;
+        return mcp();
+      },
+      fetch: async (_url, init) => {
+        requests.push(String(init?.body));
+        return sse({ content: "Repaired." });
+      },
+    });
+    expect(await resumed.run("Resume")).toEqual(result);
+    expect(initializations).toBe(0);
+    expect(requests).toHaveLength(0);
+    const repair = await resumed.run("Repair the failed check.");
+    expect(repair.status).toBe("completed");
+    expect(repair.content).toBe("Repaired.");
+    expect(initializations).toBe(1);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toContain("Repair the failed check.");
+    expect(requests[0]).toContain("mars_mcp_ping_");
+  } finally {
+    await f.cleanup();
+    http.server.stop(true);
+  }
+}, 30_000);
 
 test("a stopped SDK session reopens its original journal and retains budget and conversation", async () => {
   const f = await fixture();

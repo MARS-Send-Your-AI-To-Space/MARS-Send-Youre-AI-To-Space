@@ -54,6 +54,11 @@ import {
 } from "@mars/contracts/path-containment";
 import { z } from "zod";
 
+export {
+  formatVerificationFeedback,
+  nextVerificationRepair,
+} from "./verification-diagnostics";
+
 export const TASK_STORE_FORMAT_VERSION = 1;
 
 const nonempty = z.string().min(1);
@@ -2333,9 +2338,8 @@ export async function createTaskStore(
         ...(patch?.reviewed_interruption
           ? { reviewed_interruption: true }
           : {}),
-        ...(patch?.steering_through
-          ? { steering_through: patch.steering_through }
-          : {}),
+        // Null means no batch was selected. Legacy events lack a cursor.
+        steering_through: patch?.steering_through ?? null,
         ...(patch?.upstream_package_version
           ? { upstream_package_version: patch.upstream_package_version }
           : {}),

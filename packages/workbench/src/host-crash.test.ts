@@ -73,6 +73,75 @@ async function withTask(
   }
 }
 
+test(
+  "SIGKILL after session binding, before the first prompt: recovery replays the launch instruction",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      await worker(root, "resume-before-prompt");
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("Acceptance criteria:");
+      expect(history).toContain("Files exist");
+      expect(history).toContain("Use the smallest change.");
+      expect(history).not.toContain("Continue the task from the saved session");
+    }),
+  30_000,
+);
+
+test(
+  "a second crash retains steering that exceeds the frozen launch model window",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "before-prompt", true);
+      const path = join(root, ".mars", "models.json");
+      const models = await readFile(path, "utf8");
+      await writeFile(path, models.replace("524288", "24576"));
+      await worker(root, "replay-small", true);
+      await writeFile(path, models);
+      await worker(root, "resume");
+      const history = await read("history");
+      expect(history).toContain("Write two files");
+      expect(history).toContain("deferred guidance");
+    }),
+  30000,
+);
+
+test(
+  "replay keeps guidance when a frozen free fallback has room",
+  () =>
+    withTask(async (root, read) => {
+      const path = join(root, ".mars", "models.json");
+      const config = JSON.parse(await readFile(path, "utf8"));
+      config.models.push({
+        ...structuredClone(config.models[0]),
+        id: "fixture/large",
+        model: "large",
+      });
+      config.models[0].capabilities.contextWindow = 24576;
+      config.routes.default.push("fixture/large");
+      await writeFile(path, JSON.stringify(config));
+      await worker(root, "before-prompt", true);
+      await worker(root, "replay-fallback");
+      const history = await read("history");
+      expect(JSON.parse(history).model).toBe("large");
+      expect(history).toContain("deferred guidance");
+    }),
+  30000,
+);
+
+test(
+  "ordinary resume preserves steering saved during reopen across a pre-prompt crash",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "prepare");
+      await worker(root, "race-reopen", true);
+      await worker(root, "resume");
+      expect(await read("history")).toContain("Saved during workspace reopen");
+    }),
+  30000,
+);
+
 for (const phase of ["after", "during", "final", "published", "steered"]) {
   test(
     `SIGKILL ${phase} step: reopen task and journal without duplicate writes`,
@@ -116,6 +185,41 @@ for (const phase of ["after", "during", "final", "published", "steered"]) {
     30000,
   );
 }
+
+test(
+  "SIGKILL after a completed checkpoint: restart repairs a failed check",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "final-repair", true);
+      await worker(root, "resume-repair");
+      const history = await read("history");
+      expect(history).toContain("Finished.");
+      expect(history).toContain("Host verification found failures");
+      expect(history).not.toContain("Error: second.txt is missing");
+      expect(history).not.toContain("Continue the task from the saved session");
+      expect(await read("writes")).toBe("first.txt\nsecond.txt\n");
+      expect(await read("verdicts")).toBe("failed,passed");
+      expect(await read("status")).toBe("completed");
+    }),
+  30_000,
+);
+
+test(
+  "SIGKILL after a completed checkpoint: a repair setup timeout preserves the answer and failed verdict",
+  () =>
+    withTask(async (root, read) => {
+      await worker(root, "final-repair", true);
+      await worker(root, "resume-repair-deadline");
+      expect(await read("setup")).toBe("started");
+      expect(await Bun.file(join(root, "history")).exists()).toBe(false);
+      expect(await read("verdicts")).toBe("failed");
+      expect(await read("status")).toBe("completed");
+      const artifacts = JSON.parse(await read("artifacts"));
+      expect(artifacts).toContain("Finished.");
+      expect(artifacts).toContain("ok");
+    }),
+  30_000,
+);
 
 test(
   "SIGKILL collecting a local result: restart finishes once without opening a runtime",

@@ -1,5 +1,9 @@
 # HANDOFF
 
+Failed protected host checks now record compact, scrubbed diagnostic feedback separately from verdicts and review log tails. Write-approved runs can repair and recheck the candidate under the original budget; repeated diagnostics or three repair turns stop the loop. Repository maps prioritize explicit paths and code identifiers, and stale replace/patch errors include bounded excerpts to guide a retry without changing the atomic match rules. `bun scripts/measure-agent-context.ts` exercises ranking, recovery, and the existing budget-aware compaction offline.
+
+A reviewed restart replays the frozen launch instruction only if the bound journal has no user turn. Tasks interrupted before binding remain cancel-only, and recovery still safeguards uncertain actions and queued steering after dispatch.
+
 Execution performance: session-local SDK registrations avoid rebuilding the model catalog on disposal. Unhooked workspace reads and approved MCP read-only calls can overlap; writes, commands, hooked reads and unannotated MCP calls remain ordered. Execution streams and bounded read/search output avoid repeatedly encoding the full accumulated result.
 
 MCP startup probes up to four servers concurrently inside the trust gate. Anonymous cold probes can hand a verified transport to runtime; live stdio sessions still re-list tools and schema digests are reused only for identical descriptors. Credential-bound HTTP session isolation, live drift checks and package-content verification remain in force. Existing grants whose server declares a read-only hint may need reapproval to bind the hint.
@@ -25,9 +29,17 @@ Covers all three repositories:
 
 Authoritative spec: `documentation/MASTER_SPECIFICATION.md` (10 milestones, section 16).
 
+## VS Code: assistant Workbench
+
+Ported fork PRs #10 and #17: the Chat-first Workbench uses the Bold design and bundles OFL-licensed Geist and Commit Mono. Chat requires opt-in to the fixed OpenRouter free route, keeps keys in VS Code Secret Storage, and can copy a reply into a task draft without running it. Users can explicitly delete saved chats to free slots without automatic eviction. Agent tasks still use the canonical Workbench server; task recovery, verification logs, Skills, and Team Chat retain their existing behavior. Extensions links to Skills but does not install into an attached workbench.
+
 ## Desktop: bot sessions and folders
 
 Bot-created tasks carry durable bot ownership, folder, model, and skill metadata. The sidebar keeps each bot's sessions separate from My Sessions, and Dashboard brings all bots and their sessions together. Users can name, reorder, and customize bot folders in the desktop; agent folder tools are limited to their verified bot. The port retains the upstream desktop layout and theme.
+
+## Desktop: read-only chat artifacts
+
+Fork PR #26’s viewer is ported onto the canonical Gen UI parser and desktop layout. Completed reply fences open a read-only Markdown, JSON, or code pane; verified task files use the same preview. JSON preserves literals and duplicate keys, and only bounded plain-text clipboard writes are exposed. See [Shell](documentation/SHELL.md).
 
 ## Milestone 1: verified patch through VS Code (branch `devin/1794199219-m1-verified-patch`, base `09d8a01`)
 
