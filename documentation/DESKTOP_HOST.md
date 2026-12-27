@@ -1,11 +1,11 @@
 # DesktopHost contract for Tauri v2
 
-**Draft for David's sign-off.** This specifies renderer behavior and an adapter
+This specifies renderer behavior and an adapter
 boundary, not a Tauri scaffold. The Electron inventory is from canonical
 `main` at `08726b234b943eccb3f4f7f9398aa61664a605ad`.
 
 There are **13 contextBridge globals, 22 invoke channels, and 6 push events**.
-The initial 10/17/6 estimate is not the source inventory: 10 globals describes
+The initial 10/17/6 estimate is not the source inventory: 10 globals describe
 the **macOS managed primary window** (6 base + 4 managed), where there is no
 `marsMenu`. Other managed primary windows expose 11. The managed primary
 window accounts for 14 channel definitions (13 reachable from its preload on
@@ -43,7 +43,11 @@ The normative public signatures are in
 [`apps/shell/src/shared/desktop-host.ts`](../apps/shell/src/shared/desktop-host.ts).
 `DesktopHost` is the primary aggregate: `runtime: "electron" | "tauri"`,
 six base APIs, optional `onIdeEdit`, and individually optional managed
-APIs. Absence denotes lack of capability, not a no-op function that claims to
+APIs. For parity, managed windows supply all five managed APIs except
+`menu` on macOS; attached windows supply none. All 26 Workbench methods,
+assistant setup, and all seven settings methods are required on their
+respective adapters even where older renderer types allow omission.
+Absence denotes lack of capability, not a no-op function that claims to
 succeed. `DesktopHostWindowApis` discriminates `primary`, `settings`
 (`modelSettings`), and `login` (`login`); secondary windows do not receive
 a primary object. Existing schema/type names in the tables are exact
@@ -61,7 +65,9 @@ command names and serialization outside the shared type-only module.
 - Normalize legacy account sign-out's return to `void` after dispatch.
   Type diagnostics as possibly `undefined` and cloud as possibly `null`
   (current handlers can return these although their legacy interfaces do not).
-  A valid menu call acknowledges dispatch, not asynchronous completion.
+  Narrow the renderer's legacy types at integration: handle these sentinels
+  before reading state, not by casting the host to the legacy interfaces.
+  A valid menu call resolves to void on dispatch, not asynchronous completion.
 - Keep wire results and request discriminants correlated to their method.
   Reject malformed replies instead of casting them. Electron adapter maps
   the existing globals and wraps `onWorkbenchChanged`'s void subscription;
@@ -81,7 +87,7 @@ that a side effect was undone.
 | `marsWorkbench` → `workbench` | `mars-shell:rpc` | Strict plain `{method:M,params:ParamsFor<M>}` → `BridgeResult<ResultFor<M>>`. Both schemas are keyed by method in `main/protocol.ts`, derived from [Workbench protocol](../packages/workbench/src/protocol.ts) and contracts. Renderer `tasks.export` explicitly omits `review_destination`. Host checks allowlist, strictly validated params/reply, scoped identity, artifacts and export integrity. Wrong sender/envelope/method → `refused`; malformed params or uncaught adapter error → `protocol`. Arrays for task/event/skill/folder lists are capped at 10,000 at the shell boundary. Transport limits reply to 4 MiB + 64 KiB and times out after 15 s, or 120 s for `tasks.gitHandoff`, `tasks.combine`, `tasks.changes`. An HTTP timeout stops waiting, not necessarily the work; `tasks.cancel` is a separate task mutation. |
 | `marsAssistant.request` → `assistant.request` | `mars-shell:assistant` | `AssistantRequest` → `AssistantResult` (both in `shared/assistant.ts`). Strict `load` and `settings` take only `action`; `send`/ `interact` add 64-lowercase-hex workspace, UUID session `id`, optional UUID `turnId`, optional provider ID of 1–64 chars, integer `seenMessages` 0–100 and `consent:true`. `send` adds trimmed text 1–8,000 chars; `interact` adds `{messageIndex,action}` with integer index 0–99 and strict `ActionSchema` in `gen-ui/registry.ts`. Requires matching workspace, history and selected provider; one active reply and at most 120,000 input content chars. Managed `settings` opens model settings; attached replies with environment setup guidance. The provider timeout is 60 s; managed project/model changes and desktop close abort the turn, sandbox-only changes do not. Attached mode has no managed lifetime signal. No renderer cancel command. A partial stream is not committed history. |
 | `marsAssistant.setup` → `assistant.setup` | `mars-shell:assistant-setup` | No args → `SetupSummary \| undefined`, local journal `{milestones,issues}` without history. Refused or failed read returns `undefined`. |
-| `marsTeamChat` → `teamChat` | `mars-shell:team-chat` | Strict plain `{method:M,params:TeamChatParams[M]}` → `TeamResult<TeamChatResults[M]>`. Strict per-method schemas in `main/team-chat-bridge.ts` and [Team schemas](../packages/team-chat/src/schemas.ts); send body max 4,000 chars / 8 references, bridge search query max 512 chars, code search 1–256 trimmed chars, optional repo ID max 64 matching `[A-Za-z0-9_.-]+`. Wrong sender or method is `forbidden`, malformed input `invalid`, uncaught failure `unavailable`. Live authenticated service does not allow renderer viewer switching. No renderer cancellation. |
+| `marsTeamChat` → `teamChat` | `mars-shell:team-chat` | Strict plain `{method:M,params:TeamChatParams[M]}` → `TeamResult<TeamChatResults[M]>`. Strict per-method schemas in `main/team-chat-bridge.ts` and [Team schemas](../packages/team-chat/src/schemas.ts); send body max 4,000 chars / 8 references, bridge search query max 512 chars (Team service requires 1–200 after trimming and lowercasing), code search 1–256 trimmed chars, optional repo ID max 64 matching `[A-Za-z0-9_.-]+`. Wrong sender or method is `forbidden`, malformed input `invalid`, uncaught failure `unavailable`. Live authenticated service does not allow renderer viewer switching. No renderer cancellation. |
 | `marsPatchHandoff.save` → `patchHandoff.save` | `mars-shell:patch-handoff` | `ParamsFor<"tasks.export">` → `PatchHandoffResult`: `{status:"saved",folder}`, `{status:"cancelled"}`, or `{status:"blocked",reason}`. Strict renderer export schema, native folder picker, one handoff at a time, receipt plus artifact digest verification, pinned bridge; picker dismissal cancels before writes. Refusal, stale/invalid verification and I/O problems block. Clean up partial output on failure; no cancel once writing starts. |
 | `marsIde.call` → `ide.call` | `mars-shell:ide` | `IdeRequest` → `IdeResult` in `shared/ide.ts`. Strict actions: `workspace`, `list`, `read`, `save`, `previewRewind`, `find`, `changes`, `diff`, `run`, `stop`, `copy`. All except `workspace` require a 64-lowercase-hex workspace ID; relative path max 4,096 chars, hash 64-lowercase-hex, text max 524,288 chars at IPC and file I/O bounded to 512 KiB, find query 1–200 chars, command 1–4,096 trimmed chars. No IDE context in the managed demo or attached mode. `run` requires native confirmation and is bounded to 30 s / 128 KiB; decline is an IDE failure. `stop` targets only a running command for the current workspace (does not dismiss pending confirmation). Workspace invalidation stops work; closure disposes IDE. A stopped run can return `{ok:true,kind:"run",output,exitCode,stopped:true}`; stale context can instead yield a failure. |
 | `marsPilotDiagnostics.request` → `pilotDiagnostics.request` | `mars-shell:pilot-diagnostics` | `"preview" \| "enable" \| "disable" \| {send:string}` → `PilotDiagnosticsState \| undefined`. The object must be plain, contain only `send` and be ≤2,048 chars in that string. Response `{enabled,available,preview?,message?}`; refusal/invalid → `undefined`. Exact preview review required, one active send, 10 s timeout; disable revokes consent and aborts in-flight send, not already-received data. |
@@ -104,7 +110,7 @@ their exact mapped requests/replies are in `shared/team-chat.ts`.
 | `marsMenu.act` → `menu.act` | `mars-shell:desktop-menu` | A `MenuAction` string from `shared/menu.ts` → void in Electron (legacy declared `Promise<unknown>`). Legacy preload ignores unsupported strings; direct main invoke throws on wrong sender or action. Native picker decline leaves project unchanged; dispatch does not wait for the picker. |
 | `marsExtensions` → `extensions` | `mars-shell:extensions` | Strict `{action:"list"}` → `ExtensionView[]`, or `{action:"install"\|"remove",id:string}` with known catalog ID → `"installed"` / `"removed"` respectively, or `"cancelled"\|"unavailable"`. Catalog and types in `runtime/extension-catalog.ts`, strict inputs in `runtime/extension-wire.ts`. Wrong sender and invalid input throw; list can throw without a local project. Install/remove need native confirmation, serialize review, recheck project identity, and return cancelled on decline. The invoking renderer refreshes explicitly; these invokes do not send the extensions event. |
 | `marsAccount` → `account` | `mars:account` | `"current"\|"enroll"\|"signOut"`. Current/enroll → name or null. Enroll waits for native modal only when no active account, enrollment or enrolled registry; closing the modal returns null, load failure can reject. Sign-out requests quit/relaunch subject to prevented unload; legacy handler returns name/null even for sign-out or unrecognized action, normalized to void for sign-out only. Wrong sender → null. |
-| `marsCloud.request` → `cloud.request` | `mars:session-sync` | `CloudRequest` → `CloudState \| null` (`shared/cloud.ts`). Strict action-only `status/sync/disconnect/cancelOAuth/deleteHistory/resume`; `oauth` adds a supported provider and 64-lowercase-hex workspace; `email` adds trimmed valid email ≤254 chars; `verify` adds workspace and 6–10 digit code. Wrong sender, no local account or shutdown → null; config/open failures → `phase:"unavailable"`; malformed or busy requests return a state/message. Status/cancel bypass busy. `cancelOAuth` aborts pending pre-accept OAuth, not sync or an accepted binding; browser callback timeout 180 s, API calls 12 s. Recheck workspace/lifetime before applying, and require native confirmation for link/history actions. Declined consent does not bind/delete/resume. |
+| `marsCloud.request` → `cloud.request` | `mars:session-sync` | `CloudRequest` → `CloudState \| null` (`shared/cloud.ts`). Strict action-only `status/sync/disconnect/cancelOAuth/deleteHistory/resume`; `oauth` adds a supported provider and 64-lowercase-hex workspace; `email` adds trimmed valid email ≤254 chars; `verify` adds workspace and 6–10 digit code. Wrong sender, no local account or shutdown → null; config/open failures → `phase:"unavailable"`; malformed or busy requests return a state/message. Status/cancel bypass busy. `cancelOAuth` aborts pending pre-accept OAuth, not sync or an accepted binding; browser callback timeout 180 s, API calls 12 s. Recheck workspace/lifetime before applying, and require native confirmation for OAuth linking and delete/resume (email verification binds with the submitted code). Declined consent does not bind/delete/resume. |
 
 The menu allowlist is `open-project`, `open-demo`,
 `open-verification-example`, `setup-verification`, `model-settings`,
@@ -128,7 +134,7 @@ and `main/desktop.ts`.
 | `openKeyPage` | `mars-shell:desktop-model:key-page` | Optional provider ID → boolean. Fixed built-in external URL only, defaults to OpenRouter; false on invalid/refused; OS open can reject. |
 | `listProviders` | `mars-shell:desktop-model:list` | No args → `{providers:ProviderKeySummary[],activeChatProvider:string,secureStorageAvailable:boolean}`. Wrong sender gets empty list, OpenRouter ID, secure storage false. |
 | `setActiveChatProvider` | `mars-shell:desktop-model:set-active` | Provider ID → boolean. Requires configured in-memory key; model lifecycle refresh without stopping current Workbench. |
-| `addCustomProvider` | `mars-shell:desktop-model:add-custom` | `CustomProviderInput` → `ModelSettingsResult`. Trim label (1–60), normalize unique ID (1–48; no built-in collision), kind `openai-compatible\|anthropic`, trimmed model (1–160), URL ≤256 using HTTPS or loopback HTTP only with no URL credentials, validated API key. Without secure storage, saves nonsecret metadata only and returns `session`. |
+| `addCustomProvider` | `mars-shell:desktop-model:add-custom` | `CustomProviderInput` → `ModelSettingsResult`. Trim label (1–60), at most 20 custom providers, normalize unique ID (1–48; no built-in collision), kind `openai-compatible\|anthropic`, trimmed model (1–160), URL ≤256 using HTTPS or loopback HTTP only with no URL credentials, validated API key. Without secure storage, saves nonsecret metadata only and returns `session`. |
 | `removeCustomProvider` | `mars-shell:desktop-model:remove-custom` | Exact existing custom provider ID → `ModelSettingsResult`. Refused/invalid/unavailable or cleared; resets active provider if needed. |
 
 `ModelSettingsResult = "refused" | "invalid" | "unavailable" | "cleared" |
@@ -137,7 +143,7 @@ handle; model/project lifecycle changes can abort other operations instead.
 
 `marsLogin` → `login` is `{enrolling:boolean,submit(...)}`.
 `enrolling` is a readonly snapshot from the modal's `--mars-enroll` flag,
-not an invoke. `submit(action:string,name:string,password:string)` invokes
+not an invoke. `submit(action:"create" | "login",name:string,password:string)` invokes
 **`mars:sign-in`** with strict `{action,name,password}`: accepts
 `create|login`, username 1–40 trimmed ASCII letters/digits/underscore/dot/
 hyphen, and password 12–256 chars. Returns `string|null`: user-safe error
@@ -172,21 +178,22 @@ rejection.
 | --- | --- | --- |
 | `mars-shell:assistant-delta` | `{turnId:string,text:string}`, UUID and text ≤32,000 | Redacted chunks in provider order to the invoking frame only, with a valid turn ID. Legacy `onDelta` validates before callback and supplies removal. |
 | `mars-shell:workbench-changed` | None | After host swaps bridge on model or sandbox change; project change reloads instead. Legacy `onWorkbenchChanged` returns void and keeps the subscription for the preload lifetime. |
-| `mars-shell:ide-edit` | `"undo"\|"redo"` | Native shortcuts/themed menu; Electron preload routes to bubbling `mars-ide-edit` for the focused editor, otherwise browser editing. No public Electron listener handle. If `onIdeEdit` is present, adapter delivers the intent once; do not also apply fallback editing for that same intent. |
+| `mars-shell:ide-edit` | `"undo"\|"redo"` | Native shortcuts/themed menu; Electron preload routes to bubbling `mars-ide-edit` for the focused editor, otherwise browser editing. No public Electron listener handle. Tauri must preserve that routing: dispatch a bubbling CustomEvent with the action in `detail` on the active `[data-focus-key="ide-editor"]`, otherwise use native editing. If using `onIdeEdit`, its subscriber owns this routing; never also apply the edit in the host. |
 | `mars:help-replay-intro` | None | Help/menu action; emitted only when host begins replay (not when it refuses). `welcome.onReplay`. |
 | `mars:help-recorded-sample` | None | Native macOS Help action. `welcome.onSample`. |
 | `mars-shell:extensions-changed` | None | Native menu install/remove emits after non-cancelled outcome, including unavailable, before showing the result dialog. `extensions.onChanged`; refresh invalidation, not proof of success. |
 
 The adapter guarantees per-turn FIFO and **no delta callback after that
-turn's request settles**. Register before submitting the turn, correlate by
-`turnId`, and use the returned result as authoritative; a failed or stale
+turn's request settles**. Register before submitting a streaming turn and
+correlate by a fresh `turnId` UUID. Treat the returned result as
+authoritative; a failed or stale
 turn can have already streamed text. A host must stop emitting before its
 terminal result; an adapter must suppress obsolete/in-flight deliveries that
 race settlement. Do not assume a total order across channels, turns or
 webviews. No replay or retained backlog for subscribers that register late.
 
-Every subscription returns an **idempotent synchronous** `() => void`
-disposer for that callback only. Disposal immediately suppresses queued
+Every DesktopHost subscription returns an **idempotent synchronous**
+`() => void` disposer for that callback only. Disposal immediately suppresses queued
 deliveries and releases the underlying listener if and when async Tauri
 `listen()` resolves; do not let registration-after-disposal leak a
 listener. Buffer command dispatch until the required listener is ready
@@ -204,7 +211,7 @@ listener through that API. The Tauri adapter owns native unregistration.
   Custom provider and active-model preferences are nonsecret JSON. Linux
   `basic_text` is not secure storage. Rust must use a distinct Tauri
   bundle/keychain namespace and per-profile/provider identities, not assume
-  it can decrypt `safeStorage` ciphertext. Baseline migration is user
+  it can decrypt `safeStorage` ciphertext. Rust owns keychain access. Baseline migration is user
   re-entry. If the OS store is unavailable/locked, use only an explicitly
   session-only credential; do not overwrite unreadable existing secrets.
 - Electron `cloud-account.json` can hold a base64 `safeStorage` ciphertext
@@ -273,14 +280,3 @@ If no safe private verification path exists under isolated state, disable
 verification rather than falling back to Electron's. Attaching to an
 external Workbench connection reads its descriptor and invokes its service;
 it does not claim ownership of that service's profile.
-
-## David's sign-off
-
-- [ ] Confirm the 13/22/6 inventory, window capability split, and app/menu
-  availability are the adapter baseline.
-- [ ] Confirm result/error normalization and lifecycle behavior, especially
-  nullable cloud, absent diagnostics, sign-out dispatch and login closure.
-- [ ] Confirm listener readiness, per-turn ordering, unsubscribe races and
-  native edit-intent delivery before prototype implementation.
-- [ ] Confirm isolated profile/keychain identity, credential re-entry and
-  reauthorization, and whether any offline history import belongs in v1.

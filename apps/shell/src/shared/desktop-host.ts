@@ -1,10 +1,10 @@
 import type { DesktopExtensions } from "../runtime/extension-catalog";
 import type { AccountApi } from "./accounts";
-import type { AssistantApi, AssistantDelta } from "./assistant";
-import type { CloudApi, CloudRequest, CloudState } from "./cloud";
+import type { AssistantApi } from "./assistant";
+import type { CloudRequest, CloudState } from "./cloud";
 import type { DesktopModelSettings } from "./desktop-model";
 import type { IdeApi } from "./ide";
-import type { MenuApi } from "./menu";
+import type { MenuAction } from "./menu";
 import type { ShellBridge } from "./methods";
 import type { PatchHandoffApi } from "./patch-handoff";
 import type {
@@ -15,7 +15,7 @@ import type { TeamChatBridgeApi } from "./team-chat";
 import type { WelcomeApi } from "./welcome";
 
 export type DesktopHostRuntime = "electron" | "tauri";
-export type DesktopHostWindowKind = "primary" | "settings" | "login";
+export type DesktopHostWindowKind = DesktopHostWindowApis["windowKind"];
 export type DesktopHostUnsubscribe = () => void;
 
 export type DesktopHostTransportError = {
@@ -25,9 +25,8 @@ export type DesktopHostTransportError = {
 };
 
 export interface DesktopHostBaseApis {
-  readonly workbench: ShellBridge;
-  readonly assistant: Omit<AssistantApi, "onDelta" | "onWorkbenchChanged"> & {
-    onDelta(listener: (delta: AssistantDelta) => void): DesktopHostUnsubscribe;
+  readonly workbench: Required<ShellBridge>;
+  readonly assistant: Omit<Required<AssistantApi>, "onWorkbenchChanged"> & {
     onWorkbenchChanged(refresh: () => void): DesktopHostUnsubscribe;
   };
   readonly teamChat: TeamChatBridgeApi;
@@ -44,26 +43,23 @@ export interface DesktopHostBaseApis {
 }
 
 export interface DesktopHostManagedApis {
-  readonly welcome: Omit<WelcomeApi, "onReplay" | "onSample"> & {
-    onReplay(run: () => void): DesktopHostUnsubscribe;
-    onSample(open: () => void): DesktopHostUnsubscribe;
+  readonly welcome: WelcomeApi;
+  readonly menu: {
+    act(action: MenuAction): Promise<void>;
   };
-  readonly menu: MenuApi;
-  readonly extensions: Omit<DesktopExtensions, "onChanged"> & {
-    onChanged(refresh: () => void): DesktopHostUnsubscribe;
-  };
+  readonly extensions: Required<DesktopExtensions>;
   readonly account: AccountApi;
-  readonly cloud: Omit<CloudApi, "request"> & {
+  readonly cloud: {
     request(input: CloudRequest): Promise<CloudState | null>;
   };
 }
 
-export type DesktopHostSettingsApi = DesktopModelSettings;
+export type DesktopHostSettingsApi = Required<DesktopModelSettings>;
 
 export interface DesktopHostLoginApi {
   readonly enrolling: boolean;
   submit(
-    action: string,
+    action: "create" | "login",
     name: string,
     password: string,
   ): Promise<string | null>;
