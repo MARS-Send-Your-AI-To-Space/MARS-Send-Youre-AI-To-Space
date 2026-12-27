@@ -2084,6 +2084,7 @@ test("all four adapter paths report usage only for non-negative integer token co
         fetch: async () =>
           stream
             ? sseResponse([
+                'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n',
                 `data: ${JSON.stringify({
                   choices: [
                     { delta: { content: "hi" }, finish_reason: "stop" },
@@ -2115,6 +2116,7 @@ test("all four adapter paths report usage only for non-negative integer token co
                   type: "message_start",
                   message: { usage: { input_tokens: input } },
                 })}\n\n`,
+                'event: message_delta\ndata: {"type":"message_delta","delta":{},"usage":{"output_tokens":1}}\n\n',
                 `event: message_delta\ndata: ${JSON.stringify({
                   type: "message_delta",
                   delta: { stop_reason: "end_turn" },
