@@ -180,6 +180,17 @@ export function extractVerificationDiagnostics(output: string): Diagnostic[] {
         });
     } else if (compiler) {
       flush();
+      if (compiler.kind === "typecheck") {
+        for (const detail of lines.slice(index + 1, index + 11)) {
+          if (!/^\s+\S/.test(detail) || compilerDiagnostic(detail.trim()))
+            break;
+          compiler.message = (compiler.message + " " + detail.trim()).slice(
+            0,
+            MAX_DETAIL,
+          );
+          if (compiler.message.length === MAX_DETAIL) break;
+        }
+      }
       add(compiler);
     } else if (filePattern.test(line)) {
       lintFile = line;

@@ -134,3 +134,15 @@ test("different RangeErrors at the same test location are not repeats", () => {
   expect(first.prompt).toContain("RangeError: invalid array length");
   expect(first.signature).not.toBe(feedback("invalid code point").signature);
 });
+
+test("overload reasons distinguish otherwise identical TypeScript failures", () => {
+  const failure = (type: string) =>
+    formatVerificationFeedback([
+      {
+        check: "types",
+        reason: "exit 2",
+        output: `a.ts(1,1): error TS2769: No overload matches this call.\n  Overload 1 of 2 gave the following error.\n    Argument of type '${type}' is not assignable.`,
+      },
+    ]);
+  expect(failure("string").signature).not.toBe(failure("number").signature);
+});
