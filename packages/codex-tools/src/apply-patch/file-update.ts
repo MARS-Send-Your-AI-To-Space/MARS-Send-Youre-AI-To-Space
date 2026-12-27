@@ -86,7 +86,7 @@ function locateReplacements(
       );
       if (idx === null) {
         throw new ReplacementError(
-          `Failed to find context '${chunk.change_context.slice(0, 160)}' in ${path}. ${retry}`,
+          `Failed to find context '${chunk.change_context.slice(0, 160)}' in ${path}. ${retry}${recoveryExcerpt(originalLines, [chunk.change_context], lineIndex)}`,
         );
       }
       lineIndex = idx + 1;
@@ -137,7 +137,7 @@ function locateReplacements(
     }
     if (found === null) {
       throw new ReplacementError(
-        `Failed to find expected lines in ${path}. ${retry}\n${chunk.old_lines.slice(0, 3).join("\n").slice(0, 320)}`,
+        `Failed to find expected lines in ${path}. ${retry}\n${chunk.old_lines.slice(0, 3).join("\n").slice(0, 320)}${recoveryExcerpt(originalLines, chunk.old_lines, lineIndex)}`,
       );
     }
     let oldStart = 0;
@@ -167,6 +167,47 @@ function locateReplacements(
   }
   replacements.sort((a, b) => a[0] - b[0]);
   return replacements;
+}
+
+function recoveryExcerpt(
+  lines: readonly string[],
+  expected: readonly string[],
+  start: number,
+): string {
+  const samples = expected
+    .slice(0, 8)
+    .map((line) => line.trim().slice(0, 80))
+    .filter(Boolean);
+  if (!samples.length) return "";
+  let best = -1;
+  let bestScore = 0;
+  for (let index = start; index < lines.length; index++) {
+    const actual = lines[index]?.trim().slice(0, 80) ?? "";
+    for (const sample of samples) {
+      let prefix = 0;
+      while (prefix < sample.length && actual[prefix] === sample[prefix])
+        prefix++;
+      const score =
+        actual === sample
+          ? 80 + prefix
+          : prefix >= 6 && prefix * 2 >= sample.length
+            ? prefix
+            : 0;
+      if (score > bestScore) {
+        best = index;
+        bestScore = score;
+      }
+    }
+  }
+  if (best < 0) return "";
+  const first = Math.max(start, best - 2);
+  const rows = lines
+    .slice(first, best + 3)
+    .map(
+      (line, offset) =>
+        `${first + offset + 1}|${line.length > 160 ? `${line.slice(0, 159)}…` : line}`,
+    );
+  return `\nCurrent file excerpt (not a match):\n${rows.join("\n")}`;
 }
 
 /** Applies `chunks` to `original` and returns the new file text. */
