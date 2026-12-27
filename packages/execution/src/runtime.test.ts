@@ -39,7 +39,34 @@ import {
   openRuntimeSession,
   type RuntimeSession,
   type RuntimeTools,
+  replayInstructionCapacity,
 } from "./runtime";
+
+test("optional replay guidance respects the remaining dollar budget", async () => {
+  const f = await fixture();
+  try {
+    const surface = {
+      approvals: { read: true, write: false, execute: false },
+      recall: false,
+      instruction: "Replay the original request",
+    };
+    const model = selectExecutionModel(f.registry, "fixture/paid");
+    const budget = { ...f.task.budget, max_tokens: 32000, max_usd: 1 };
+    const capacity = replayInstructionCapacity({ ...surface, model, budget });
+    expect(capacity).toBeGreaterThan(0);
+    const remaining = (initialRequestAllowance(surface) + 2) / 1_000_000;
+    expect(
+      replayInstructionCapacity({
+        ...surface,
+        model,
+        budget,
+        committed: { tokens: 0, usd: 1 - remaining },
+      }),
+    ).toBe(0);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("execution journal stores no user or echoed credentials while authentication still works", async () => {
   const f = await fixture();

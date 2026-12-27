@@ -62,6 +62,7 @@ import {
   type RuntimeSessionOptions,
   type RuntimeTools,
   type RuntimeWatch,
+  replayInstructionCapacity,
   type SharedBudget,
   selectEditFormat,
   selectExecutionModel,
@@ -4078,8 +4079,9 @@ export async function createWorkbenchHost(
             model = fallback;
         }
         appendSteering(
-          optionalInstructionCapacity({
+          replayInstructionCapacity({
             model,
+            committed: await options.store.budgetCommitted?.(context, taskId),
             budget: runtimeTask(task, launch.collaboration).budget,
             ...launchSurface(
               launch.approvals,

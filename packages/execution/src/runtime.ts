@@ -48,8 +48,10 @@ import {
   createModelBridge,
   ExecutionLimitError,
   executionFallbacks,
+  INPUT_OVERHEAD,
   type ModelFailureCode,
   maxOutputTokens,
+  modelLimits,
   type SharedBudget,
   selectExecutionModel,
   toChatRequest,
@@ -265,7 +267,7 @@ export function initialRequestAllowance(options: {
     ],
     tools: tools as never,
   });
-  return Buffer.byteLength(JSON.stringify(request), "utf8") + 512;
+  return Buffer.byteLength(JSON.stringify(request), "utf8") + INPUT_OVERHEAD;
 }
 
 export function optionalInstructionCapacity(options: {
@@ -292,6 +294,35 @@ export function optionalInstructionCapacity(options: {
     options.budget.max_tokens,
   );
   return Math.max(0, limit - allowance - MIN_INITIAL_OUTPUT_RESERVE);
+}
+
+export function replayInstructionCapacity(
+  options: Parameters<typeof initialRequestAllowance>[0] & {
+    model: ModelConfig;
+    budget: Budget;
+    committed?: { tokens: number; usd: number } | undefined;
+  },
+): number {
+  const limits = modelLimits(
+    {
+      budget: options.budget,
+      ledger: {
+        reserved_tokens: options.committed?.tokens ?? 0,
+        reserved_usd: options.committed?.usd ?? 0,
+      },
+    },
+    options.model,
+  );
+  const reply = Math.min(
+    maxOutputTokens(options.model),
+    MIN_INITIAL_OUTPUT_RESERVE,
+  );
+  return Math.max(
+    0,
+    limits.inputLimit(reply) +
+      INPUT_OVERHEAD -
+      initialRequestAllowance(options),
+  );
 }
 
 function allowanceEditTool(format: EditFormat | undefined, patch: boolean) {
