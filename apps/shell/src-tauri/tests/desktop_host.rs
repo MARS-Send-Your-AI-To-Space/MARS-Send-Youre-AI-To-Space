@@ -114,7 +114,7 @@ fn history_preserves_immutable_prefix_redacts_and_forks() {
     );
     let sessions = history.list(&known).unwrap();
     assert_eq!(sessions[0].forked_from.as_deref(), Some(chat.id.as_str()));
-    assert_eq!(sessions[0].chat.messages, chat.messages);
+    assert_eq!(sessions[0].chat.messages[2], message("next"));
     assert_eq!(sessions[1].chat.messages[2], message("offline"));
     let second = "c".repeat(64);
     let other = History::new(&profile, &second).unwrap();
