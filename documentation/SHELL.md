@@ -124,6 +124,19 @@ Desktop typography uses Manrope for headlines, Inter for controls and body copy,
 
 On macOS or Debian/Ubuntu with the pinned Bun version, run `bun install --frozen-lockfile --ignore-scripts`, `bun run --cwd apps/shell native:install`, then `bun run --cwd apps/shell package`. Installers are in `apps/shell/dist/installers`. The packager smoke-tests the bundled Bun, authenticated workbench RPC, and Oh My Pi native session before producing the installer.
 
+### Rust shell on macOS
+
+With Xcode Command Line Tools, stable Rust and the pinned Bun on PATH, run from the repository root:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run --cwd apps/shell package:tauri:mac
+```
+
+This builds and verifies an ad-hoc signed `apps/shell/src-tauri/target/<host-triple>/release/bundle/macos/MARS.app` for the host architecture. Use this command instead of bare `tauri build`: it also copies the staged workbench, Bun and desktop service. No Electron install, signing identity or notarization is required.
+
+To check portability, copy the app with Finder or `ditto` outside the checkout, run `codesign --verify --deep --strict` on the copy, then double-click it in Finder. Check the icon and **Settings → Workspace → Local execution → Connected**.
+
 ## Run from source
 
 Headless unit, security/CSP, static-scan, interactive-flow, and Electron/Xvfb checks (part of `bun run check`; the Electron/Xvfb test runs when Electron and `xvfb-run` are installed, and CI installs both, makes `chrome-sandbox` a setuid-root helper so the sandbox starts under Ubuntu 24.04's user-namespace restriction, and sets `MARS_REQUIRE_ELECTRON_XVFB=1` so a missing binary fails instead of skipping):
