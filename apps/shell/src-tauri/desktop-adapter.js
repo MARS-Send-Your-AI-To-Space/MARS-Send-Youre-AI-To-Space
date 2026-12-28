@@ -42,6 +42,9 @@
   }
   if (location.pathname === "/settings.html") {
     expose("marsModelSettings", {
+      async close() {
+        await invoke("model_settings_close");
+      },
       hasKey: (id) => invoke("model_settings_has_key", id ?? null),
       setKey: (key, providerId) =>
         invoke("model_settings_set_key", { key, providerId }),

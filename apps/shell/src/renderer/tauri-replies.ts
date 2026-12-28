@@ -226,6 +226,7 @@ const result = z.enum([
   "session",
 ]);
 const settings = {
+  model_settings_close: z.null(),
   model_settings_has_key: bool,
   model_settings_set_key: result,
   model_settings_open_key_page: bool,

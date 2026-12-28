@@ -11,7 +11,9 @@ window.__MARS_BIND__?.(settingsReply);
 
 declare global {
   interface Window {
-    readonly marsModelSettings?: DesktopHostSettingsApi;
+    readonly marsModelSettings?: DesktopHostSettingsApi & {
+      close?(): Promise<void>;
+    };
   }
 }
 const settings = window.marsModelSettings;
@@ -37,7 +39,14 @@ const cancelCustomBtn =
   document.querySelector<HTMLButtonElement>("#cancel-custom");
 const getKeyBtn = document.querySelector<HTMLButtonElement>("#get-key");
 
-const closeSettings = () => window.close();
+function closeSettings() {
+  if (!settings?.close) return window.close();
+  void settings.close().catch(() => {
+    if (status)
+      status.textContent =
+        "Could not close settings. Use the window’s close button.";
+  });
+}
 document
   .querySelector("#close-settings")
   ?.addEventListener("click", closeSettings);

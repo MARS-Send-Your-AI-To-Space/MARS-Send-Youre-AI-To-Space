@@ -89,6 +89,8 @@ test("Tauri exposes only the window's contract, preserves cloud null and scopes 
   const settings = webview("/settings.html");
   expect(settings.window.marsWorkbench).toBeUndefined();
   expect(settings.window.marsLogin).toBeUndefined();
+  await settings.window.marsModelSettings?.close?.();
+  expect(settings.calls.pop()).toEqual(["model_settings_close", {}]);
   settings.respond("cleared");
   expect(
     await settings.window.marsModelSettings?.setKey(null, "openrouter"),
