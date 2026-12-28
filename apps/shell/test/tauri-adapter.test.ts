@@ -71,6 +71,26 @@ function webview(pathname = "/index.html", platform = "Linux") {
   };
 }
 
+test("Windows paste inserts text only while the original field has focus", async () => {
+  const { window, calls } = webview("/index.html", "Win32");
+  const edits: unknown[] = [];
+  const document = {
+    activeElement: {},
+    hasFocus: () => true,
+    execCommand: (...args: unknown[]) => edits.push(args),
+  };
+  Object.assign(window, { document });
+  Object.assign(window.navigator, {
+    clipboard: { readText: async () => "<plain>" },
+  });
+  await window.marsMenu?.act("paste");
+  const pending = window.marsMenu?.act("paste");
+  document.activeElement = {};
+  await expect(pending).rejects.toThrow("Paste unavailable");
+  expect(edits).toEqual([["insertText", false, "<plain>"]]);
+  expect(calls).toEqual([]);
+});
+
 test("Electron import is primary-only and validates both native replies and failures", async () => {
   for (const path of ["/account.html", "/settings.html"]) {
     expect(webview(path).window.marsElectronImport).toBeUndefined();

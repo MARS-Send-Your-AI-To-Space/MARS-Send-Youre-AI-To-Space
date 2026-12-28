@@ -263,6 +263,19 @@
   if (!/mac/i.test(window.navigator.platform))
     expose("marsMenu", {
       async act(action) {
+        if (action === "paste" && /^win/i.test(window.navigator.platform)) {
+          const doc = window.document;
+          const target = doc.activeElement;
+          const text = await window.navigator.clipboard.readText();
+          if (!text) return;
+          if (
+            target !== doc.activeElement ||
+            !doc.hasFocus() ||
+            !doc.execCommand("insertText", false, text)
+          )
+            throw new Error("Paste unavailable");
+          return;
+        }
         if (action === "undo" || action === "redo") await edit.registered;
         await invoke("menu_act", action);
       },

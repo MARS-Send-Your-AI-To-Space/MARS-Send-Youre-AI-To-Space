@@ -494,6 +494,7 @@ pub(crate) fn menu_act(
         action @ ("undo" | "redo") => events::emit(&window, events::IDE_EDIT, edit_event(action)),
         "cut" => window.eval("document.execCommand('cut')"),
         "copy" => window.eval("document.execCommand('copy')"),
+        #[cfg(not(windows))]
         "paste" => window.eval("document.execCommand('paste')"),
         "select-all" => window.eval("document.execCommand('selectAll')"),
         "replay-intro" => replay(&window),
