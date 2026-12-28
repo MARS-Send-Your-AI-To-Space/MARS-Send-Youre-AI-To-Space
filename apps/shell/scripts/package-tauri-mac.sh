@@ -4,12 +4,12 @@ cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo "Requires macOS" >&2; exit 1; }
 
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-# Pin the native target so Cargo defaults cannot redirect output to a different bundle.
+# Match the staged Bun and native addons, even in a translated shell.
 host=$(rustc -vV | sed -n 's/^host: //p')
-[[ $host == "$(uname -m | sed 's/^arm64$/aarch64/')-apple-darwin" ]] || {
-  echo "Use a native Rust toolchain for this Mac" >&2
-  exit 1
-}
+case "$(bun -p 'process.arch'):$host" in
+  arm64:aarch64-apple-darwin|x64:x86_64-apple-darwin) ;;
+  *) echo "Use matching Bun and Rust architectures for macOS" >&2; exit 1 ;;
+esac
 release="$CARGO_TARGET_DIR/$host/release"
 app="$release/bundle/macos/MARS.app"
 iconset="$CARGO_TARGET_DIR/mars.iconset"
