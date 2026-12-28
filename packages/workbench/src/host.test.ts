@@ -8143,6 +8143,28 @@ test("export returns the exact verified patch bytes and refuses a moved revision
   await api.close();
 });
 
+test.each([
+  "answer.test.ts",
+  "src/foo_spec.js",
+  "tests/helper.ts",
+  "bunfig.toml",
+])(
+  "detected checks reject candidate-controlled test input %s before execution",
+  async (path) => {
+    const { f, definition, host, runs } = await hostCheckFixture();
+    const api = await host({}, true, undefined, {
+      loadCurrentChecks: async () => [
+        { ...definition, protect_test_inputs: true },
+      ],
+    });
+    f.diffFiles = [{ path, status: "modified", patch: "-1\n+2\n" }];
+    const view = await runHostCheckTask(f, api, "task", 0);
+    expect(view.state).toBe("failed");
+    expect(runs).toHaveLength(0);
+    await api.close();
+  },
+);
+
 test("new tasks freeze and run the latest operator command", async () => {
   const { f, definition, host, runs } = await hostCheckFixture();
   let current = definition;

@@ -198,6 +198,7 @@ export async function detectProjectVerification(
         id,
         label,
         argv,
+        protect_test_inputs: true,
         protected_files: path ? [{ path, source: path }] : [],
       });
       return {

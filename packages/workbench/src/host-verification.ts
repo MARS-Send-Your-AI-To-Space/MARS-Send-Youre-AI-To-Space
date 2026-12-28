@@ -556,6 +556,11 @@ async function runHostTestCheck(
       "inconclusive",
       `Host check ${check.check_id} changed since launch`,
     );
+  if (definition.protect_test_inputs && !patch)
+    return result(
+      "inconclusive",
+      "Cannot inspect candidate changes to test inputs",
+    );
   const touched = (patch?.paths ?? []).filter((path) =>
     checkOwnsPath(definition, path, host.workspace.checkPathPlatform),
   );

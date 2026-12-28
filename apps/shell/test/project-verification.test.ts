@@ -102,6 +102,7 @@ test("detects Bun scripts in priority order and snapshots the manifest", async (
     label: "Bun",
     sandboxSupported: true,
   });
+  expect(proposal.checks[0]?.definition.protect_test_inputs).toBe(true);
   expect(proposal.commands).toEqual([
     {
       id: "detected-test",
