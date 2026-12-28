@@ -1,6 +1,7 @@
 import {
   ArtifactRefSchema,
   CreateSessionFolderSchema,
+  EventEnvelopeSchema,
   HostCheckIdSchema,
   JournalEntryIdsSchema,
   MAX_COMBINED_CHANGES,
@@ -202,6 +203,11 @@ export const ArtifactDataSchema = z
   })
   .strict();
 export type ArtifactData = z.infer<typeof ArtifactDataSchema>;
+// Opt-in wire data only; persisted event envelopes remain reference-only.
+export const ActivityEventSchema = EventEnvelopeSchema.extend({
+  inline_payload: ArtifactDataSchema.optional(),
+});
+export type ActivityEvent = z.infer<typeof ActivityEventSchema>;
 export const StartParamsSchema = z
   .object({
     task_id: id,
@@ -588,7 +594,13 @@ export const RpcRequestSchema = z.discriminatedUnion("method", [
   method("tasks.cancel", taskId),
   method(
     "tasks.events",
-    z.object({ task_id: id, after_event_id: id.optional() }).strict(),
+    z
+      .object({
+        task_id: id,
+        after_event_id: id.optional(),
+        include_payloads: z.literal(true).optional(),
+      })
+      .strict(),
   ),
   method(
     "tasks.artifact",

@@ -114,6 +114,10 @@ type Child = Node | string | null | undefined | false;
 const STORAGE = "mars.desktop.v1";
 const MAX_EVENT_PAGES = 100;
 const MAX_EVENT_PAYLOADS = 300;
+const MAX_ACTIVITY_BYTES = 512 * 1024;
+// Base64 expansion plus padding for independently encoded payloads.
+const MAX_INLINE_CHARS =
+  Math.ceil(MAX_ACTIVITY_BYTES / 3) * 4 + 4 * MAX_EVENT_PAYLOADS;
 const paths: Record<string, string> = {
   home: "⌂",
   bots: "▦",
@@ -873,7 +877,11 @@ export function createDesktopUI(host: DesktopHost) {
         return;
       review = next;
       detailError = !v.ok ? v.error.message : !d.ok ? d.error.message : "";
+      if (inspectorOpen && detailTab !== "overview") render();
       const rows = events.map((row) => row.event);
+      const inline = new Map<string, string>();
+      let inlineBytes = 0;
+      let includePayloads = true;
       const seen = new Set(rows.map((event) => event.event_id));
       let count = eventCount;
       let after = rows.at(-1)?.event_id;
@@ -881,10 +889,26 @@ export function createDesktopUI(host: DesktopHost) {
       // Advance the host cursor rather than repeatedly requesting its first page.
       // Bound each refresh; long histories continue from the last cursor next time.
       for (let page = 0; page < MAX_EVENT_PAGES; page++) {
-        const result = await bridge["tasks.events"]({
+        const params = {
           task_id: id,
           ...(after ? { after_event_id: after } : {}),
+        };
+        let result = await bridge["tasks.events"]({
+          ...params,
+          ...(includePayloads ? { include_payloads: true } : {}),
         });
+        if (
+          !result.ok &&
+          !disposed &&
+          generation === detailGeneration &&
+          task()?.task_id === id &&
+          includePayloads &&
+          (result.error.kind === "protocol" ||
+            result.error.kind === "unavailable")
+        ) {
+          includePayloads = false;
+          result = await bridge["tasks.events"](params);
+        }
         if (
           disposed ||
           generation !== detailGeneration ||
@@ -901,9 +925,22 @@ export function createDesktopUI(host: DesktopHost) {
           break;
         }
         if (seen.has(next)) break;
-        for (const event of result.result) {
+        for (const { inline_payload, ...event } of result.result) {
           if (seen.has(event.event_id)) continue;
           seen.add(event.event_id);
+          if (inline_payload) {
+            inline.set(event.event_id, inline_payload.data_base64);
+            inlineBytes += inline_payload.data_base64.length;
+            while (
+              inlineBytes > MAX_INLINE_CHARS ||
+              inline.size > MAX_EVENT_PAYLOADS
+            ) {
+              const oldest = inline.keys().next().value;
+              if (oldest === undefined) break;
+              inlineBytes -= inline.get(oldest)?.length ?? 0;
+              inline.delete(oldest);
+            }
+          }
           rows.push(event);
           count++;
         }
@@ -920,7 +957,7 @@ export function createDesktopUI(host: DesktopHost) {
           if (
             hydrated.length >= MAX_EVENT_PAYLOADS ||
             event.payload.byte_length > 128 * 1024 ||
-            totalBytes + event.payload.byte_length > 512 * 1024
+            totalBytes + event.payload.byte_length > MAX_ACTIVITY_BYTES
           ) {
             hydrated.push({ event });
             continue;
@@ -946,10 +983,20 @@ export function createDesktopUI(host: DesktopHost) {
               task()?.task_id !== id
             )
               return;
-            const payload = await bridge["tasks.artifact"]({
-              task_id: id,
-              artifact: event.payload,
-            });
+            const encoded = inline.get(event.event_id);
+            const payload =
+              encoded !== undefined
+                ? {
+                    ok: true as const,
+                    result: {
+                      data_base64: encoded,
+                      media_type: ref.media_type,
+                    },
+                  }
+                : await bridge["tasks.artifact"]({
+                    task_id: id,
+                    artifact: event.payload,
+                  });
             if (
               payload.ok &&
               (await verifyArtifact(

@@ -593,3 +593,36 @@ test("transport failures surface the shared message for their kind", async () =>
     bridgeFailure("unavailable"),
   );
 });
+
+test("inline activity must be requested and match its artifact reference", async () => {
+  const data = await loadFixtureData();
+  const task_id = "fixture-completed-verified";
+  const event = data.details[task_id]?.events[0];
+  if (!event) throw new Error("missing event");
+  const ref = data.tasks.find((task) => task.task_id === task_id)?.artifacts[0];
+  if (!ref) throw new Error("missing artifact");
+  event.payload = ref;
+  const inline_payload = data.artifact_data[ref.artifact_id];
+  if (!inline_payload) throw new Error("missing payload");
+  const bridge = createBridge({
+    connectionScope: data.describe.scope,
+    transport: {
+      async send(request) {
+        return request.method === "workbench.describe"
+          ? data.describe
+          : [{ ...event, inline_payload }];
+      },
+    },
+  });
+  expect(await bridge.call("tasks.events", { task_id })).toMatchObject({
+    ok: false,
+    error: { kind: "protocol" },
+  });
+  const params = { task_id, include_payloads: true };
+  expect(await bridge.call("tasks.events", params)).toMatchObject({ ok: true });
+  inline_payload.data_base64 = "YQ==";
+  expect(await bridge.call("tasks.events", params)).toMatchObject({
+    ok: false,
+    error: { kind: "hash_mismatch" },
+  });
+});

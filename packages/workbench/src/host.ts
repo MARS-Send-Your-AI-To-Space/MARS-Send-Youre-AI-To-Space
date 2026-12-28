@@ -22,7 +22,6 @@ import type { RepositoryMapProvider } from "@mars/context";
 import type {
   ArtifactRef,
   Budget,
-  EventEnvelope,
   ExecutionProvider,
   PatchExport,
   RequestContext,
@@ -164,6 +163,7 @@ import {
 } from "./memory-context";
 import { proposalTools, type WorkbenchOptimization } from "./proposal-context";
 import {
+  type ActivityEvent,
   type Approvals,
   CheckpointRefSchema,
   type DiffResult,
@@ -4301,9 +4301,9 @@ export async function createWorkbenchHost(
         await reconcileResearch(taskId);
       }
     },
-    async events(context, taskId, cursor) {
+    async events(context, taskId, cursor, includePayloads) {
       checkContext(context);
-      const events: EventEnvelope[] = [];
+      const events: ActivityEvent[] = [];
       const patterns = await privatePatterns(context, taskId);
       for await (const event of options.store.events(
         context,
@@ -4315,18 +4315,38 @@ export async function createWorkbenchHost(
         if (events.length >= 100) break;
       }
       const artifacts = options.store.artifacts;
+      // Reuse the scoped reads and privacy checks instead of repeating launch
+      // metadata validation (a PowerShell ACL probe on Windows) for each row.
+      let remaining = 512 * 1024;
+      let index = 0;
+      const verify = (bytes: Uint8Array) => {
+        assertPublicBytes(bytes, patterns);
+        const event = events[index++];
+        if (
+          !includePayloads ||
+          !event ||
+          bytes.length > 128 * 1024 ||
+          bytes.length > remaining
+        )
+          return;
+        remaining -= bytes.length;
+        events[index - 1] = {
+          ...event,
+          inline_payload: {
+            media_type: event.payload.media_type,
+            data_base64: Buffer.from(bytes).toString("base64"),
+          },
+        };
+      };
       if (artifacts.verifyBatch) {
         await artifacts.verifyBatch(
           context,
           events.map((event) => event.payload),
-          (bytes) => assertPublicBytes(bytes, patterns),
+          verify,
         );
       } else {
         for (const event of events)
-          assertPublicBytes(
-            await artifacts.get(context, event.payload),
-            patterns,
-          );
+          verify(await artifacts.get(context, event.payload));
       }
       return events;
     },
