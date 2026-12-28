@@ -31,7 +31,7 @@ function stream(delta: object, finish_reason = "stop") {
   });
 }
 
-function loopbackModel(freeAgent: boolean) {
+function loopbackModel(freeAgent: boolean, model: string) {
   const requests: {
     tools?: { function: { name: string } }[];
     messages: { role: string; tool_call_id?: string; content: string }[];
@@ -48,7 +48,7 @@ function loopbackModel(freeAgent: boolean) {
       if (
         new URL(request.url).pathname !== "/v1/chat/completions" ||
         request.headers.get("authorization") !== `Bearer ${key}` ||
-        body.model !== "reader" ||
+        body.model !== model ||
         body.stream !== true
       )
         return new Response(null, { status: 400 });
@@ -141,15 +141,33 @@ async function desktopFixture(directory: string, source: string) {
   return { desktop, settings, connect, state };
 }
 
-for (const freeAgent of [false, true]) {
+for (const { freeAgent, id, model, modelId } of [
+  {
+    freeAgent: false,
+    id: "fixture",
+    model: "reader",
+    modelId: "fixture/reader",
+  },
+  {
+    freeAgent: true,
+    id: "ollama",
+    model: "reader",
+    modelId: "custom:ollama/reader",
+  },
+  {
+    freeAgent: true,
+    id: "google",
+    model: "gemma-4-31b-it:free",
+    modelId: "custom-model:google/gemma-4-31b-it:free",
+  },
+]) {
   test.skipIf(process.platform === "win32")(
     freeAgent
-      ? "Other provider enables Chat and a default Agent task with one key"
+      ? `Other provider enables Chat and a default Agent task with one key (${id})`
       : "Chat-only provider needs a separate host route for Agent tasks",
     async () => {
       const directory = await mkdtemp(join(tmpdir(), "mars-desktop-provider-"));
-      const { server, requests } = loopbackModel(freeAgent);
-      const modelId = "fixture/reader";
+      const { server, requests } = loopbackModel(freeAgent, model);
       try {
         const source = join(directory, "project");
         await mkdir(source);
@@ -162,7 +180,7 @@ for (const freeAgent of [false, true]) {
         try {
           desktop.chatContext().settings();
           const provider = {
-            id: "fixture",
+            id,
             kind: "openai-compatible",
             baseUrl: `http://127.0.0.1:${server.port}/v1`,
           };
@@ -170,7 +188,7 @@ for (const freeAgent of [false, true]) {
             await settings(`${DESKTOP_MODEL_CHANNEL}:add-custom`, {
               ...provider,
               label: "Fixture",
-              defaultModel: "reader",
+              defaultModel: model,
               apiKey: chatKey,
               ...(freeAgent ? { freeAgentContextWindow: 32000 } : {}),
             }),

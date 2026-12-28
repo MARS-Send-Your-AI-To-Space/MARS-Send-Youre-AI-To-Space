@@ -153,6 +153,11 @@ function desktopRegistry(
             .length === 1,
       },
     }))
+    .map((model) =>
+      model.pricing.free && baseRegistry.getModel(model.id)
+        ? { ...model, id: `custom-model:${model.id}` }
+        : model,
+    )
     .filter((model) => !baseRegistry.getModel(model.id));
   return baseRegistry.extend({
     providers: [
