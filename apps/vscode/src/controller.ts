@@ -116,11 +116,14 @@ function verificationBadge(
   view: VerificationView,
   review?: ReviewVerificationView,
 ): VerificationBadge {
-  const presentation = verificationStateFor(
-    view.candidate?.revision ?? null,
-    view.records,
-    view.patch_sha256 ?? null,
-  );
+  const presentation =
+    view.state === "stale"
+      ? view
+      : verificationStateFor(
+          view.candidate?.revision ?? null,
+          view.records,
+          view.patch_sha256 ?? null,
+        );
   const verdict = presentation.record;
   const logs =
     verdict &&
