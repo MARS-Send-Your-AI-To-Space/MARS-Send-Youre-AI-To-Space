@@ -170,14 +170,17 @@ export function createBridge(options: BridgeOptions): Bridge {
           }
         } else if (
           method === "memory.proposals.accept" ||
-          method === "skills.proposals.accept"
+          method === "skills.proposals.accept" ||
+          method === "memory.proposals.reject" ||
+          method === "skills.proposals.reject"
         ) {
           const item = result as ResultFor<
             "memory.proposals.accept" | "skills.proposals.accept"
           >;
           if (
             item.proposal_id !== requestParams.proposal_id ||
-            item.status !== "accepted" ||
+            item.status !==
+              (method.endsWith(".reject") ? "rejected" : "accepted") ||
             ("scope" in item && !sameScope(item.scope, scope))
           )
             return bridgeFailure("protocol");

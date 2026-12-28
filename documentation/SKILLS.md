@@ -492,7 +492,8 @@ writes. Held-out runs need a live model to produce real trials.
 store and outcome ledger:
 
 In desktop **Knowledge → Review learning**, inspect the originating task,
-proposal contents and skill gate before approving. A skill without a passing
+proposal contents and skill gate before approving. Reject an unwanted proposal
+with a reason to move it from Pending to Rejected. A skill without a passing
 required gate needs an explicit override reason. New clients request task links
 on skill proposal responses with `X-Mars-Skill-Task-Id: 1`; without that header
 the workbench preserves the legacy response shape.

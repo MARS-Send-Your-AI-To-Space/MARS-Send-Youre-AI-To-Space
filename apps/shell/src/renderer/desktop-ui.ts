@@ -3643,104 +3643,218 @@ export function createDesktopUI(host: DesktopHost) {
     const bridge = host.marsWorkbench;
     const body = el("div", { class: "learning-review" });
     const refresh = button("Refresh", () => void load());
-    let status: "pending" | "accepted" = "pending";
-    const toggle = button("Show approved", () => {
-      status = status === "pending" ? "accepted" : "pending";
-      toggle.textContent =
-        status === "pending" ? "Show approved" : "Show pending";
-      void load();
+    const labels = {
+      pending: "Pending",
+      accepted: "Approved",
+      rejected: "Rejected",
+    };
+    type Status = keyof typeof labels;
+    let status: Status = "pending";
+    const filters = el("div", {
+      class: "learning-filters",
+      role: "group",
+      "aria-label": "Proposal status",
     });
-    modal("Review learning", el("div", {}, toggle, body), refresh, "Close");
+    const tabs = (["pending", "accepted", "rejected"] as const).map((value) => {
+      const tab = button(
+        labels[value],
+        () => {
+          if (value === status) return;
+          status = value;
+          void load();
+        },
+        "learning-filter",
+      );
+      filters.append(tab);
+      return { value, tab };
+    });
+    const close = modal(
+      "Review learning",
+      el("div", {}, filters, body),
+      refresh,
+      "Close",
+    );
     type Proposal = ResultFor<
       "memory.proposals.accept" | "skills.proposals.accept"
     >;
-    let approving = 0;
+    let resolving = 0;
+    function setBusy(busy: boolean) {
+      refresh.disabled = busy;
+      for (const { value, tab } of tabs) {
+        tab.disabled = busy;
+        tab.setAttribute("aria-pressed", String(status === value));
+      }
+    }
     function card(item: Proposal) {
       const kind = "gate" in item ? "Skill" : "Memory";
       const origin = tasks.find((t) => t.task_id === item.task_id);
-      const heading = el("h3", {}, kind);
-      const status = el("p", { role: "status" }, item.status);
+      const badge = el("span", { class: "status-pill", role: "status" });
+      function mark(value: Status) {
+        badge.dataset.state = value;
+        badge.textContent = labels[value];
+      }
+      if (item.status === "reverted") return el("div", {});
+      mark(item.status);
       const section = el(
         "article",
         {},
-        heading,
-        el(
-          "p",
-          {},
-          item.task_id
-            ? `Task: ${JSON.stringify(item.task_id)}`
-            : "No linked task",
-        ),
-        origin ? el("p", { class: "muted" }, origin.title) : null,
-        el("p", { class: "muted" }, "Untrusted proposal · ", item.source),
-        el("pre", {}, item.rationale),
+        el("header", {}, el("h3", {}, kind), badge),
+        origin
+          ? button(
+              sessionTitle(origin),
+              () => {
+                close();
+                openSession(origin.task_id);
+              },
+              "learning-origin",
+              "sessions",
+            )
+          : el(
+              "p",
+              { class: "muted" },
+              item.task_id
+                ? "Original session unavailable"
+                : "No linked session",
+            ),
+        el("p", {}, item.rationale),
         ...item.operations.map((op) => {
           if ("operation" in op && op.operation === "add")
-            return el("pre", {}, `Add to ${op.entry.target}: ${op.entry.fact}`);
+            return el(
+              "div",
+              { class: "learning-content" },
+              el(
+                "strong",
+                {},
+                op.entry.target === "project"
+                  ? "Project memory"
+                  : "Profile memory",
+              ),
+              el("p", {}, op.entry.fact),
+            );
           if ("op" in op && op.content !== undefined)
-            return el("pre", {}, `${op.op} ${op.name}\n${op.content}`);
-          return el("pre", {}, JSON.stringify(op, null, 2));
+            return el(
+              "div",
+              { class: "learning-content" },
+              el("strong", {}, `${op.op} · ${op.name}`),
+              el("pre", {}, op.content),
+            );
+          return el(
+            "pre",
+            { class: "learning-content" },
+            JSON.stringify(op, null, 2),
+          );
         }),
-        status,
+        el(
+          "details",
+          {},
+          el("summary", {}, "Source details"),
+          el("p", {}, `Task: ${item.task_id ?? "Not linked"}`),
+          el("p", {}, `Source: ${item.source}`),
+        ),
       );
+      if (item.reason)
+        section.append(el("p", { class: "muted" }, `Reason: ${item.reason}`));
       if (item.status !== "pending") return section;
       const gated = "gate" in item && !item.gate.cleared;
-      const reason = el("input", {
-        type: "text",
-        maxlength: "1024",
-        placeholder: "Reason for approving without a passing gate",
-        "aria-label": "Gate override reason",
-      });
-      if ("gate" in item)
-        section.append(el("p", {}, `Skill gate: ${item.gate.summary}`));
-      if (gated) section.append(reason);
+      const controls = el("div", { class: "learning-controls" });
+      const actions = el("div", { class: "learning-actions" });
+      const error = el("p", { role: "alert", class: "error" });
+      const reason = el("input", { type: "text", maxlength: "1024" });
+      const reject = button("Reject", () => confirmReason(true));
       const approve = button(
-        gated
-          ? "Approve skill without passing gate"
-          : `Approve ${kind.toLowerCase()}`,
-        async () => {
-          if (gated && !reason.value.trim()) {
-            status.textContent = "Enter a reason to override the skill gate.";
-            reason.focus();
-            return;
-          }
-          approving++;
-          toggle.disabled = true;
-          refresh.disabled = true;
-          approve.disabled = true;
-          reason.disabled = true;
-          status.textContent = "Approving…";
-          try {
-            const params = { proposal_id: item.proposal_id };
-            if ("gate" in item)
-              await rpcValue(
-                bridge?.["skills.proposals.accept"]?.({
-                  ...params,
-                  ...(gated
-                    ? { without_gate_reason: reason.value.trim() }
-                    : {}),
-                }),
-              );
-            else await rpcValue(bridge?.["memory.proposals.accept"]?.(params));
-            status.textContent = "Approved";
-            approve.remove();
-            reason.remove();
-          } catch (error) {
-            status.textContent = reportError(error);
-            approve.disabled = false;
-            reason.disabled = false;
-          } finally {
-            refresh.disabled = --approving > 0;
-            toggle.disabled = refresh.disabled;
-          }
-        },
+        gated ? "Override & approve" : "Approve",
+        () => (gated ? confirmReason(false) : void resolve(false)),
+        "button primary",
       );
-      section.append(approve);
+      function reset() {
+        error.textContent = "";
+        reason.value = "";
+        actions.replaceChildren(reject, approve);
+        controls.replaceChildren(
+          el(
+            "p",
+            { class: "muted" },
+            gated
+              ? `Skill gate: ${item.gate.summary}. Approval requires an override.`
+              : "Review untrusted content before approving.",
+          ),
+          actions,
+          error,
+        );
+      }
+      function confirmReason(rejecting: boolean) {
+        const prompt = rejecting
+          ? "Reason for rejection"
+          : "Reason for approving without a passing gate";
+        reason.setAttribute("aria-label", prompt);
+        error.textContent = "";
+        actions.replaceChildren(
+          button("Cancel", () => {
+            reset();
+            reject.focus();
+          }),
+          button(
+            rejecting ? "Confirm rejection" : "Confirm override",
+            () => void resolve(rejecting),
+            "button primary",
+          ),
+        );
+        controls.replaceChildren(
+          el("label", {}, prompt, reason),
+          actions,
+          error,
+        );
+        reason.focus();
+      }
+      async function resolve(rejecting: boolean) {
+        const explanation = reason.value.trim();
+        if ((rejecting || gated) && !explanation) {
+          error.textContent = "Enter a reason to continue.";
+          reason.focus();
+          return;
+        }
+        resolving++;
+        setBusy(true);
+        const buttons = Array.from(actions.querySelectorAll("button"));
+        for (const node of buttons) node.disabled = true;
+        reason.disabled = true;
+        error.textContent = "";
+        try {
+          const params = { proposal_id: item.proposal_id };
+          if (rejecting) {
+            const rejection = { ...params, reason: explanation };
+            if ("gate" in item)
+              await rpcValue(bridge?.["skills.proposals.reject"]?.(rejection));
+            else
+              await rpcValue(bridge?.["memory.proposals.reject"]?.(rejection));
+          } else if ("gate" in item) {
+            await rpcValue(
+              bridge?.["skills.proposals.accept"]?.({
+                ...params,
+                ...(gated ? { without_gate_reason: explanation } : {}),
+              }),
+            );
+          } else await rpcValue(bridge?.["memory.proposals.accept"]?.(params));
+          mark(rejecting ? "rejected" : "accepted");
+          controls.remove();
+          if (rejecting)
+            section.append(
+              el("p", { class: "muted" }, `Reason: ${explanation}`),
+            );
+        } catch (err) {
+          error.textContent = reportError(err);
+          for (const node of buttons) node.disabled = false;
+          reason.disabled = false;
+        } finally {
+          setBusy(--resolving > 0);
+        }
+      }
+      reset();
+      section.append(controls);
       return section;
     }
     async function load() {
-      refresh.disabled = true;
-      toggle.disabled = true;
+      setBusy(true);
       body.textContent = "Loading proposals…";
       try {
         const results = await Promise.allSettled([
@@ -3762,13 +3876,9 @@ export function createDesktopUI(host: DesktopHost) {
           }
         }
         if (!body.childElementCount)
-          body.textContent =
-            status === "pending"
-              ? "No pending proposals."
-              : "No approved proposals.";
+          body.textContent = `No ${labels[status].toLowerCase()} proposals.`;
       } finally {
-        refresh.disabled = false;
-        toggle.disabled = false;
+        setBusy(false);
       }
     }
     void load();

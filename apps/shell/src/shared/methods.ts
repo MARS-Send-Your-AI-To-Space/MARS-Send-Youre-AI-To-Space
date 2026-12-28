@@ -34,7 +34,9 @@ export const WRITE_METHODS = [
   "tasks.export",
   "tasks.gitHandoff",
   "memory.proposals.accept",
+  "memory.proposals.reject",
   "skills.proposals.accept",
+  "skills.proposals.reject",
   "folders.create",
   "folders.update",
   "folders.reorder",
@@ -158,7 +160,9 @@ type CatalogMethod =
   | "memory.proposals.list"
   | "skills.proposals.list"
   | "memory.proposals.accept"
+  | "memory.proposals.reject"
   | "skills.proposals.accept"
+  | "skills.proposals.reject"
   | "folders.list"
   | "folders.create"
   | "folders.update"

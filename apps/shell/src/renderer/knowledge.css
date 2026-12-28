@@ -345,25 +345,128 @@
     max-width: 100%;
   }
 }
-.learning-review article {
-  border-top: 1px solid var(--border);
-  padding: 14px 0;
-  overflow-wrap: anywhere;
+.modal:has(.learning-review) {
+  max-width: 610px;
 }
-.learning-review pre {
-  padding: 10px;
-  background: var(--cardBg);
+.learning-filters,
+.learning-actions,
+.learning-review header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.learning-actions {
+  justify-content: flex-end;
+}
+.learning-filters {
+  padding: 3px;
+  background: var(--infoBg);
+  border-radius: 8px;
+  margin: 14px 0;
+}
+.learning-filter {
+  flex: 1;
+  font-size: 12px;
+  padding: 6px;
+  color: var(--muted);
+  border-radius: 6px;
+}
+.learning-filter[aria-pressed="true"] {
+  background: var(--pageBg);
+  color: var(--fg);
+  box-shadow: 0 1px 4px #17171f1a;
+}
+.learning-review {
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.learning-review article {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 8px;
+}
+.learning-review header {
+  justify-content: space-between;
+}
+.learning-review h3 {
+  font-size: 14px;
+}
+.learning-review .status-pill {
+  background: var(--orangeSoft);
+  color: var(--warning);
+  border: 0;
+  border-radius: 20px;
+  font-size: 11px;
+  padding: 3px 9px;
+}
+.learning-review [data-state="accepted"] {
+  background: var(--greenSoft);
+  color: var(--success);
+}
+.learning-review [data-state="rejected"] {
+  background: var(--selectedBg);
+  color: var(--muted);
+}
+.learning-origin {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  justify-self: start;
+  text-align: left;
+  font-size: 12px;
+}
+.learning-origin:hover {
+  text-decoration: underline;
+}
+.learning-content {
+  background: var(--infoBg);
+  padding: 12px;
   border-radius: 8px;
   white-space: pre-wrap;
-  max-height: 200px;
+}
+.learning-content strong {
+  display: block;
+  font-size: 11px;
+  text-transform: capitalize;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.learning-review pre {
+  white-space: pre-wrap;
+  max-height: 180px;
   overflow: auto;
+  font: 12px / 1.55 var(--mono);
+  margin: 0;
+}
+.learning-review details,
+.learning-review .muted {
+  font-size: 12px;
+  color: var(--muted);
+}
+.learning-review summary {
+  cursor: pointer;
+}
+.learning-controls {
+  display: grid;
+  gap: 8px;
+}
+.learning-controls .error:empty {
+  display: none;
 }
 .learning-review input {
   width: 100%;
-  padding: 10px;
-  margin-bottom: 10px;
+  padding: 9px;
+  margin-top: 6px;
   background: var(--cardBg);
   color: var(--fg);
-  border: 1px solid var(--border);
+  border: 1px solid var(--borderStrong);
   border-radius: 8px;
 }

@@ -647,6 +647,27 @@ test("desktop negotiates task links and validates learning approvals", async () 
       async skillProposals() {
         return [proposal];
       },
+      async rejectMemoryProposal(_, params) {
+        return {
+          proposal_id: params.proposal_id,
+          scope: data.describe.scope,
+          source: "review:r1",
+          operations: [{ operation: "remove", entry_id: "e1" }],
+          rationale: "Old",
+          expected_revision: 0,
+          status: "rejected",
+          reason: params.reason,
+          submitted_at: "2026-01-01T00:00:00.000Z",
+        };
+      },
+      async rejectSkillProposal(_, params) {
+        return {
+          ...proposal,
+          proposal_id: params.proposal_id,
+          status: "rejected",
+          reason: params.reason,
+        };
+      },
       async acceptSkillProposal(_, params) {
         expect(params.without_gate_reason).toBe("Reviewed manually");
         return { ...proposal, status: "accepted" };
@@ -663,6 +684,27 @@ test("desktop negotiates task links and validates learning approvals", async () 
       }),
       connectionScope: data.describe.scope,
     });
+    for (const method of [
+      "memory.proposals.reject",
+      "skills.proposals.reject",
+    ] as const) {
+      expect(await bridge.call(method, { proposal_id: "p2" })).toEqual(
+        bridgeFailure("protocol"),
+      );
+      expect(
+        await bridge.call(method, {
+          proposal_id: "p2",
+          reason: "Not reusable",
+        }),
+      ).toMatchObject({
+        ok: true,
+        result: {
+          proposal_id: "p2",
+          status: "rejected",
+          reason: "Not reusable",
+        },
+      });
+    }
     expect(await bridge.call("skills.proposals.list", {})).toEqual({
       ok: true,
       result: [proposal],
