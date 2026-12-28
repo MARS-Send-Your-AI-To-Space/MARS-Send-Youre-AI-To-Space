@@ -116,6 +116,23 @@ export interface MarsBenchReport {
   report_sha256: string;
 }
 
+function repositoryIdentity(raw: string): string {
+  const url = new URL(raw);
+  if (
+    url.hostname === "github.com" &&
+    /^\/[^/]+\/[^/]+\/?$/.test(url.pathname)
+  ) {
+    return (
+      "https://github.com" +
+      url.pathname
+        .toLowerCase()
+        .replace(/\/$/, "")
+        .replace(/\.git$/, "")
+    );
+  }
+  return url.href;
+}
+
 export function validateMarsBenchManifest(
   input: MarsBenchManifestInput | unknown,
   options: { requireMultiRepo?: boolean } = {},
@@ -136,16 +153,17 @@ export function validateMarsBenchManifest(
   const repoUrls = new Map<string, string>();
   const repoPins = new Set<string>();
   for (const repo of manifest.repositories) {
+    const identity = repositoryIdentity(repo.url);
     const key = `${repo.id}@${repo.commit}`;
     if (
       repoPins.has(key) ||
-      (repoUrls.has(repo.id) && repoUrls.get(repo.id) !== repo.url)
+      (repoUrls.has(repo.id) && repoUrls.get(repo.id) !== identity)
     )
       throw new MarsBenchError(
         "invalid_manifest",
         "Duplicate or conflicting repository pin.",
       );
-    repoUrls.set(repo.id, repo.url);
+    repoUrls.set(repo.id, identity);
     repoPins.add(key);
   }
   const distinctTaskRepos = new Set<string>();
@@ -164,13 +182,17 @@ export function validateMarsBenchManifest(
       );
     }
     const { id, url, snapshot } = task.repository;
-    if (repoUrls.get(id) !== url || !repoPins.has(`${id}@${snapshot.commit}`)) {
+    const identity = repositoryIdentity(url);
+    if (
+      repoUrls.get(id) !== identity ||
+      !repoPins.has(`${id}@${snapshot.commit}`)
+    ) {
       throw new MarsBenchError(
         "unpinned_repository",
         `Task '${task.task_id}' repository '${task.repository.id}@${task.repository.snapshot.commit}' does not match any pinned repository in manifest.repositories.`,
       );
     }
-    distinctTaskRepos.add(url);
+    distinctTaskRepos.add(identity);
   }
 
   if (requireMultiRepo && distinctTaskRepos.size < 2) {
@@ -425,7 +447,9 @@ export async function runMarsBench(options: {
       ...(t.error_message ? { error_message: t.error_message } : {}),
     }));
 
-  const distinctRepos = new Set(manifest.tasks.map((t) => t.repository.url));
+  const distinctRepos = new Set(
+    manifest.tasks.map((t) => repositoryIdentity(t.repository.url)),
+  );
   const payload = {
     schema: MARS_BENCH_REPORT_SCHEMA as typeof MARS_BENCH_REPORT_SCHEMA,
     benchmark_id: manifest.benchmark_id,

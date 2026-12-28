@@ -158,6 +158,24 @@ describe("MARS Bench infrastructure", () => {
 
     // Single-repo fails closed when requireMultiRepo is true (default)
     const base = buildMultiRepoManifest();
+    expect(() =>
+      validateMarsBenchManifest({
+        ...base,
+        repositories: [
+          { ...REPO_TS, url: "https://github.com/Example/repo-ts/" },
+          REPO_PY,
+        ],
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateMarsBenchManifest({
+        ...base,
+        repositories: [
+          { ...REPO_TS, url: "https://github.com/other/repo-ts" },
+          REPO_PY,
+        ],
+      }),
+    ).toThrow("pinned repository");
     const singleRepo: MarsBenchManifestInput = {
       ...base,
       repositories: [REPO_TS],
