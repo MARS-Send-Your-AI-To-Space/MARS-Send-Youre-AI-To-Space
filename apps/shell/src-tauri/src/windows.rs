@@ -105,7 +105,32 @@ pub(crate) fn desktop_menu(app: &tauri::App) -> tauri::Result<Menu<Wry>> {
         true,
         &[&undo?, &redo?, &cut?, &copy?, &paste?, &select_all?],
     )?;
-    Menu::with_items(app, &[&project, &edit, &help])
+    // macOS reserves the first submenu for the application itself.
+    let application = Submenu::with_items(
+        app,
+        &app.package_info().name,
+        true,
+        &[
+            &PredefinedMenuItem::about(
+                app,
+                Some("About MARS"),
+                Some(tauri::menu::AboutMetadata {
+                    name: Some(app.package_info().name.clone()),
+                    version: Some(app.package_info().version.to_string()),
+                    ..Default::default()
+                }),
+            )?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, Some("Hide MARS"))?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("Quit MARS"))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&application, &project, &edit, &help])
 }
 
 const NATIVE_EDIT: [(&str, &str, &str); 2] = [
