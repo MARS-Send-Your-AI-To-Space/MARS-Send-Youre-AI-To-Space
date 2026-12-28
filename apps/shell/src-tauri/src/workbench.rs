@@ -126,7 +126,13 @@ impl WorkbenchSupervisor {
         spec: WorkbenchSpec,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, WorkbenchError> {
-        let child = Command::new(spec.program)
+        let mut command = Command::new(spec.program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        let child = command
             .args(spec.args)
             .current_dir(spec.cwd)
             .envs(spec.env)

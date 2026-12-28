@@ -4,7 +4,13 @@ cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo "Requires macOS" >&2; exit 1; }
 
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-release="$CARGO_TARGET_DIR/release"
+# Match the staged Bun and native addons, even in a translated shell.
+host=$(rustc -vV | sed -n 's/^host: //p')
+case "$(bun -p 'process.arch'):$host" in
+  arm64:aarch64-apple-darwin|x64:x86_64-apple-darwin) ;;
+  *) echo "Use matching Bun and Rust architectures for macOS" >&2; exit 1 ;;
+esac
+release="$CARGO_TARGET_DIR/$host/release"
 app="$release/bundle/macos/MARS.app"
 iconset="$CARGO_TARGET_DIR/mars.iconset"
 mkdir -p "$iconset"
@@ -19,7 +25,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$CARGO_TARGET_DIR/mars.icns"
 
-bunx --package @tauri-apps/cli@2.13.1 tauri build --no-sign --bundles app \
+bunx --package @tauri-apps/cli@2.13.1 tauri build --target "$host" --no-sign --bundles app \
   --config '{"bundle":{"active":true,"icon":["target/mars.icns","icons/icon.png"]}}' -- --locked
 
 # Preserve Bun's relative workspace and native addon links, not just their targets.
