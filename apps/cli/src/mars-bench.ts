@@ -1,11 +1,14 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { requestSha256 } from "@mars/datasets";
 import {
   createOfflineMarsBenchExecutor,
   type EvalTaskDefinition,
   EvalTaskRepository,
   MARS_BENCH_EXPERIMENT_IDS,
   MARS_BENCH_MANIFEST_SCHEMA,
+  MarsBenchContaminationGuardSchema,
+  MarsBenchError,
   type MarsBenchExperimentId,
   MarsBenchExperimentIdSchema,
   type MarsBenchRepoPin,
@@ -86,7 +89,7 @@ export async function runBenchTasks(
       ...raw,
       ...(values.approve
         ? { status: "approved", approved_by: values["approved-by"] ?? "local" }
-        : {}),
+        : { status: "pending" }),
     });
     await repo.save();
     out(JSON.stringify(registered, null, 2));
@@ -95,10 +98,13 @@ export async function runBenchTasks(
 
   if (subcommand === "dedup") {
     const threshold = values.threshold ? Number(values.threshold) : undefined;
+    if (
+      threshold !== undefined &&
+      (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)
+    )
+      throw new CliUsageError("--threshold must be between 0 and 1.");
     const duplicates = repo.findAllDuplicates(
-      threshold !== undefined && Number.isFinite(threshold)
-        ? { nearDuplicateThreshold: threshold }
-        : {},
+      threshold !== undefined ? { nearDuplicateThreshold: threshold } : {},
     );
     out(JSON.stringify({ duplicates }, null, 2));
     return;
@@ -159,7 +165,7 @@ export async function runBenchTasks(
   }
 
   throw new CliUsageError(
-    `Unknown mars bench tasks subcommand '${subcommand}'. Expected list, add, match, dedup or validate.`,
+    `Unknown mars bench tasks subcommand. Expected list, add, match, dedup or validate.`,
   );
 }
 
@@ -275,6 +281,7 @@ export async function runMarsBenchCli(
     args,
     options: {
       help: { type: "boolean" },
+      "training-lineage": { type: "string" },
       offline: { type: "boolean" },
       out: { type: "string" },
       experiments: { type: "string" },
@@ -319,6 +326,11 @@ export async function runMarsBenchCli(
   let tasks: EvalTaskDefinition[];
   if (values.store) {
     const store = await EvalTaskRepository.open(resolve(values.store));
+    if (!store.validateSplitIsolation().clean) {
+      throw new CliUsageError(
+        "Contamination detected across task store splits.",
+      );
+    }
     tasks = store.list({ split, status: "approved" });
     const repoMap = new Map<
       string,
@@ -341,6 +353,23 @@ export async function runMarsBenchCli(
     tasks = fixture.tasks;
   }
 
+  const lineagePath = values["training-lineage"];
+  const guards =
+    lineagePath === undefined
+      ? undefined
+      : MarsBenchContaminationGuardSchema.parse({
+          training_lineage: JSON.parse(
+            await readFile(resolve(lineagePath), "utf8"),
+          ),
+        });
+  const lineage = guards?.training_lineage;
+  if (lineage?.requests) {
+    lineage.request_sha256s = [
+      ...(lineage.request_sha256s ?? []),
+      ...lineage.requests.map(requestSha256),
+    ];
+    delete lineage.requests;
+  }
   const seed = values.seed ?? "mars-bench-offline-v1";
   const outDir = resolve(values.out);
   const report = await runMarsBench({
@@ -355,6 +384,7 @@ export async function runMarsBenchCli(
       repeats,
       split,
       repositories: repos,
+      ...(guards ? { contamination_guards: guards } : {}),
       experiments,
       model: {
         model_id: "offline/scripted-matched",
@@ -371,9 +401,19 @@ export async function runMarsBenchCli(
       max_total_usd: tasks.length * experiments.length * repeats,
       tasks,
     },
+  }).catch((error: unknown) => {
+    if (
+      error instanceof MarsBenchError &&
+      error.code === "contamination_detected"
+    )
+      throw new CliUsageError(
+        "Contamination detected: training lineage overlaps the evaluation split.",
+        1,
+      );
+    throw error;
   });
 
   out(
-    `Wrote MARS Bench report (${report.report_sha256.slice(0, 12)}) to ${outDir}`,
+    `Wrote MARS Bench report (SIMULATED, ${report.report_sha256.slice(0, 12)}) to ${outDir}`,
   );
 }

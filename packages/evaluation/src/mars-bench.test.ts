@@ -166,8 +166,8 @@ describe("MARS Bench infrastructure", () => {
     expect(() => validateMarsBenchManifest(singleRepo)).toThrow(MarsBenchError);
     expect(
       validateMarsBenchManifest(singleRepo, { requireMultiRepo: false })
-        .contamination.clean,
-    ).toBe(true);
+        .contamination.checked,
+    ).toBe(false);
   });
 
   test("runs all experiments A-I, records failures & human interventions, computes CIs and Holm p-values, and publishes reproducible artifacts", async () => {
@@ -212,7 +212,13 @@ describe("MARS Bench infrastructure", () => {
       // All 9 experiments executed across 4 tasks = 36 trials
       expect(report1.trials).toHaveLength(36);
       expect(report1.multi_repo).toBe(true);
-      expect(report1.contamination.clean).toBe(true);
+      expect(report1.contamination.clean).toBeNull();
+      expect(
+        Object.values(report1.experiments).reduce(
+          (sum, exp) => sum + exp.unsuccessful_trials,
+          0,
+        ),
+      ).toBe(report1.unsuccessful_experiments.length);
 
       // Thrown exception preserved in unsuccessful_experiments and experiment A failure counts
       const crashed = report1.unsuccessful_experiments.find(

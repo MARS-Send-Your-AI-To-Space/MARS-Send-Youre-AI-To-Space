@@ -133,6 +133,7 @@ describe("mars bench tasks & mars-bench CLI", () => {
         (line) => lines.push(line),
       );
       expect(lines[0]).toContain("Wrote MARS Bench report");
+      expect(lines[0]).toContain("SIMULATED");
 
       const report = JSON.parse(
         await readFile(join(outDir, "report.json"), "utf8"),
@@ -147,7 +148,48 @@ describe("mars bench tasks & mars-bench CLI", () => {
         "H",
       ]);
       const markdown = await readFile(join(outDir, "report.md"), "utf8");
-      expect(markdown).toContain("MARS Bench Report");
+      expect(markdown).toContain("SIMULATED");
+      expect(markdown).toContain("NOT CHECKED");
+      const trials = await readFile(join(outDir, "trials.jsonl"), "utf8");
+      for (const line of trials.trim().split("\n"))
+        expect(JSON.parse(line).simulated).toBe(true);
+      const lineage = join(dir, "training.json");
+      const args = [
+        "mars-bench",
+        "--offline",
+        "--out",
+        join(dir, "checked"),
+        "--training-lineage",
+        lineage,
+        "--split",
+        "final",
+      ];
+      await writeFile(
+        lineage,
+        JSON.stringify({ task_ids: ["ts-auth-token-expiry"] }),
+      );
+      await expect(runBench(args, () => {})).rejects.toThrow(
+        "training lineage overlaps",
+      );
+      await writeFile(
+        lineage,
+        JSON.stringify({
+          task_ids: ["other"],
+          requests: [
+            " FIX JWT refresh token expiry edge case in the TypeScript Express middleware and add regression tests. ",
+          ],
+        }),
+      );
+      await expect(runBench(args, () => {})).rejects.toThrow(
+        "training lineage overlaps",
+      );
+      await writeFile(lineage, JSON.stringify({ task_ids: ["other"] }));
+      await runBench(args, () => {});
+      const checked = JSON.parse(
+        await readFile(join(dir, "checked", "report.json"), "utf8"),
+      );
+      expect(checked.split).toBe("final");
+      expect(checked.contamination.clean).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

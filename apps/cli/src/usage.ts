@@ -182,8 +182,8 @@ export const MARS_BENCH_TASKS_USAGE = [
 ].join("\n");
 
 export const MARS_BENCH_USAGE = [
-  "Usage: mars bench mars-bench --offline --out DIR [--experiments A,B,C,D,E,F,G,H,I] [--seed TEXT] [--repeats N] [--store FILE] [--split validation|final]",
-  "  Run controlled OVAL subsystem ablation experiments (A-I) across multiple repositories with matched models, budgets, CIs, and contamination guards.",
+  "Usage: mars bench mars-bench --offline --out DIR [--experiments A,B,C,D,E,F,G,H,I] [--seed TEXT] [--repeats N] [--store FILE] [--split validation|final] [--training-lineage FILE]",
+  "  Simulate OVAL experiments A-I without model calls. Supply training lineage JSON (task_ids and optional requests, request_sha256s, dataset_sha256s) to reject overlap.",
 ].join("\n");
 
 export const BENCH_USAGE = [

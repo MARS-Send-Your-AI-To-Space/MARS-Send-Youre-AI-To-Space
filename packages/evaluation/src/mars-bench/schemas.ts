@@ -50,7 +50,7 @@ export const MarsBenchContaminationGuardSchema = z
     excluded_commits: z.array(GitShaSchema).default([]),
     training_lineage: z
       .object({
-        task_ids: z.array(z.string()),
+        task_ids: z.array(z.string().trim().min(1)),
         requests: z.array(z.string()).optional(),
         request_sha256s: z.array(Sha256Schema).optional(),
         dataset_sha256s: z.array(Sha256Schema).optional(),
@@ -138,6 +138,7 @@ export type MarsBenchFailureCategory = z.infer<
 export const MarsBenchTrialRecordSchema = z
   .object({
     schema: z.literal(MARS_BENCH_TRIAL_SCHEMA),
+    simulated: z.boolean(),
     experiment_id: MarsBenchExperimentIdSchema,
     task_id: IdSchema,
     task_version: PositiveIntSchema,

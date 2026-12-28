@@ -172,8 +172,8 @@ export function summarizeExperiment(
   }
 
   const completedTrials = trials.filter((t) => t.status === "completed").length;
-  const unsuccessfulTrials = trials.length - completedTrials;
   const verifiedTrials = trials.filter((t) => t.verified);
+  const unsuccessfulTrials = trials.length - verifiedTrials.length;
   const totalCost = trials.reduce((sum, t) => sum + t.cost_usd, 0);
   const totalTokens = trials.reduce(
     (sum, t) => sum + t.input_tokens + t.output_tokens,
@@ -278,7 +278,7 @@ export function summarizeExperiment(
       autonomous_rate:
         trials.length > 0 ? autonomousCompletions / trials.length : null,
       autonomous_wilson_95:
-        trials.length > 0
+        trials.length > 0 && trials.length === tasksTotal
           ? wilsonInterval(autonomousCompletions, trials.length)
           : null,
     },

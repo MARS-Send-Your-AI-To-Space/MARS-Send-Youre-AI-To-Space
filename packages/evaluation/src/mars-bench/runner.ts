@@ -80,7 +80,7 @@ export type MarsBenchExecutor = (
 
 export interface MarsBenchContaminationReport {
   checked: boolean;
-  clean: boolean;
+  clean: boolean | null;
   leaks: Array<{ task_id: string; reason: string }>;
 }
 
@@ -133,6 +133,8 @@ export function validateMarsBenchManifest(
   const repoPins = new Map(
     manifest.repositories.map((repo) => [repo.id, repo]),
   );
+  if (repoPins.size !== manifest.repositories.length)
+    throw new MarsBenchError("invalid_manifest", "Duplicate repository id.");
   const distinctTaskRepos = new Set<string>();
 
   for (const task of manifest.tasks) {
@@ -149,13 +151,17 @@ export function validateMarsBenchManifest(
       );
     }
     const pin = repoPins.get(task.repository.id);
-    if (!pin || pin.commit !== task.repository.snapshot.commit) {
+    if (
+      !pin ||
+      pin.url !== task.repository.url ||
+      pin.commit !== task.repository.snapshot.commit
+    ) {
       throw new MarsBenchError(
         "unpinned_repository",
         `Task '${task.task_id}' repository '${task.repository.id}@${task.repository.snapshot.commit}' does not match any pinned repository in manifest.repositories.`,
       );
     }
-    distinctTaskRepos.add(task.repository.id);
+    distinctTaskRepos.add(pin.url);
   }
 
   if (requireMultiRepo && distinctTaskRepos.size < 2) {
@@ -235,10 +241,16 @@ export function validateMarsBenchManifest(
     );
   }
 
+  const checked = Boolean(
+    guards?.training_lineage ||
+      guards?.excluded_task_ids.length ||
+      guards?.excluded_request_sha256s.length ||
+      guards?.excluded_commits.length,
+  );
   return {
     manifest,
     manifest_sha256: computeManifestSha256(manifest),
-    contamination: { checked: true, clean: true, leaks: [] },
+    contamination: { checked, clean: checked ? true : null, leaks: [] },
   };
 }
 
@@ -328,6 +340,7 @@ export async function runMarsBench(options: {
 
       const record = MarsBenchTrialRecordSchema.parse({
         schema: MARS_BENCH_TRIAL_SCHEMA,
+        simulated: options.mode === "offline",
         experiment_id: experimentId,
         task_id: task.task_id,
         task_version: task.version,
@@ -397,7 +410,7 @@ export async function runMarsBench(options: {
       ...(t.error_message ? { error_message: t.error_message } : {}),
     }));
 
-  const distinctRepos = new Set(manifest.tasks.map((t) => t.repository.id));
+  const distinctRepos = new Set(manifest.tasks.map((t) => t.repository.url));
   const payload = {
     schema: MARS_BENCH_REPORT_SCHEMA as typeof MARS_BENCH_REPORT_SCHEMA,
     benchmark_id: manifest.benchmark_id,

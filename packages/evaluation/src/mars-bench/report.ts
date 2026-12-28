@@ -27,7 +27,7 @@ export function renderMarsBenchReport(report: MarsBenchReport): string {
     `- **Manifest SHA-256**: \`${report.manifest_sha256}\``,
     `- **Report SHA-256**: \`${report.report_sha256}\``,
     `- **Job Seed**: \`${report.job_seed}\``,
-    `- **Split**: \`${report.split}\` (unseen tasks; contamination guard: ${report.contamination.clean ? "CLEAN" : "FAILED"})`,
+    `- **Split**: \`${report.split}\` (contamination guard: ${!report.contamination.checked ? "NOT CHECKED" : report.contamination.clean ? "CLEAN" : "FAILED"})`,
     `- **Multi-repository**: ${report.multi_repo ? "yes" : "no"} (${report.repositories.map((r) => `${r.id}@${r.commit.slice(0, 8)}`).join(", ")})`,
     `- **Matched Model**: \`${report.model.model_id}\` (provider: \`${report.model.provider_id}\`, temperature: ${report.model.temperature}, max_output_tokens: ${report.model.max_output_tokens})`,
     `- **Matched Budget / Task**: $${report.budget_per_task.max_usd} USD, ${report.budget_per_task.max_tokens} tokens, ${report.budget_per_task.max_duration_ms} ms (total cap: $${report.max_total_usd}, repeats: ${report.repeats})`,
