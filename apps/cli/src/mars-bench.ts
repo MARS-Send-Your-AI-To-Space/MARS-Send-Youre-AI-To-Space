@@ -287,7 +287,7 @@ export async function runMarsBenchCli(
     args,
     options: {
       help: { type: "boolean" },
-      "training-lineage": { type: "string" },
+      "training-lineage": { type: "string", multiple: true },
       offline: { type: "boolean" },
       out: { type: "string" },
       experiments: { type: "string" },
@@ -360,23 +360,33 @@ export async function runMarsBenchCli(
     tasks = fixture.tasks;
   }
 
-  const lineagePath = values["training-lineage"];
-  const guards =
-    lineagePath === undefined
-      ? undefined
-      : MarsBenchContaminationGuardSchema.parse({
-          training_lineage: JSON.parse(
-            await readFile(resolve(lineagePath), "utf8"),
-          ),
-        });
-  const lineage = guards?.training_lineage;
-  if (lineage?.requests) {
-    lineage.request_sha256s = [
-      ...(lineage.request_sha256s ?? []),
-      ...lineage.requests.map(requestSha256),
-    ];
-    delete lineage.requests;
+  const lineages = [];
+  for (const file of values["training-lineage"] ?? []) {
+    try {
+      lineages.push(
+        MarsBenchContaminationGuardSchema.shape.training_lineage
+          .unwrap()
+          .parse(JSON.parse(await readFile(resolve(file), "utf8"))),
+      );
+    } catch {
+      throw new CliUsageError(
+        "--training-lineage must name JSON with task_ids and optional requests, request_sha256s or dataset_sha256s.",
+        1,
+      );
+    }
   }
+  const guards = lineages.length
+    ? {
+        training_lineage: {
+          task_ids: lineages.flatMap((l) => l.task_ids),
+          request_sha256s: lineages.flatMap((l) => [
+            ...(l.request_sha256s ?? []),
+            ...(l.requests ?? []).map(requestSha256),
+          ]),
+          dataset_sha256s: lineages.flatMap((l) => l.dataset_sha256s ?? []),
+        },
+      }
+    : undefined;
   const seed = values.seed ?? "mars-bench-offline-v1";
   const outDir = resolve(values.out);
   const report = await runMarsBench({

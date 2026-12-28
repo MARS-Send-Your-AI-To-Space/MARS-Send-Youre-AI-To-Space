@@ -196,10 +196,18 @@ export function validateMarsBenchManifest(
   const guards = manifest.contamination_guards;
   if (guards) {
     const excludedIds = new Set(guards.excluded_task_ids);
+    const excludedSources = new Set([
+      ...guards.excluded_task_ids,
+      ...(guards.training_lineage?.task_ids ?? []),
+    ]);
     const excludedHashes = new Set(guards.excluded_request_sha256s);
     const excludedCommits = new Set(guards.excluded_commits);
     for (const task of manifest.tasks) {
-      if (excludedIds.has(task.task_id)) {
+      if (
+        excludedIds.has(task.task_id) ||
+        (task.provenance.source_task_id &&
+          excludedSources.has(task.provenance.source_task_id))
+      ) {
         leaks.push({ task_id: task.task_id, reason: "excluded_task_id" });
       } else if (excludedHashes.has(task.request_sha256)) {
         leaks.push({

@@ -66,6 +66,20 @@ describe("mars bench tasks & mars-bench CLI", () => {
         ].join("\n"),
       );
 
+      const broken = join(dir, "bad.json");
+      await writeFile(
+        broken,
+        JSON.stringify({
+          ...JSON.parse(await readFile(task1File, "utf8")),
+          reason: "",
+        }),
+      );
+      await expect(
+        runBench(
+          ["tasks", "add", "--store", store, "--task", broken],
+          () => {},
+        ),
+      ).rejects.toThrow();
       const lines: string[] = [];
       const capture = (line: string) => lines.push(line);
 
@@ -103,6 +117,21 @@ describe("mars bench tasks & mars-bench CLI", () => {
         capture,
       );
       const selection = JSON.parse(lines.join("\n"));
+      await expect(
+        runBench(
+          [
+            "tasks",
+            "match",
+            "--store",
+            store,
+            "--skill",
+            skillFile,
+            "--split",
+            "development",
+          ],
+          capture,
+        ),
+      ).rejects.toThrow("--split");
       expect(selection.sufficient).toBe(true);
       expect(
         selection.selected.map(
@@ -153,6 +182,21 @@ describe("mars bench tasks & mars-bench CLI", () => {
       const trials = await readFile(join(outDir, "trials.jsonl"), "utf8");
       for (const line of trials.trim().split("\n"))
         expect(JSON.parse(line).simulated).toBe(true);
+      const replay = join(dir, "replay");
+      await runBench(
+        [
+          "mars-bench",
+          "--offline",
+          "--out",
+          replay,
+          "--experiments",
+          "A,B,C,F,H",
+          "--seed",
+          "cli-seed-1",
+        ],
+        () => {},
+      );
+      expect(await readFile(join(replay, "trials.jsonl"), "utf8")).toBe(trials);
       const lineage = join(dir, "training.json");
       const args = [
         "mars-bench",
