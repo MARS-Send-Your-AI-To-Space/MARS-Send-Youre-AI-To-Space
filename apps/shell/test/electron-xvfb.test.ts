@@ -1658,13 +1658,24 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         ),
       ).toBe(false);
       await cdp.evaluate(
-        "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
+        "window.marsUITest.holdActivity = true; Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
+      );
+      await waitForCondition(
+        cdp,
+        "!!window.marsUITest.releaseActivity && !!document.querySelector('.diff-file')",
+        "diff visible before activity",
+      );
+      await cdp.evaluate(
+        "document.querySelector('.diff-file').open = true; window.marsUITest.releaseActivity()",
       );
       await waitForCondition(
         cdp,
         "window.marsUITest.eventCursors.length >= 5",
         "review details refresh",
       );
+      expect(
+        await cdp.evaluate("document.querySelector('.diff-file').open"),
+      ).toBe(true);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Refresh details').click()",
       );
@@ -1675,13 +1686,15 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       );
       expect(await eventFetchCounts()).toEqual([1, 1, 1]);
 
-      await cdp.evaluate("window.marsUITest.changeProject('second-project')");
+      await cdp.evaluate(
+        "window.marsUITest.inlineActivity = true; window.marsUITest.changeProject('second-project')",
+      );
       await waitForCondition(
         cdp,
         "document.body.textContent.includes('Paged activity 2')",
         "completed task activity after reconnect",
       );
-      expect(await eventFetchCounts()).toEqual([2, 2, 2]);
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Changes').click()",
       );

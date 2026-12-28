@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   ArtifactRef,
-  EventEnvelope,
   PatchExport,
   Scope,
   SessionFolder,
@@ -24,6 +23,17 @@ import {
   TransportError,
   type TransportRequest,
 } from "./transport";
+
+function matchesArtifact(ref: ArtifactRef, artifact: ArtifactData): boolean {
+  const bytes = Buffer.from(artifact.data_base64, "base64");
+  return (
+    bytes.byteLength === ref.byte_length &&
+    artifact.media_type === ref.media_type &&
+    bytes.toString("base64").replace(/=+$/, "") ===
+      artifact.data_base64.replace(/=+$/, "") &&
+    createHash("sha256").update(bytes).digest("hex") === ref.sha256
+  );
+}
 
 function success<T>(result: T): BridgeResult<T> {
   return { ok: true, result };
@@ -218,7 +228,7 @@ export function createBridge(options: BridgeOptions): Bridge {
             return bridgeFailure("hash_mismatch");
         } else if (method === "tasks.events") {
           const ids = new Set<string>();
-          for (const event of result as EventEnvelope[]) {
+          for (const event of result as ResultFor<"tasks.events">) {
             if (
               event.task_id !== requestParams.task_id ||
               !sameScope(event.scope, scope) ||
@@ -226,6 +236,12 @@ export function createBridge(options: BridgeOptions): Bridge {
               ids.has(event.event_id)
             )
               return bridgeFailure("protocol");
+            if (event.inline_payload) {
+              if (!requestParams.include_payloads)
+                return bridgeFailure("protocol");
+              if (!matchesArtifact(event.payload, event.inline_payload))
+                return bridgeFailure("hash_mismatch");
+            }
             ids.add(event.event_id);
           }
         } else if (method === "tasks.journal") {
@@ -237,17 +253,7 @@ export function createBridge(options: BridgeOptions): Bridge {
         } else if (method === "tasks.artifact") {
           const ref = requestParams.artifact as ArtifactRef;
           const artifact = result as ArtifactData;
-          const bytes = Buffer.from(artifact.data_base64, "base64");
-          const canonical =
-            bytes.toString("base64").replace(/=+$/, "") ===
-            artifact.data_base64.replace(/=+$/, "");
-          const digest = createHash("sha256").update(bytes).digest("hex");
-          if (
-            !canonical ||
-            bytes.byteLength !== ref.byte_length ||
-            digest !== ref.sha256 ||
-            artifact.media_type !== ref.media_type
-          )
+          if (!matchesArtifact(ref, artifact))
             return bridgeFailure("hash_mismatch");
         }
         return success(result);

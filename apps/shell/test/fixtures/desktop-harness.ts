@@ -321,14 +321,33 @@ const bridge = {
   "tasks.events": async ({
     task_id,
     after_event_id,
+    include_payloads,
   }: ParamsFor<"tasks.events">) => {
+    if (include_payloads && !window.marsUITest.inlineActivity)
+      return bridgeFailure("protocol");
+    if (window.marsUITest.holdActivity)
+      await new Promise<void>((resolve) => {
+        window.marsUITest.releaseActivity = () => {
+          window.marsUITest.holdActivity = false;
+          resolve();
+        };
+      });
     eventCursors.push(after_event_id);
     const events = fixture.details[task_id]?.events ?? [];
     const index = after_event_id
       ? events.findIndex((e) => e.event_id === after_event_id) + 1
       : 0;
     // A byte-limited host may return fewer than 100 rows without reaching the end.
-    return { ok: true, result: events.slice(index, index + eventPageSize) };
+    const page = events.slice(index, index + eventPageSize);
+    return {
+      ok: true,
+      result: include_payloads
+        ? page.map((event) => ({
+            ...event,
+            inline_payload: fixture.artifact_data[event.payload.artifact_id],
+          }))
+        : page,
+    };
   },
   "tasks.artifact": async ({ artifact }: ParamsFor<"tasks.artifact">) => {
     artifactCalls[artifact.artifact_id] =
@@ -420,6 +439,9 @@ declare global {
       changeProject(name: string): void;
       replaceReply(text: string): void;
       finishTask(): void;
+      holdActivity?: boolean;
+      inlineActivity?: boolean;
+      releaseActivity?(): void;
       holdNextLoad(): void;
       loadHeld: boolean;
       releaseLoad(): void;
