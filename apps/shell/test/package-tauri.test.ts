@@ -43,6 +43,16 @@ async function windowsWorkbench(root: string) {
   const workbench = join(root, "workbench");
   const link = join("node_modules", "@mars", "contracts");
   await write(join(workbench, "bun.exe"), "bun");
+  await write(
+    join(
+      workbench,
+      "node_modules",
+      "@oh-my-pi",
+      "pi-natives-win32-x64",
+      "pi_natives.win32-x64-baseline.node",
+    ),
+    "addon",
+  );
   await write(join(workbench, "packages", "contracts", "index.ts"), "source");
   await write(
     join(workbench, "junctions.json"),
@@ -67,6 +77,12 @@ test("Windows packages workspace modules without installer-time junctions", () =
     const payload = join(root, "payload");
     await stageWindowsPayload(workbench, payload);
 
+    expect(
+      await readFile(
+        join(payload, "pi_natives.win32-x64-baseline.node"),
+        "utf8",
+      ),
+    ).toBe("addon");
     expect((await lstat(join(payload, link))).isDirectory()).toBe(true);
     expect(await readFile(join(payload, link, "index.ts"), "utf8")).toBe(
       "source",

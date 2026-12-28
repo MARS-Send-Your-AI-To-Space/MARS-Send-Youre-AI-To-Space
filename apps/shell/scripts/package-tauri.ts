@@ -84,7 +84,7 @@ export async function stageWindowsPayload(
         !local ||
         isAbsolute(local) ||
         local === ".." ||
-        local.startsWith(".." + sep)
+        local.startsWith(`..${sep}`)
       )
         throw new Error("Workspace link escapes the Windows payload.");
     }
@@ -93,6 +93,20 @@ export async function stageWindowsPayload(
       verbatimSymlinks: true,
     });
   }
+  // The bundled desktop service resolves native modules beside Bun, not
+  // relative to node_modules. Keep one copy for both service and workbench.
+  const native = join(
+    destination,
+    "node_modules",
+    "@oh-my-pi",
+    "pi-natives-win32-x64",
+  );
+  const addons = (await readdir(native)).filter(
+    (name) => name.startsWith("pi_natives.") && name.endsWith(".node"),
+  );
+  if (!addons.length) throw new Error("Missing Windows pi_natives addon.");
+  for (const name of addons)
+    await rename(join(native, name), join(destination, name));
   await rm(join(destination, "junctions.json"));
   await rm(join(destination, "windows-junctions.ts"));
   for (const name of await readdir(destination, { recursive: true }))
@@ -231,7 +245,7 @@ async function packageLinux(extra: string[], scratch: string) {
   console.log(`Built ${deb}\nBuilt ${appImage}`);
 }
 
-async function packageWindows(extra: string[]) {
+async function packageWindows(extra: string[], scratch: string) {
   const payload = join(target, "tauri-windows-payload", "workbench");
   // tauri-build copies declared resources, so declare them only when bundling.
   tauriCli([
@@ -246,6 +260,29 @@ async function packageWindows(extra: string[]) {
   const workbench = join(release, "workbench");
   await stageWindowsPayload(workbench, payload);
   smoke(payload);
+  const source = join(scratch, "source");
+  const state = join(scratch, "state");
+  await mkdir(source);
+  await mkdir(state);
+  // Exercise the pre-launch service too; the workbench RPC probe skips it.
+  const response = execFileSync(
+    join(payload, "bun.exe"),
+    [
+      "--no-env-file",
+      "desktop-service.js",
+      "verification-runtime",
+      join(state, "connection.json"),
+      source,
+      scratch,
+    ],
+    {
+      cwd: payload,
+      input: JSON.stringify({ state, demo: true, example: false }),
+      encoding: "utf8",
+      timeout: 20_000,
+    },
+  );
+  JSON.parse(response);
   for (const installer of ["nsis", "msi"] as const) {
     tauriCli([
       "bundle",
@@ -300,7 +337,7 @@ if (import.meta.main) {
   ]);
   const scratch = await mkdtemp(join(tmpdir(), "mars-tauri-"));
   try {
-    if (process.platform === "win32") await packageWindows(extra);
+    if (process.platform === "win32") await packageWindows(extra, scratch);
     else await packageLinux(extra, scratch);
   } finally {
     await rm(scratch, { recursive: true, force: true });
