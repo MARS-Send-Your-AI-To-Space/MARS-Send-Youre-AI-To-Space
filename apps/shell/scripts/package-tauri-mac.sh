@@ -4,7 +4,13 @@ cd "$(dirname "$0")/.."
 [[ $(uname -s) == Darwin ]] || { echo "Requires macOS" >&2; exit 1; }
 
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-release="$CARGO_TARGET_DIR/release"
+# Pin the native target so Cargo defaults cannot redirect output to a different bundle.
+host=$(rustc -vV | sed -n 's/^host: //p')
+[[ $host == "$(uname -m | sed 's/^arm64$/aarch64/')-apple-darwin" ]] || {
+  echo "Use a native Rust toolchain for this Mac" >&2
+  exit 1
+}
+release="$CARGO_TARGET_DIR/$host/release"
 app="$release/bundle/macos/MARS.app"
 iconset="$CARGO_TARGET_DIR/mars.iconset"
 mkdir -p "$iconset"
@@ -19,7 +25,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$CARGO_TARGET_DIR/mars.icns"
 
-bunx --package @tauri-apps/cli@2.13.1 tauri build --no-sign --bundles app \
+bunx --package @tauri-apps/cli@2.13.1 tauri build --target "$host" --no-sign --bundles app \
   --config '{"bundle":{"active":true,"icon":["target/mars.icns","icons/icon.png"]}}' -- --locked
 
 # Preserve Bun's relative workspace and native addon links, not just their targets.
