@@ -271,7 +271,7 @@ impl<'a> History<'a> {
         tx.execute_batch(SCHEMA)?;
         let local = read(&tx, known)?;
         for chat in incoming.into_iter().rev() {
-            let mut chat = chat.scrub(known);
+            let chat = chat.scrub(known);
             let encoded = serde_json::to_string(&chat).map_err(|_| HistoryError::Invalid)?;
             let mask_id = digest(&encoded);
             let prior = local.iter().find(|session| session.chat.id == chat.id);
@@ -279,17 +279,15 @@ impl<'a> History<'a> {
                 Some(prior) if prior.chat.messages.starts_with(&chat.messages) => {}
                 Some(prior) if chat.messages.starts_with(&prior.chat.messages) => put(&tx, &chat)?,
                 Some(prior) => {
-                    if !local.iter().any(|session| {
-                        session.forked_from.as_deref() == Some(&prior.chat.id)
-                            && session.chat.messages.starts_with(&chat.messages)
-                    }) {
-                        chat.id = Uuid::new_v4().to_string();
-                        put(&tx, &chat)?;
-                        tx.execute(
-                            "INSERT INTO chat_forks VALUES (?1, ?2)",
-                            params![chat.id, prior.chat.id],
-                        )?;
-                    }
+                    // Keep the server's branch under its shared ID across devices.
+                    put(&tx, &chat)?;
+                    let mut copy = prior.chat.clone();
+                    copy.id = Uuid::new_v4().to_string();
+                    put(&tx, &copy)?;
+                    tx.execute(
+                        "INSERT INTO chat_forks VALUES (?1, ?2)",
+                        params![copy.id, prior.chat.id],
+                    )?;
                 }
                 None => put(&tx, &chat)?,
             }
@@ -299,10 +297,12 @@ impl<'a> History<'a> {
             )?;
         }
         tx.execute("DELETE FROM chat_masks WHERE rowid NOT IN (SELECT rowid FROM chat_masks ORDER BY rowid DESC LIMIT ?1)", [CLOUD_LIMIT])?;
-        trim(&tx, LOCAL_LIMIT)?;
+        let count: usize = tx.query_row("SELECT count(*) FROM chats", [], |row| row.get(0))?;
+        if count > CLOUD_LIMIT {
+            return Err(HistoryError::Invalid);
+        }
         let merged = read(&tx, known)?
             .into_iter()
-            .take(CLOUD_LIMIT)
             .map(|session| session.chat)
             .collect();
         tx.commit()?;

@@ -1,7 +1,7 @@
 use crate::{
     authority::WindowKind,
-    commands::{payload, permits, run_service_until, Busy, DesktopHost},
-    history::{valid_workspace, Chat, History},
+    commands::{payload, permits, run_service, run_service_until, Busy, DesktopHost},
+    history::{redact, valid_workspace, Chat, History},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -145,7 +145,7 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
     let host = window.state::<DesktopHost>();
     host.account.current()?;
     let cloud = &host.cloud;
-    let mut tasks = json!([]);
+
     let result = |message| Some(cloud.snapshot(message, json!([])));
     if matches!(action, Action::CancelOAuth) {
         cloud.cancellation.fetch_add(1, Ordering::AcqRel);
@@ -219,7 +219,10 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
             if cloud.cancellation.load(Ordering::Acquire) != generation
                 || !confirm(
                     window,
-                    format!("Link {} to this MARS workspace?", linked.user.email),
+                    format!(
+                        "Link {} to this MARS workspace and upload chats and personal tasks?",
+                        linked.user.email
+                    ),
                 )
                 || cloud.cancellation.load(Ordering::Acquire) != generation
             {
@@ -242,7 +245,8 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         .and_then(|value| value.as_u64()) else {
             return failure();
         };
-        account.generation = Some(current);
+        // Reauthorization does not imply consent to republish after deletion.
+        account.generation = (current == 0).then_some(current);
         let mut state = cloud.status.lock().ok()?;
         state.pending = None;
         state.available = true;
@@ -308,6 +312,15 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         .filter_map(|provider| host.credentials.get(&provider.id))
         .chain([account.access_token.clone(), account.refresh_token.clone()])
         .collect();
+    let Ok(Value::Array(mut local)) = run_service("cloud-tasks", json!({}), window.app_handle())
+    else {
+        return result("Could not read local tasks. Retry sync.");
+    };
+    for task in &mut local {
+        for field in ["title", "request"] {
+            task[field] = json!(redact(task[field].as_str()?, &known));
+        }
+    }
     for _ in 0..3 {
         let Some(row) = call(json!({"action":"pull","token":account.access_token}), 15) else {
             return failure();
@@ -317,15 +330,31 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
             cloud.status.lock().ok()?.account = Some(account);
             return result("Cloud history changed. Sync is paused.");
         }
+        let remote = row["payload"]["tasks"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut merged = std::collections::BTreeMap::new();
+        for task in remote.iter().chain(&local) {
+            let id = task["id"].as_str()?;
+            let prior = merged.entry(id).or_insert(task);
+            if task["revision"].as_u64()? > prior["revision"].as_u64()? {
+                *prior = task;
+            }
+        }
+        if merged.len() > 200 {
+            return result("Sync exceeds the 200-task limit.");
+        }
+        let tasks: Vec<_> = merged.into_values().collect();
         let incoming: Vec<Chat> = if row["payload"].is_null() {
             vec![]
         } else {
             serde_json::from_value(row["payload"]["chats"].clone()).ok()?
         };
-        let chats = history.merge_cloud(incoming, &known).ok()?;
-        tasks = row["payload"]["tasks"]
-            .as_array()
-            .map_or_else(|| json!([]), |tasks| json!(tasks));
+        let chats = match history.merge_cloud(incoming, &known) {
+            Ok(chats) => chats,
+            Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
+        };
         let snapshot = json!({"version":1,"chats":chats,"tasks":tasks});
         if serde_json::to_vec(&snapshot).ok()?.len() > 8_000_000 {
             return result("The cloud snapshot exceeds the size limit.");
@@ -339,9 +368,14 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
                 15,
             ) == Some(json!(true))
         {
-            return Some(
-                cloud.snapshot("Synced chats. Sign in again after restarting MARS.", tasks),
-            );
+            let others: Vec<_> = tasks
+                .into_iter()
+                .filter(|task| !local.iter().any(|t| t["id"] == task["id"]))
+                .collect();
+            return Some(cloud.snapshot(
+                "Synced chats and tasks. Sign in again after restarting MARS.",
+                json!(others),
+            ));
         }
     }
     failure()

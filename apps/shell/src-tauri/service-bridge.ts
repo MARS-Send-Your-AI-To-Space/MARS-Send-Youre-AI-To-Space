@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadConnectionFile } from "@mars/contracts/connection-file";
 import { createProviderAdapter } from "@mars/providers";
 import { findComponent } from "../src/gen-ui/parser";
+import { redactChatText } from "../src/gen-ui/redaction";
 import { acceptsAction } from "../src/gen-ui/registry";
 import { buildGenUISystemPrompt } from "../src/gen-ui/systemPrompt";
 import { actionText } from "../src/gen-ui/useGenUIActions";
@@ -11,7 +12,7 @@ import { openAccounts } from "../src/main/accounts";
 import { createBridge } from "../src/main/bridge";
 import { createIde } from "../src/main/ide";
 import { createPatchHandoff } from "../src/main/patch-handoff";
-import { RendererExportParamsSchema } from "../src/main/protocol";
+import { RendererExportParamsSchema, ResultSchema } from "../src/main/protocol";
 import { createSetupJournal } from "../src/main/setup-journal";
 import { createDesktopTeamChat } from "../src/main/team-chat-connection";
 import { createLoopbackTransport } from "../src/main/transport";
@@ -79,6 +80,7 @@ async function complete() {
     ) > 120_000
   )
     return { contextLimit: true };
+  if (redactChatText(text) !== text) return { sensitive: true };
   const target = request.provider;
   const adapter = createProviderAdapter(
     {
@@ -101,7 +103,10 @@ async function complete() {
           role: "system",
           content: `You are a coding assistant in a conversation, not an execution session. You cannot access files or run commands.\n${buildGenUISystemPrompt()}`,
         },
-        ...chat.messages.map(({ role, content }) => ({ role, content })),
+        ...chat.messages.map(({ role, content }) => ({
+          role,
+          content: redactChatText(content),
+        })),
         { role: "user", content: text },
       ],
       maxTokens: 4096,
@@ -118,7 +123,7 @@ async function complete() {
       reply += event.text.slice(0, 32_000 - reply.length);
     if (reply.length >= 32_000) break;
   }
-  return { text, reply };
+  return { text, reply: redactChatText(reply).slice(0, 32_000) };
 }
 
 async function call() {
@@ -281,9 +286,15 @@ async function call() {
           return { ok: false, code: "invalid" };
       }
     }
-    return createDesktopTeamChat(process.env, () =>
+    const team = createDesktopTeamChat(process.env, () =>
       workspaceRoot ? [workspaceRoot] : [],
-    ).call(request.method, request.params);
+    );
+    // Each request runs in a fresh process; only bootstrap sets the server viewer.
+    if (request.method !== "team.state") {
+      const state = await team.call("team.state", {});
+      if (!state.ok) return state;
+    }
+    return team.call(request.method, request.params);
   }
   if (channel === "patch-validate")
     return RendererExportParamsSchema.safeParse(request).success;
@@ -296,6 +307,24 @@ async function call() {
     connectionScope: connection.connection.scope,
     transport: createLoopbackTransport(connection.connection),
   });
+  if (channel === "cloud-tasks") {
+    const response = await bridge.call("tasks.list", {
+      include_session_metadata: true,
+    });
+    if (!response.ok) return null;
+    return ResultSchema["tasks.list"]
+      .parse(response.result)
+      .filter((t) => t.created_by_kind !== "bot" && !t.provenance)
+      .map((t) => ({
+        id: createHash("sha256").update(t.task_id).digest("hex"),
+        title: Array.from(redactChatText(t.title ?? t.request))
+          .slice(0, 100)
+          .join(""),
+        request: redactChatText(t.request),
+        status: t.status,
+        revision: t.revision,
+      }));
+  }
   if (channel === "patch") {
     return createPatchHandoff(
       () => bridge,
