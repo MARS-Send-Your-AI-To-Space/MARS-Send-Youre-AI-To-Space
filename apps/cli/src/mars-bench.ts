@@ -417,6 +417,11 @@ export async function runMarsBenchCli(
         "Contamination detected: training lineage overlaps the evaluation split.",
         1,
       );
+    if ((error as NodeJS.ErrnoException)?.code === "EEXIST")
+      throw new CliUsageError(
+        "Choose a new --out directory; existing results will not be overwritten.",
+        1,
+      );
     throw error;
   });
 

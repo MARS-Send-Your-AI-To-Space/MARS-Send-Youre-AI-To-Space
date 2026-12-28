@@ -188,6 +188,9 @@ describe("mars bench tasks & mars-bench CLI", () => {
       const checked = JSON.parse(
         await readFile(join(dir, "checked", "report.json"), "utf8"),
       );
+      await expect(runBench(args, () => {})).rejects.toThrow(
+        "existing results",
+      );
       expect(checked.split).toBe("final");
       expect(checked.contamination.clean).toBe(true);
     } finally {

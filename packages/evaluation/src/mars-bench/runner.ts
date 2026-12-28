@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { exceedsUsd } from "@mars/contracts";
 import { canonicalJson, sha256 } from "@mars/contracts/canonical";
 import { createHeldOutGuard, HELD_OUT_SPLIT_SCHEMA } from "@mars/datasets";
@@ -275,6 +275,10 @@ export async function runMarsBench(options: {
         ? { requireMultiRepo: options.requireMultiRepo }
         : {},
     );
+  if (options.outDir !== undefined) {
+    await mkdir(dirname(options.outDir), { recursive: true, mode: 0o700 });
+    await mkdir(options.outDir, { mode: 0o700 });
+  }
   const now = (options.clock ?? (() => new Date()))().toISOString();
   const job_seed = sha256(
     canonicalJson([
@@ -441,27 +445,26 @@ export async function runMarsBench(options: {
   const report: MarsBenchReport = { ...payload, report_sha256 };
 
   if (options.outDir) {
-    await mkdir(options.outDir, { recursive: true, mode: 0o700 });
     await Promise.all([
       writeFile(
         join(options.outDir, "manifest.json"),
         `${JSON.stringify(manifest, null, 2)}\n`,
-        { mode: 0o600 },
+        { mode: 0o600, flag: "wx" },
       ),
       writeFile(
         join(options.outDir, "trials.jsonl"),
         `${trials.map((t) => JSON.stringify(t)).join("\n")}\n`,
-        { mode: 0o600 },
+        { mode: 0o600, flag: "wx" },
       ),
       writeFile(
         join(options.outDir, "report.json"),
         `${JSON.stringify(report, null, 2)}\n`,
-        { mode: 0o600 },
+        { mode: 0o600, flag: "wx" },
       ),
       writeFile(
         join(options.outDir, "report.md"),
         renderMarsBenchReport(report),
-        { mode: 0o600 },
+        { mode: 0o600, flag: "wx" },
       ),
     ]);
   }
