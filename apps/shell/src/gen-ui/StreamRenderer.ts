@@ -33,11 +33,11 @@ function columnAt(text: string, offset: number): number {
   return column;
 }
 
-function containerIndent(text: string, node: ChatNode): number {
+function containerIndent(text: string, node: ChatNode, offset: number): number {
   let base = 0;
   for (let parent = node.parent; parent; parent = parent.parent) {
     if (parent.name === "Blockquote") {
-      const quote = text.lastIndexOf(">", node.from);
+      const quote = text.lastIndexOf(">", offset - 1);
       const after = quote + (/[ \t]/.test(text[quote + 1] ?? "") ? 2 : 1);
       base += columnAt(text, after);
       break;
@@ -52,7 +52,7 @@ function containerIndent(text: string, node: ChatNode): number {
     base +=
       markerColumn - columnAt(text, parent.from) + (padding > 4 ? 1 : padding);
   }
-  return base;
+  return base + (node.name === "CodeBlock" ? 4 : 0);
 }
 
 function stripFenceIndent(
@@ -83,14 +83,21 @@ function stripFenceIndent(
 function codeText(text: string, node: ChatNode): string {
   const chunks = node.getChildren("CodeText");
   const fenced = node.name === "FencedCode";
-  const base = containerIndent(text, node) + (fenced ? 0 : 4);
+  const base = containerIndent(text, node, node.from);
   const indent = fenced ? Math.max(0, columnAt(text, node.from) - base) : 0;
   return chunks
     .map((chunk, index) => {
       // Lezer consumes a whole tab even when only part belongs to the container.
       const overflow =
         text[chunk.from - 1] === "\t"
-          ? Math.min(3, Math.max(0, columnAt(text, chunk.from) - base))
+          ? Math.min(
+              3,
+              Math.max(
+                0,
+                columnAt(text, chunk.from) -
+                  containerIndent(text, node, chunk.from),
+              ),
+            )
           : 0;
       const raw = " ".repeat(overflow) + text.slice(chunk.from, chunk.to);
       const value = indent
