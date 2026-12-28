@@ -1461,7 +1461,11 @@ export async function createWorkbenchHost(
   };
   // Every host verdict on a task that froze skills is credited, including tasks
   // that loaded none: those are the baseline each skill is compared against.
-  const creditSkills = async (task: Task, verified: boolean) => {
+  const creditSkills = async (
+    task: Task,
+    verified: boolean,
+    outputModel?: string | null,
+  ) => {
     if (!options.skillOutcomes) return;
     try {
       const launch = await readLaunchIfPresent(launchLocation, task);
@@ -1472,10 +1476,12 @@ export async function createWorkbenchHost(
       const usage = await options.store
         .eventUsage(internalContext(options.scope), task.task_id)
         .catch(() => null);
+      const model = outputModel === undefined ? launch.model_id : outputModel;
       await options.skillOutcomes.record({
         ...skillOutcomeContext,
-        model: launch.model_id,
-        model_version: launch.model_version ?? null,
+        model,
+        model_version:
+          model === launch.model_id ? (launch.model_version ?? null) : null,
         task_id: task.task_id,
         skills: selection.map(({ name, sha256 }) => ({
           name,
@@ -1705,7 +1711,11 @@ export async function createWorkbenchHost(
           // passing one as a success, any other as a failure. Unverified runs
           // (no required checks) never reach the positive path.
           if (status === "completed" && verdict)
-            await creditSkills(current, verdict.verified);
+            await creditSkills(
+              current,
+              verdict.verified,
+              outcome.output_model_id,
+            );
           if (status === "completed" && reviewable && verdict)
             recordReviewTurn(
               task.task_id,

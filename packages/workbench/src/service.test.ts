@@ -383,6 +383,9 @@ test("automatic workbench execution recovers from HTTP 429 then 503 over loopbac
   });
   await client.start(created.task_id, {
     expectedRevision: 0,
+    requiredChecks: [
+      { kind: "file_content", path: "baseline.txt", content: "untouched\n" },
+    ],
     approvals: { read: true, write: false, execute: false },
   });
   const finished = await eventually(
@@ -400,6 +403,20 @@ test("automatic workbench execution recovers from HTTP 429 then 503 over loopbac
       (await client.artifact(created.task_id, final)).bytes,
     ),
   ).toBe("Recovered on the last free model.");
+  const outcomes = new SkillOutcomeLedger(
+    join(f.root, "skill-outcomes", "outcomes.sqlite"),
+  );
+  try {
+    const rows = await eventually(
+      async () => outcomes.outcomes(),
+      (rows) => rows.length > 0,
+    );
+    expect(rows).toMatchObject([
+      { task_id: created.task_id, model: "test/backup", verified: true },
+    ]);
+  } finally {
+    outcomes.close();
+  }
   const switches: string[] = [];
   for (const event of await client.events(created.task_id, undefined)) {
     if (event.event_type !== "execution.observed") continue;
