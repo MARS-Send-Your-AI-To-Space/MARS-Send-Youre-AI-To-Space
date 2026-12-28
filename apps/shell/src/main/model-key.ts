@@ -115,6 +115,7 @@ export const CustomProviderMetadataSchema = z
     label: z.string().trim().min(1).max(60),
     kind: z.enum(["openai-compatible", "anthropic"]),
     baseUrl: z.string().url().max(256),
+    freeAgentContextWindow: z.number().int().positive().safe().optional(),
     defaultModel: z.string().trim().min(1).max(160),
     apiKeyEnv: z.string().regex(/^MARS_PROVIDER_[A-Z0-9_]{1,48}_API_KEY$/),
   })
@@ -243,6 +244,12 @@ export function parseCustomProviderInput(
 
   if (!label || !id || !kind || !defaultModel) return { ok: false };
   if (findDesktopProvider(id) || existingIds.has(id)) return { ok: false };
+  if (
+    [...existingIds].some(
+      (existing) => customProviderEnvVar(existing) === customProviderEnvVar(id),
+    )
+  )
+    return { ok: false };
   if (!isAllowedProviderBaseUrl(baseUrl)) return { ok: false };
   if (!validateProviderKey(id, apiKey)) return { ok: false };
 
@@ -252,6 +259,9 @@ export function parseCustomProviderInput(
     kind,
     baseUrl,
     defaultModel,
+    ...(input.freeAgentContextWindow !== undefined
+      ? { freeAgentContextWindow: input.freeAgentContextWindow }
+      : {}),
     apiKeyEnv: customProviderEnvVar(id),
   };
   if (!CustomProviderMetadataSchema.safeParse(metadata).success)
@@ -442,7 +452,7 @@ export function resolveActiveChatProvider(
         baseUrl: custom.baseUrl,
         apiKeyEnv: custom.apiKeyEnv,
         model: custom.defaultModel,
-        free: false,
+        free: custom.freeAgentContextWindow !== undefined,
         key,
       };
     }

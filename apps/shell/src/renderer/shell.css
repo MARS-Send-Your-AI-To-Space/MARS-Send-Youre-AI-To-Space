@@ -2347,6 +2347,10 @@ pre {
   padding: 11px;
   font-size: 12px;
 }
+.model-settings input[type="checkbox"] {
+  width: auto;
+  vertical-align: middle;
+}
 .model-settings .model-actions {
   display: flex;
   flex-wrap: wrap;
