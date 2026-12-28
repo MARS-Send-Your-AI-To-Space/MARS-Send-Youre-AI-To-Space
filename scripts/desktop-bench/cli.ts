@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { measureOnMac, schedule } from "./macos-driver";
@@ -182,6 +182,16 @@ export async function runCli(args: readonly string[]): Promise<void> {
         makeReport(runs, options, { mode: "live", host, bundles }),
       );
   const stem = resolve(options.output.replace(/\.(?:json|md)$/iu, ""));
+  if (options.fixture) {
+    const input = await stat(options.fixture);
+    for (const path of [`${stem}.json`, `${stem}.md`]) {
+      const output = await stat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (output && input.dev === output.dev && input.ino === output.ino)
+        throw new Error("Choose a different --output to preserve the fixture");
+    }
+  }
   await mkdir(dirname(stem), { recursive: true });
   await Promise.all([
     writeFile(`${stem}.json`, `${JSON.stringify(report, null, 2)}\n`),

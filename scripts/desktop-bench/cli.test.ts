@@ -156,6 +156,11 @@ test("custom fixture drives actual statistics and invalid/empty fixture fails", 
         ],
       }),
     );
+    const original = await Bun.file(fixture).text();
+    expect((await execute([...args.slice(0, -1), fixture])).stderr).toContain(
+      "preserve the fixture",
+    );
+    expect(await Bun.file(fixture).text()).toBe(original);
     expect((await execute(args)).status).toBe(0);
     expect(await Bun.file(`${output}.json`).json()).toMatchObject({
       electron: { cold: { count: 1 }, warm: null },
