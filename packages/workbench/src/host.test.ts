@@ -8145,6 +8145,8 @@ test("export returns the exact verified patch bytes and refuses a moved revision
 
 test.each([
   "jest.config.ts",
+  "next.config.js",
+  ".eslintrc.json",
   "answer.test.ts",
   "src/foo_spec.js",
   "tests/helper.ts",
