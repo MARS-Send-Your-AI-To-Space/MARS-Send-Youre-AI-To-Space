@@ -1523,6 +1523,10 @@ export async function createWorkbenchHost(
       ? { loadCurrentChecks: options.loadCurrentChecks }
       : {}),
   };
+  const currentChecks = async () =>
+    options.loadCurrentChecks
+      ? options.loadCurrentChecks().catch(() => [])
+      : (options.checks ?? []);
   const run = (
     task: Task,
     workspace: WorkspaceRef,
@@ -3436,6 +3440,7 @@ export async function createWorkbenchHost(
           last_export_at: status.exported_at,
         });
       }
+      const checks = await currentChecks();
       const digest = options.image?.match(/@?(sha256:[a-f0-9]{64})$/)?.[1];
       return {
         scope: options.scope,
@@ -3450,9 +3455,7 @@ export async function createWorkbenchHost(
             ? { git_handoff: true as const }
             : {}),
         },
-        ...(options.checks?.length
-          ? { checks: summarizeHostChecks(options.checks) }
-          : {}),
+        ...(checks.length ? { checks: summarizeHostChecks(checks) } : {}),
         connectors: [],
         image: digest ? { digest } : null,
         ...(options.verificationReadiness
@@ -3776,7 +3779,7 @@ export async function createWorkbenchHost(
       try {
         requiredChecks = await freezeRequiredChecks(
           params.required_checks ?? [],
-          options.checks ?? [],
+          await currentChecks(),
           params.approvals.execute &&
             options.canExecute &&
             Boolean(options.workspace.runCheck),

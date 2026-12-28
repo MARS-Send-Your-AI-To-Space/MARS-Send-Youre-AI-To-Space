@@ -8143,6 +8143,24 @@ test("export returns the exact verified patch bytes and refuses a moved revision
   await api.close();
 });
 
+test("new tasks freeze and run the latest operator command", async () => {
+  const { f, definition, host, runs } = await hostCheckFixture();
+  let current = definition;
+  const api = await host({}, true, undefined, {
+    loadCurrentChecks: async () => [current],
+  });
+  current = {
+    ...definition,
+    label: "Updated",
+    argv: ["bun", "test", "--bail"],
+  };
+  expect((await api.describe()).checks?.[0]?.label).toBe("Updated");
+  const view = await runHostCheckTask(f, api, "task", 0);
+  expect(view.state).toBe("verified");
+  expect(runs[0]?.argv).toEqual(current.argv);
+  await api.close();
+});
+
 test("changed or removed host check definitions make completed verification stale", async () => {
   const { f, definition, host, runs, testFile } = await hostCheckFixture();
   const checksFile = join(dirname(testFile), "host-checks.json");

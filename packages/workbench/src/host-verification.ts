@@ -533,7 +533,10 @@ async function runHostTestCheck(
     duration_ms: Math.max(0, Date.now() - began),
     ...extra,
   });
-  const definition = host.checks?.find((entry) => entry.id === check.check_id);
+  const definitions = host.loadCurrentChecks
+    ? await host.loadCurrentChecks().catch(() => [])
+    : host.checks;
+  const definition = definitions?.find((entry) => entry.id === check.check_id);
   if (!definition)
     return result(
       "inconclusive",
