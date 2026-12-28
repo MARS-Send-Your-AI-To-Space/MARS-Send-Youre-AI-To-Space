@@ -302,3 +302,29 @@ test("existing scoped databases reopen with nullable metadata, and new dimension
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("scope history retains quarantine only for the same project and version", () =>
+  withLedger((ledger) => {
+    const scope = { scope_key: '["owner","project",null]' };
+    sample(ledger, "past", [current], false, scope);
+    sample(ledger, "control", [], true, scope);
+    const here = {
+      ...scope,
+      repository: "repo",
+      workspace: "checkout",
+      include_scope_history: true,
+    };
+    const stats = ledger.stats(here);
+    expect(rankSkills([rankable], "build", stats).quarantined).toEqual([
+      "build",
+    ]);
+    expect(
+      rankSkills([{ ...rankable, content: "new" }], "build", stats).quarantined,
+    ).toEqual([]);
+    expect(
+      ledger.stats({ ...here, scope_key: '["owner","other",null]' }).size,
+    ).toBe(0);
+    expect(ledger.stats({ ...here, include_scope_history: false }).size).toBe(
+      0,
+    );
+  }));

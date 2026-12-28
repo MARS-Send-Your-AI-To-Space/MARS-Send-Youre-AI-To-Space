@@ -25,6 +25,11 @@ export interface SkillOutcomeFilter {
   evidence_source?: SkillEvidenceSource;
 }
 
+export interface SkillStatsFilter extends SkillOutcomeFilter {
+  /** Include pre-migration rows only within this exact host scope. */
+  include_scope_history?: boolean;
+}
+
 export interface SkillOutcome extends SkillOutcomeFilter {
   task_id: string;
   skills: readonly LoadedSkill[];
@@ -469,11 +474,25 @@ export class SkillOutcomeLedger {
   }
 
   /** A single evidence source per query; ranking defaults to host observations. */
-  stats(filter: SkillOutcomeFilter = {}): Map<string, SkillOutcomeView> {
+  stats(filter: SkillStatsFilter = {}): Map<string, SkillOutcomeView> {
     const rows = this.outcomes({
       ...filter,
       evidence_source: filter.evidence_source ?? "observational",
     });
+    if (
+      filter.include_scope_history &&
+      filter.scope_key &&
+      filter.repository != null &&
+      filter.workspace != null
+    ) {
+      for (const row of this.outcomes({
+        ...filter,
+        repository: null,
+        workspace: null,
+        evidence_source: filter.evidence_source ?? "observational",
+      }))
+        rows.push(row);
+    }
     const total = { loads: 0, verified: 0 };
     const noSkills = { loads: 0, verified: 0 };
     const perSkill = new Map<

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -20,7 +21,7 @@ import {
 } from "@mars/execution";
 import { createMemoryStore } from "@mars/memory";
 import { loadModelRegistry } from "@mars/providers";
-import { SkillStore } from "@mars/skills";
+import { SkillOutcomeLedger, SkillStore } from "@mars/skills";
 import { createTaskStore } from "@mars/tasks";
 import { createLocalWorkspaceProvider } from "@mars/workspaces";
 import { createBridge } from "../../../apps/shell/src/main/bridge";
@@ -208,6 +209,7 @@ async function fixture(
     image?: string,
     registryOverride?: typeof registry,
     extra: {
+      scope?: typeof scope;
       managedDelegation?: NonNullable<
         WorkbenchServiceOptions["managedDelegation"]
       >;
@@ -2360,3 +2362,87 @@ test("the service runs the skill curator at startup: idle skills are archived, p
   }
   expect((await store.get("kept"))?.status).toBe("active");
 });
+
+test("workbench skill outcomes follow the active skill content and project across restarts", async () => {
+  const f = await fixture();
+  await mkdir(join(f.root, "skills"), { recursive: true, mode: 0o700 });
+  const store = new SkillStore(join(f.root, "skills"));
+  const options = { actor: "operator", source: "operator" };
+  const first =
+    "---\nname: greet\ndescription: How to greet.\n---\nSay hello.\n";
+  const second = first.replace("hello", "good morning");
+  await store.create("greet", first, options);
+  const path = join(f.root, "skill-outcomes", "outcomes.sqlite");
+  await mkdir(join(f.root, "skill-outcomes"), { mode: 0o700 });
+  const legacy = new Database(path);
+  const old = {
+    scope_key: JSON.stringify([scope.owner_id, scope.project_id, null]),
+    task_id: "historical",
+    skills: [
+      {
+        name: "greet",
+        sha256: createHash("sha256").update(first).digest("hex"),
+      },
+    ],
+    verified: true,
+    cost_usd: 0.25,
+    recorded_at: 7,
+  };
+  try {
+    legacy.exec(`CREATE TABLE skill_outcomes (
+      scope_key TEXT NOT NULL, task_id TEXT NOT NULL, skills TEXT NOT NULL,
+      verified INTEGER NOT NULL, recorded_at INTEGER NOT NULL, cost_usd REAL,
+      PRIMARY KEY(scope_key, task_id))`);
+    legacy
+      .query("INSERT INTO skill_outcomes VALUES (?, ?, ?, 1, 7, 0.25)")
+      .run(old.scope_key, old.task_id, JSON.stringify(old.skills));
+  } finally {
+    legacy.close();
+  }
+  const run = async (project_id: string, pass: boolean, prior: number) => {
+    const project = { ...scope, project_id };
+    const { client, service } = await f.start(
+      async () => sse({ content: "Done" }),
+      undefined,
+      undefined,
+      { scope: project },
+    );
+    const before = (await client.skills())[0]?.outcomes;
+    expect(before?.loads ?? 0).toBe(prior);
+    const created = await client.create({ ...task(), scope: project });
+    await client.start(created.task_id, {
+      expectedRevision: 0,
+      approvals: { read: true, write: false, execute: false },
+      requiredChecks: [
+        {
+          kind: "file_content",
+          path: "baseline.txt",
+          content: pass ? "untouched\n" : "wrong",
+        },
+      ],
+    });
+    const skills = await eventually(
+      () => client.skills(),
+      (s) => (s[0]?.outcomes?.loads ?? 0) > (before?.loads ?? 0),
+    );
+
+    expect(skills[0]?.outcomes).toMatchObject({
+      loads: (before?.loads ?? 0) + 1,
+      verified: (before?.verified ?? 0) + Number(pass),
+    });
+    await service.close();
+  };
+  await run(scope.project_id, true, 1);
+  await store.update("greet", second, options);
+  await run(scope.project_id, false, 0);
+  await run("another-project", true, 0);
+  const reopened = new SkillOutcomeLedger(path);
+  try {
+    expect(
+      reopened.outcomes().find((r) => r.task_id === old.task_id),
+    ).toMatchObject(old);
+    expect(reopened.outcomes()).toHaveLength(4);
+  } finally {
+    reopened.close();
+  }
+}, 30000);

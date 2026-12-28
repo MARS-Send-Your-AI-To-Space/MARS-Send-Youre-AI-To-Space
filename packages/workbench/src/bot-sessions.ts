@@ -8,7 +8,7 @@ import {
 import type { RuntimeBotSessions } from "@mars/execution";
 import {
   isQuarantined,
-  type SkillOutcomeFilter,
+  type SkillStatsFilter,
   skillVersionStats,
 } from "@mars/skills";
 import type { DurableTaskStore } from "@mars/tasks";
@@ -25,7 +25,7 @@ export function botSessionTools(options: {
   modelCatalog(): SelectableModels;
   skills: WorkbenchSkills | undefined;
   skillOutcomes: WorkbenchSkillOutcomes | undefined;
-  skillOutcomeFilter: SkillOutcomeFilter;
+  skillOutcomeFilter: SkillStatsFilter;
   start(
     context: ReturnType<typeof internalContext>,
     params: StartParams,

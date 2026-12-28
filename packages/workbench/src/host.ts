@@ -684,6 +684,10 @@ export async function createWorkbenchHost(
       options.repository ??
       options.workspaceLabel,
   };
+  const skillStatsFilter = {
+    ...skillOutcomeContext,
+    include_scope_history: true,
+  };
   const taskState = (task: Task) => taskStateDir(launchLocation, task.task_id);
   const classifyModel = (modelId: string) => {
     const model = options.registry.getModel(modelId);
@@ -2862,7 +2866,7 @@ export async function createWorkbenchHost(
     try {
       // Outcome evidence only reorders skills; without it ranking is relevance-only.
       const stats = await Promise.resolve()
-        .then(() => options.skillOutcomes?.stats(skillOutcomeContext))
+        .then(() => options.skillOutcomes?.stats(skillStatsFilter))
         .catch(() => undefined);
       skills = await freezeCurrentSkills(
         source,
@@ -3102,7 +3106,7 @@ export async function createWorkbenchHost(
         options.conventions?.repositorySkills,
       ),
       skillOutcomes: options.skillOutcomes,
-      skillOutcomeFilter: skillOutcomeContext,
+      skillOutcomeFilter: skillStatsFilter,
       start: (context, params) => startSession(context, params),
       completion: (taskId) => jobs.get(taskId)?.completion,
     });
@@ -3256,7 +3260,7 @@ export async function createWorkbenchHost(
     }),
     options.conventions?.repositorySkills,
     () => options.skillOperator,
-    skillOutcomeContext,
+    skillStatsFilter,
   );
   const checked =
     <A extends unknown[], R>(
