@@ -224,7 +224,7 @@ export function validateMarsBenchManifest(
     if (guards.training_lineage) {
       const heldOutGuard = createHeldOutGuard({
         schema: HELD_OUT_SPLIT_SCHEMA,
-        split_id: manifest.benchmark_id,
+        split_id: manifest.held_out_split_id ?? manifest.benchmark_id,
         tasks: manifest.tasks.map(toHeldOutTask),
       });
       const lineage = guards.training_lineage;

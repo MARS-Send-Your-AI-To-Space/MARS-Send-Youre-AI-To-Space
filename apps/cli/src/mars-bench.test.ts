@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EvalTaskRepository } from "@mars/evaluation";
 import { runBench } from "./bench";
 
 describe("mars bench tasks & mars-bench CLI", () => {
@@ -97,6 +98,43 @@ describe("mars bench tasks & mars-bench CLI", () => {
       const validation = JSON.parse(lines.join("\n"));
       expect(validation.clean).toBe(true);
       expect(validation.summary.approved).toBe(2);
+      const repo = await EvalTaskRepository.open(store);
+      const task = JSON.parse(await readFile(task2File, "utf8"));
+      repo.registerTask({
+        ...task,
+        task_id: "dotnet",
+        status: "approved",
+        categorization: { language: ".NET" },
+        repository: {
+          ...task.repository,
+          id: "dotnet",
+          url: "https://github.com/example/dotnet.git",
+        },
+        request: "Restore serialization of nullable values in C# services.",
+        target_paths: ["Model.cs"],
+      });
+      await repo.save();
+      const digest = repo.exportHeldOutSplit("validation").guard.split().sha256;
+      const lineageFile = join(dir, "train.json");
+      const args = [
+        "mars-bench",
+        "--offline",
+        "--store",
+        store,
+        "--out",
+        join(dir, "out"),
+        "--training-lineage",
+        lineageFile,
+      ];
+      await writeFile(
+        lineageFile,
+        JSON.stringify({ task_ids: [], dataset_sha256s: [digest] }),
+      );
+      await expect(runBench(args, capture)).rejects.toThrow(
+        "training lineage overlaps",
+      );
+      await writeFile(lineageFile, JSON.stringify({ task_ids: ["unrelated"] }));
+      await runBench(args, capture);
 
       lines.length = 0;
       await runBench(

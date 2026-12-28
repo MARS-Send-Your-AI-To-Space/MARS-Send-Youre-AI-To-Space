@@ -328,6 +328,7 @@ export async function runMarsBenchCli(
     throw new CliUsageError("--split must be 'validation' or 'final'.");
   }
 
+  let splitId: string | undefined;
   let repos: MarsBenchRepoPin[];
   let tasks: EvalTaskDefinition[];
   if (values.store) {
@@ -337,6 +338,7 @@ export async function runMarsBenchCli(
         "Contamination detected across task store splits.",
       );
     }
+    splitId = store.splitId(split);
     tasks = store.list({ split, status: "approved" });
     const repoMap = new Map<
       string,
@@ -396,6 +398,7 @@ export async function runMarsBenchCli(
     manifest: {
       schema: MARS_BENCH_MANIFEST_SCHEMA,
       benchmark_id: "mars-bench-offline",
+      ...(splitId ? { held_out_split_id: splitId } : {}),
       created_at: new Date().toISOString(),
       seed,
       repeats,

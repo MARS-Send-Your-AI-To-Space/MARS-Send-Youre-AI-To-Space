@@ -67,6 +67,7 @@ export const MarsBenchManifestSchema = z
   .object({
     schema: z.literal(MARS_BENCH_MANIFEST_SCHEMA),
     benchmark_id: IdSchema,
+    held_out_split_id: IdSchema.optional(),
     created_at: z.string().datetime({ offset: true }),
     seed: z.string().min(1).max(256),
     repeats: PositiveIntSchema.max(32).default(1),

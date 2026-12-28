@@ -534,6 +534,11 @@ export class EvalTaskRepository {
     return structuredClone(updated);
   }
 
+  splitId(split: EvalTaskSplit): string {
+    const id = `${this.state.repository_id}:${split}`;
+    return id.length <= 128 ? id : sha256(id);
+  }
+
   /**
    * Export an approved dataset split as a `@mars/datasets` HeldOutSplit and guard
    * so downstream training/benchmark pipelines can enforce contamination checks.
@@ -557,7 +562,7 @@ export class EvalTaskRepository {
     }
     const heldOutSplit: HeldOutSplit = {
       schema: HELD_OUT_SPLIT_SCHEMA,
-      split_id: options.splitId ?? `${this.state.repository_id}:${split}`,
+      split_id: options.splitId ?? this.splitId(split),
       tasks: tasks.map(toHeldOutTask),
     };
     return {
