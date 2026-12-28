@@ -131,18 +131,10 @@ fn only_the_configured_loopback_origin_is_allowed_in_development() {
 }
 
 fn workbench_resources() -> io::Result<PathBuf> {
-    let resources = std::env::current_exe()?.with_file_name("workbench");
-    Ok(
-        if cfg!(all(debug_assertions, not(feature = "custom-protocol")))
-            && !resources
-                .join("apps/shell/src/runtime/workbench.ts")
-                .is_file()
-        {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../..")
-                .canonicalize()?
-        } else {
-            resources
-        },
-    )
+    if cfg!(all(debug_assertions, not(feature = "custom-protocol"))) {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize();
+    }
+    Ok(std::env::current_exe()?.with_file_name("workbench"))
 }
