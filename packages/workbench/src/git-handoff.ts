@@ -355,12 +355,25 @@ export function createGitHandoff(source: string) {
           "Git handoff cannot run a project-configured signing command. Save the verified patch and commit it in a trusted checkout.",
         );
       try {
+        let signOption = signing ? "-S" : "--no-gpg-sign";
+        if (
+          signing &&
+          attribution === "mars_only" &&
+          (
+            await git(["config", "--default=openpgp", "--get", "gpg.format"])
+          ).toLowerCase() === "openpgp" &&
+          !(await git(["config", "--default=", "--get", "user.signingkey"]))
+        ) {
+          // Git otherwise selects an OpenPGP key from the overridden committer.
+          const ident = await git(["var", "GIT_COMMITTER_IDENT"]);
+          signOption += ident.replace(/> \d+ [+-]\d{4}$/, ">");
+        }
         commit = await git([
           "commit-tree",
           tree,
           "-p",
           base,
-          signing ? "-S" : "--no-gpg-sign",
+          signOption,
           "-m",
           attribution === "user_and_mars"
             ? `${title}\n\n${MARS_CO_AUTHOR_TRAILER}`

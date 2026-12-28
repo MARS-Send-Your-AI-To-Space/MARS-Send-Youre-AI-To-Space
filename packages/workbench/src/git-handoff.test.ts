@@ -64,6 +64,58 @@ const patch = (
       finalEol,
   );
 
+test.skipIf(process.platform !== "linux" || !Bun.which("gpg"))(
+  "MARS-only handoffs sign with the original committer's implicit OpenPGP key",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "mars-gpg-"));
+    const previous = process.env.GNUPGHOME;
+    const oldConfig = process.env.XDG_CONFIG_HOME;
+    const oldHome = process.env.HOME;
+    try {
+      process.env.GNUPGHOME = home;
+      process.env.HOME = home;
+      process.env.XDG_CONFIG_HOME = home;
+      const key = Bun.spawnSync([
+        "gpg",
+        "--homedir",
+        home,
+        "--batch",
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "--quick-generate-key",
+        "MARS test <mars@example.com>",
+        "ed25519",
+        "sign",
+        "1d",
+      ]);
+      if (key.exitCode !== 0) throw new Error(key.stderr.toString());
+      await repository(async (source, git) => {
+        git("config", "commit.gpgsign", "true");
+        git("config", "gpg.format", "openpgp");
+        const result = await createGitHandoff(source)(
+          "branch",
+          async () => patch(),
+          "mars_only",
+        );
+        if (result.status !== "committed") throw new Error(result.reason);
+        expect(git("log", "-1", "--format=%ce%n%G?%n%GS", result.commit)).toBe(
+          "mars@eulersmars.com\nG\nMARS test <mars@example.com>",
+        );
+      });
+    } finally {
+      if (previous === undefined) delete process.env.GNUPGHOME;
+      else process.env.GNUPGHOME = previous;
+      if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = oldConfig;
+      if (oldHome === undefined) delete process.env.HOME;
+      else process.env.HOME = oldHome;
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Git handoff does not fall back to an unsigned commit when signing is required", async () => {
   await repository(async (source, git) => {
     git("config", "commit.gpgsign", "true");
