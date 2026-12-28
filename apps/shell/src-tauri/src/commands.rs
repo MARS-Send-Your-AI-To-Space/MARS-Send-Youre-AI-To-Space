@@ -73,6 +73,7 @@ pub(crate) struct DesktopHost {
     pub project: RwLock<Project>,
     pub project_busy: AtomicBool,
     pub closing: AtomicBool,
+    pub initial_workbench: std::sync::OnceLock<Result<(), ()>>,
     pub workbench_change: Mutex<()>,
     pub task_launch: RwLock<()>,
     pub credentials: Credentials,
@@ -102,6 +103,7 @@ impl DesktopHost {
             project: RwLock::new(project),
             project_busy: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            initial_workbench: Default::default(),
             workbench_change: Mutex::new(()),
             task_launch: RwLock::new(()),
             credentials,
@@ -221,6 +223,14 @@ pub(crate) fn run_project_service(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Value, DesktopHostTransportError> {
+    // The verification-runtime service itself runs during startup.
+    if matches!(
+        channel,
+        "workbench" | "patch" | "cloud-tasks" | "extension-validate"
+    ) && app.state::<DesktopHost>().initial_workbench.wait().is_err()
+    {
+        return Err(TransportCode::Unavailable.into());
+    }
     let started = Instant::now();
     if cancelled() {
         return Err(TransportCode::Unavailable.into());

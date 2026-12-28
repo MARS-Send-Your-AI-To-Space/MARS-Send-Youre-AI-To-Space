@@ -191,6 +191,7 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
         ProjectAction::Verify => return Err(()),
     };
     let next = Project::open(&host.profile, &candidate).map_err(|_| ())?;
+    (*host.initial_workbench.wait())?;
     let _change = host.workbench_change.lock().map_err(|_| ())?;
     let _launch = host.task_launch.write().map_err(|_| ())?;
     if next == host.current_project() {
@@ -253,7 +254,8 @@ pub(crate) fn start(app: &AppHandle, project: &Project) -> Result<WorkbenchSuper
         json!({"id":p.id,"kind":serialized["kind"],"baseUrl":p.base_url,"apiKeyEnv":p.env_var,"defaultModel":p.default_model})
     }).collect::<Vec<_>>()));
     spec.init = Some(Value::Object(init));
-    let running = WorkbenchSupervisor::start(spec).map_err(|_| ())?;
+    let running = WorkbenchSupervisor::start_until(spec, || host.closing.load(Ordering::Acquire))
+        .map_err(|_| ())?;
     let handle = app.clone();
     let watched = project.clone();
     running.on_extension_expired(move || {
@@ -277,6 +279,7 @@ pub(crate) fn reconnect(
 ) -> Result<(), ()> {
     let app = window.app_handle();
     let host = app.state::<DesktopHost>();
+    (*host.initial_workbench.wait())?;
     let _change = host.workbench_change.lock().map_err(|_| ())?;
     let _launch = if sandbox.is_some() {
         host.task_launch.try_write().map_err(|_| ())?

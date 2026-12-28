@@ -72,11 +72,32 @@ pub fn run() {
                 resources,
                 project.clone(),
             ));
-            let workbench = project::start(app.handle(), &project)
-                .map_err(|_| io::Error::other("Could not start the MARS Workbench"))?;
-            *app.state::<ManagedWorkbench>()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(workbench);
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                let startup = tauri::async_runtime::spawn_blocking(move || {
+                    start_workbench(&handle, &project)
+                });
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = startup.await.unwrap_or(Err(()));
+                    let host = handle.state::<commands::DesktopHost>();
+                    let _ = host.initial_workbench.set(result);
+                    if result.is_err() && !host.closing.load(std::sync::atomic::Ordering::Acquire) {
+                        eprintln!("Could not start the MARS Workbench");
+                        handle.exit(1);
+                    }
+                });
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                start_workbench(app.handle(), &project)
+                    .map_err(|_| io::Error::other("Could not start the MARS Workbench"))?;
+                let _ = app
+                    .state::<commands::DesktopHost>()
+                    .initial_workbench
+                    .set(Ok(()));
+            }
 
             let main = app
                 .config()
@@ -152,6 +173,14 @@ pub fn run() {
                 shutdown(app);
             }
         });
+}
+
+fn start_workbench(app: &tauri::AppHandle, project: &project::Project) -> Result<(), ()> {
+    // Serialize publication with shutdown, including a close during startup.
+    let slot = app.state::<ManagedWorkbench>();
+    let mut slot = slot.lock().map_err(|_| ())?;
+    *slot = Some(project::start(app, project)?);
+    Ok(())
 }
 
 fn shutdown(app: &tauri::AppHandle) {
