@@ -119,6 +119,10 @@ impl Drop for CommandRun<'_> {
     }
 }
 
+pub(crate) fn stop_running(host: &DesktopHost) {
+    stop_command(&host.ide_command, &host.profile.root().join("ide-stop"));
+}
+
 fn stop_command(phase: &Mutex<CommandPhase>, stop_file: &Path) {
     let phase = phase.lock().unwrap_or_else(|e| e.into_inner());
     if *phase == CommandPhase::Running {
@@ -147,7 +151,10 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
     }
     let stop_file = host.profile.root().join("ide-stop");
     if action == "stop" {
-        stop_command(&host.ide_command, &stop_file);
+        let current = host.project.read().unwrap_or_else(|e| e.into_inner());
+        if *current == project {
+            stop_running(&host);
+        }
         return json!({"ok":true,"kind":"done"});
     }
     let mut _running = None;
@@ -165,8 +172,11 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
             .parent(window)
             .buttons(MessageDialogButtons::OkCancel)
             .blocking_show()
-            || project != host.current_project()
         {
+            return failure("Command cancelled. Nothing was run.");
+        }
+        let current = host.project.read().unwrap_or_else(|e| e.into_inner());
+        if project != *current || host.closing.load(std::sync::atomic::Ordering::Acquire) {
             return failure("Command cancelled. Nothing was run.");
         }
         command_run.start();
@@ -180,7 +190,8 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
         window.app_handle(),
         &project,
         Duration::from_secs(if running { 35 } else { 30 }),
-        || project != host.current_project(),
+        // The service must stay alive to abort its detached command group via ide-stop.
+        || !running && project != host.current_project(),
     )
     .unwrap_or_else(|_| failure("The local editor is unavailable."));
     if running {

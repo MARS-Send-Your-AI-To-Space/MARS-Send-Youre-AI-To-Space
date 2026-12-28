@@ -208,6 +208,7 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
     let previous = slot.replace(running);
     {
         let mut project = host.project.write().unwrap_or_else(|e| e.into_inner());
+        crate::ide::stop_running(&host);
         *project = next;
         host.model_generation.fetch_add(1, Ordering::AcqRel);
     }
