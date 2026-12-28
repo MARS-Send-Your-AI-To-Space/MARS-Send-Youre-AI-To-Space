@@ -1,12 +1,12 @@
 use crate::{
     authority::WindowKind,
-    commands::{payload, permits, run_service_until, Busy, DesktopHost},
+    commands::{payload, permits, run_project_service, DesktopHost},
     history::valid_workspace,
 };
 use serde_json::{json, Value};
 use std::{
     path::{Component, Path},
-    sync::atomic::Ordering,
+    sync::Mutex,
     time::Duration,
 };
 use tauri::{ipc::Request, Manager, WebviewWindow};
@@ -79,36 +79,82 @@ fn failure(error: &str) -> Value {
     json!({ "ok": false, "error": error })
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CommandPhase {
+    #[default]
+    Idle,
+    Confirming,
+    Running,
+}
+
+struct CommandRun<'a> {
+    phase: &'a Mutex<CommandPhase>,
+    stop_file: &'a Path,
+}
+
+impl<'a> CommandRun<'a> {
+    fn claim(phase: &'a Mutex<CommandPhase>, stop_file: &'a Path) -> Option<Self> {
+        let mut current = phase.lock().ok()?;
+        if *current != CommandPhase::Idle {
+            return None;
+        }
+        *current = CommandPhase::Confirming;
+        Some(Self { phase, stop_file })
+    }
+
+    fn start(&self) {
+        let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::fs::remove_file(self.stop_file);
+        *phase = CommandPhase::Running;
+    }
+}
+
+impl Drop for CommandRun<'_> {
+    fn drop(&mut self) {
+        let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *phase == CommandPhase::Running {
+            let _ = std::fs::remove_file(self.stop_file);
+        }
+        *phase = CommandPhase::Idle;
+    }
+}
+
+fn stop_command(phase: &Mutex<CommandPhase>, stop_file: &Path) {
+    let phase = phase.lock().unwrap_or_else(|e| e.into_inner());
+    if *phase == CommandPhase::Running {
+        let _ = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(stop_file);
+    }
+}
+
 fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
     let host = window.state::<DesktopHost>();
+    let project = host.current_project();
+    let workspace = project.id();
     let action = value["action"].as_str().unwrap_or_default();
+    if !ide_available(project.demo) {
+        return failure("Open a local project to use the editor.");
+    }
     if action == "workspace" {
         return json!({"ok":true,"kind":"workspace","workspace":{
-            "id":host.workspace_id(), "label":host.source.file_name().and_then(|s| s.to_str()).unwrap_or("MARS")
+            "id":workspace, "label":project.source.file_name().and_then(|s| s.to_str()).unwrap_or("MARS")
         }});
     }
-    if value["workspace"] != host.workspace_id() {
+    if value["workspace"] != workspace {
         return failure("The project changed. Refresh the editor before continuing.");
     }
     let stop_file = host.profile.root().join("ide-stop");
     if action == "stop" {
-        if host.ide_run.load(Ordering::Acquire) {
-            host.ide_cancel.store(true, Ordering::Release);
-            let _ = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(stop_file);
-        }
+        stop_command(&host.ide_command, &stop_file);
         return json!({"ok":true,"kind":"done"});
     }
     let mut _running = None;
     if action == "run" {
-        let Some(busy) = Busy::claim(&host.ide_run) else {
+        let Some(command_run) = CommandRun::claim(&host.ide_command, &stop_file) else {
             return failure("A command is already running or awaiting confirmation.");
         };
-        _running = Some(busy);
-        let _ = std::fs::remove_file(&stop_file);
-        host.ide_cancel.store(false, Ordering::Release);
         let command = value["command"].as_str().unwrap_or_default().trim();
         if !window
             .dialog()
@@ -119,23 +165,25 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
             .parent(window)
             .buttons(MessageDialogButtons::OkCancel)
             .blocking_show()
-            || host.ide_cancel.load(Ordering::Acquire)
+            || project != host.current_project()
         {
             return failure("Command cancelled. Nothing was run.");
         }
+        command_run.start();
+        _running = Some(command_run);
     }
     let running = _running.is_some();
     value["workspace"] = json!(null);
-    let mut result = run_service_until(
+    let mut result = run_project_service(
         "ide",
         value,
         window.app_handle(),
+        &project,
         Duration::from_secs(if running { 35 } else { 30 }),
-        || false,
+        || project != host.current_project(),
     )
     .unwrap_or_else(|_| failure("The local editor is unavailable."));
     if running {
-        let _ = std::fs::remove_file(stop_file);
         if let Some(output) = result["output"].as_str() {
             result["output"] = json!(crate::history::redact(output, &[]));
         }
@@ -143,10 +191,38 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
     result
 }
 
+fn ide_available(demo: bool) -> bool {
+    !demo
+}
+
 #[cfg(test)]
 mod tests {
     use super::valid;
     use serde_json::json;
+
+    #[test]
+    fn demo_cannot_use_ide_but_local_projects_can() {
+        assert!(!super::ide_available(true));
+        assert!(super::ide_available(false));
+    }
+
+    #[test]
+    fn stop_only_signals_after_confirmation() {
+        use super::{stop_command, CommandPhase, CommandRun};
+        let phase = std::sync::Mutex::new(CommandPhase::Idle);
+        let temp = tempfile::tempdir().unwrap();
+        let stop_file = temp.path().join("ide-stop");
+        let command = CommandRun::claim(&phase, &stop_file).unwrap();
+        stop_command(&phase, &stop_file);
+        assert!(!stop_file.exists());
+        assert_eq!(*phase.lock().unwrap(), CommandPhase::Confirming);
+        command.start();
+        stop_command(&phase, &stop_file);
+        assert!(stop_file.is_file());
+        drop(command);
+        assert!(!stop_file.exists());
+        assert_eq!(*phase.lock().unwrap(), CommandPhase::Idle);
+    }
 
     #[test]
     fn ide_rejects_host_paths_wrong_workspaces_and_extra_fields() {

@@ -2,6 +2,7 @@
   "identifier": "settings",
   "webviews": ["settings"],
   "permissions": [
+    "allow-model-settings-close",
     "allow-model-settings-has-key",
     "allow-model-settings-set-key",
     "allow-model-settings-open-key-page",

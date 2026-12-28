@@ -115,10 +115,10 @@ pub(crate) fn open_login(
                             app.get_webview_window(WindowKind::Primary.label())
                         {
                             let _ = main.set_enabled(true);
+                            crate::windows::show_primary_when_ready(&main);
                             if !enrolling {
                                 let _ = main.eval("location.reload()");
                             }
-                            let _ = main.show();
                             let _ = main.set_focus();
                         }
                     }

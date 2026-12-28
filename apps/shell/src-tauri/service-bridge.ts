@@ -23,6 +23,11 @@ import {
 } from "../src/shared/assistant";
 import { bridgeFailure } from "../src/shared/methods";
 import { cloudCall } from "./cloud-service";
+import {
+  seedVerificationExample,
+  verificationCall,
+  verificationRuntime,
+} from "./verification-service";
 
 const [channel, connectionFile, workspaceRoot, profile] = process.argv.slice(2);
 const request = await Bun.stdin.json();
@@ -118,6 +123,18 @@ async function complete() {
 
 async function call() {
   if (channel === "cloud") return cloudCall(request);
+  if (
+    channel === "verification" ||
+    channel === "verification-runtime" ||
+    channel === "verification-seed"
+  ) {
+    if (!profile || !workspaceRoot) throw new Error("Missing project");
+    if (channel === "verification-seed")
+      return seedVerificationExample(profile);
+    if (channel === "verification-runtime")
+      return verificationRuntime(request, profile, workspaceRoot);
+    return verificationCall(request, profile, workspaceRoot);
+  }
   if (channel === "ide") {
     if (!workspaceRoot || !profile)
       return { ok: false, error: "No local project is open." };
