@@ -130,11 +130,21 @@ export function validateMarsBenchManifest(
     );
   }
 
-  const repoPins = new Map(
-    manifest.repositories.map((repo) => [repo.id, repo]),
-  );
-  if (repoPins.size !== manifest.repositories.length)
-    throw new MarsBenchError("invalid_manifest", "Duplicate repository id.");
+  const repoUrls = new Map<string, string>();
+  const repoPins = new Set<string>();
+  for (const repo of manifest.repositories) {
+    const key = `${repo.id}@${repo.commit}`;
+    if (
+      repoPins.has(key) ||
+      (repoUrls.has(repo.id) && repoUrls.get(repo.id) !== repo.url)
+    )
+      throw new MarsBenchError(
+        "invalid_manifest",
+        "Duplicate or conflicting repository pin.",
+      );
+    repoUrls.set(repo.id, repo.url);
+    repoPins.add(key);
+  }
   const distinctTaskRepos = new Set<string>();
 
   for (const task of manifest.tasks) {
@@ -150,18 +160,14 @@ export function validateMarsBenchManifest(
         `Task '${task.task_id}' is in split '${task.split}', expected unseen split '${manifest.split}'.`,
       );
     }
-    const pin = repoPins.get(task.repository.id);
-    if (
-      !pin ||
-      pin.url !== task.repository.url ||
-      pin.commit !== task.repository.snapshot.commit
-    ) {
+    const { id, url, snapshot } = task.repository;
+    if (repoUrls.get(id) !== url || !repoPins.has(`${id}@${snapshot.commit}`)) {
       throw new MarsBenchError(
         "unpinned_repository",
         `Task '${task.task_id}' repository '${task.repository.id}@${task.repository.snapshot.commit}' does not match any pinned repository in manifest.repositories.`,
       );
     }
-    distinctTaskRepos.add(pin.url);
+    distinctTaskRepos.add(url);
   }
 
   if (requireMultiRepo && distinctTaskRepos.size < 2) {

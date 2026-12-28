@@ -72,7 +72,7 @@ export const MarsBenchManifestSchema = z
     repeats: PositiveIntSchema.max(32).default(1),
     /** MARS Bench only permits unseen splits; development tasks are refused. */
     split: z.enum(["validation", "final"]),
-    repositories: z.array(MarsBenchRepoPinSchema).min(1).max(128),
+    repositories: z.array(MarsBenchRepoPinSchema).min(1).max(2048),
     experiments: z
       .array(MarsBenchExperimentIdSchema)
       .min(1)

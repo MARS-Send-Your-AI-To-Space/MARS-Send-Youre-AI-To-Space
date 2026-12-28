@@ -343,8 +343,9 @@ export async function runMarsBenchCli(
       { id: string; url: string; commit: string; language: string }
     >();
     for (const t of tasks) {
-      if (!repoMap.has(t.repository.id)) {
-        repoMap.set(t.repository.id, {
+      const key = `${t.repository.id}@${t.repository.snapshot.commit}`;
+      if (!repoMap.has(key)) {
+        repoMap.set(key, {
           id: t.repository.id,
           url: t.repository.url,
           commit: t.repository.snapshot.commit,
