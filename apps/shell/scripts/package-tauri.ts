@@ -24,7 +24,11 @@ const target = join(tauri, "target");
 const release = join(target, "release");
 const bundles = join(release, "bundle");
 
-export function bundleConfig(platform: NodeJS.Platform, payload?: string) {
+export function bundleConfig(
+  platform: NodeJS.Platform,
+  payload?: string,
+  installer: "nsis" | "msi" = "nsis",
+) {
   const bundle = {
     active: true,
     category: "DeveloperTool",
@@ -41,7 +45,7 @@ export function bundleConfig(platform: NodeJS.Platform, payload?: string) {
   if (!payload) throw new Error("Windows bundles need a workbench payload.");
   return {
     // Electron owns the MARS uninstall entry and Start menu shortcut.
-    productName: "MARS Rust",
+    productName: installer === "msi" ? "MARS Rust Machine" : "MARS Rust",
     bundle: {
       ...bundle,
       // The app looks for the workbench beside its executable.
@@ -242,14 +246,16 @@ async function packageWindows(extra: string[]) {
   const workbench = join(release, "workbench");
   await stageWindowsPayload(workbench, payload);
   smoke(payload);
-  tauriCli([
-    "bundle",
-    "--bundles",
-    "nsis,msi",
-    "--config",
-    JSON.stringify(bundleConfig("win32", payload)),
-    ...extra,
-  ]);
+  for (const installer of ["nsis", "msi"] as const) {
+    tauriCli([
+      "bundle",
+      "--bundles",
+      installer,
+      ...extra,
+      "--config",
+      JSON.stringify(bundleConfig("win32", payload, installer)),
+    ]);
+  }
   console.log(`Built MARS installers in ${bundles}`);
 }
 

@@ -94,6 +94,9 @@ test("Windows installers place the workbench where the executable looks for it",
   const payload = join(tauri, "target", "tauri-windows-payload", "workbench");
   const config = bundleConfig("win32", payload);
   expect(config.productName).toBe("MARS Rust");
+  expect(bundleConfig("win32", payload, "msi").productName).toBe(
+    "MARS Rust Machine",
+  );
   const { bundle } = config;
   expect(bundle).toMatchObject({
     resources: {
