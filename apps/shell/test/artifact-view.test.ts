@@ -98,6 +98,8 @@ test("fenced snippets remove only the opening fence's indentation", () => {
       "first\n  second",
     ],
     ["-   ```ts\n    first\n      second\n    ```", "first\n  second"],
+    ["- ```py\n  if ok:\n\twork()\n  ```", "if ok:\n  work()"],
+    ["- item\n\n   ```py\n\twork()\n   ```", " work()"],
   ] as const) {
     const snippets: string[] = [];
     const stream = new StreamRenderer(doc, undefined, (fence) => {
