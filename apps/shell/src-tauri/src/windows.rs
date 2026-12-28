@@ -54,7 +54,7 @@ pub(crate) fn has_native_menu(os: &str) -> bool {
     os == "macos"
 }
 
-pub(crate) fn desktop_menu(app: &tauri::App) -> tauri::Result<Menu<Wry>> {
+pub(crate) fn desktop_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<Wry>> {
     let open = MenuItem::with_id(
         app,
         "open-project",
@@ -138,7 +138,7 @@ const NATIVE_EDIT: [(&str, &str, &str); 2] = [
     ("redo", "Redo", "CmdOrCtrl+Shift+Z"),
 ];
 
-type NativeEditRole = fn(&tauri::App, Option<&str>) -> tauri::Result<PredefinedMenuItem<Wry>>;
+type NativeEditRole = fn(&tauri::AppHandle, Option<&str>) -> tauri::Result<PredefinedMenuItem<Wry>>;
 
 const NATIVE_CLIPBOARD: [(&str, NativeEditRole); 4] = [
     ("Cut", PredefinedMenuItem::cut),

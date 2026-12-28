@@ -29,7 +29,11 @@ use workbench::{WorkbenchSpec, WorkbenchSupervisor};
 type ManagedWorkbench = Mutex<Option<WorkbenchSupervisor>>;
 
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if windows::has_native_menu(std::env::consts::OS) {
+        builder = builder.menu(windows::desktop_menu);
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(ManagedWorkbench::default())
         .invoke_handler(tauri::generate_handler![
@@ -64,9 +68,6 @@ pub fn run() {
             let webview_data = profile.private_subdir(Path::new("webview"))?;
             let project = project::Project::initial(&profile)?;
             let resources = workbench_resources()?;
-            if windows::has_native_menu(std::env::consts::OS) {
-                app.set_menu(windows::desktop_menu(app)?)?;
-            }
             app.manage(commands::DesktopHost::new(
                 profile,
                 resources,
