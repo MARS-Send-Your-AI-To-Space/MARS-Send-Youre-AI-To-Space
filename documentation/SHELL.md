@@ -133,7 +133,7 @@ bun install --frozen-lockfile --ignore-scripts
 bun run --cwd apps/shell package:tauri:mac
 ```
 
-This builds and verifies an ad-hoc signed `apps/shell/src-tauri/target/release/bundle/macos/MARS.app` for the host architecture. Use this command instead of bare `tauri build`: it also copies the staged workbench, Bun and desktop service. No Electron install, signing identity or notarization is required.
+This builds and verifies an ad-hoc signed `apps/shell/src-tauri/target/<host-triple>/release/bundle/macos/MARS.app` for the host architecture. Use this command instead of bare `tauri build`: it also copies the staged workbench, Bun and desktop service. No Electron install, signing identity or notarization is required.
 
 To check portability, copy the app with Finder or `ditto` outside the checkout, run `codesign --verify --deep --strict` on the copy, then double-click it in Finder. Check the icon and **Settings → Workspace → Local execution → Connected**.
 
