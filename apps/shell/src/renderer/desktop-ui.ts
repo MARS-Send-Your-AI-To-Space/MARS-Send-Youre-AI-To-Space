@@ -1310,6 +1310,11 @@ export function createDesktopUI(host: DesktopHost) {
       }
     }
   }
+  function requiredHostChecks(execute: boolean, ids: string[]) {
+    if (!execute) return [];
+    if (ids.length > 32) throw new Error("Choose at most 32 host checks.");
+    return ids.map((check_id) => ({ kind: "host_test" as const, check_id }));
+  }
   async function startTask() {
     const t = task();
     if (!t || !host.marsWorkbench)
@@ -1327,12 +1332,7 @@ export function createDesktopUI(host: DesktopHost) {
         : modelChoice === "default" && t.requested_model_id
           ? { model_id: null }
           : {}),
-      required_checks: approvals.execute
-        ? selectedCheckIds.map((id) => ({
-            kind: "host_test" as const,
-            check_id: id,
-          }))
-        : [],
+      required_checks: requiredHostChecks(approvals.execute, selectedCheckIds),
     });
     if (!r.ok) throw new Error(r.error.message);
     tasks = tasks.map((old) => (old.task_id === t.task_id ? r.result : old));
@@ -3792,6 +3792,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
     const generation = workspaceGeneration;
     const botApprovals = { read: true, write: false, execute: false };
+    const botCheckIds = new Set<string>();
     const title = el("input", {
       class: "field-input",
       "aria-label": "Session title",
@@ -3863,6 +3864,10 @@ export function createDesktopUI(host: DesktopHost) {
             throw new Error(
               "Enter a title and prompt under 8,000 characters without model keys.",
             );
+          const approvals = { ...botApprovals };
+          const required_checks = requiredHostChecks(approvals.execute, [
+            ...botCheckIds,
+          ]);
           const skillSelection = selection.skillIds.length
             ? { skill_ids: selection.skillIds }
             : {};
@@ -3917,7 +3922,8 @@ export function createDesktopUI(host: DesktopHost) {
               bridge?.["tasks.start"]({
                 task_id: created.task_id,
                 expected_revision: created.revision,
-                approvals: { ...botApprovals },
+                approvals,
+                required_checks,
                 model_id: selection.modelId,
                 ...skillSelection,
                 ...(selection.pricing
@@ -4035,6 +4041,24 @@ export function createDesktopUI(host: DesktopHost) {
       if (!available.length)
         picker.node.append(el("p", { class: "muted" }, "No available skills."));
       const folder = folderSelect(id, "Session folder");
+      const checks = description?.checks ?? [];
+      const hostChecks = el(
+        "fieldset",
+        { class: "skill-options" },
+        el("legend", {}, "Host checks"),
+        ...checks.map(({ id, label }) =>
+          checkbox(label, false, (checked) => {
+            if (checked) botCheckIds.add(id);
+            else botCheckIds.delete(id);
+          }),
+        ),
+      );
+      hostChecks.disabled = true;
+      const checkHint = el(
+        "p",
+        { class: "muted" },
+        "Enable Run commands to require host checks.",
+      );
       const add = el("input", { type: "checkbox" });
       const fields = folderFields();
       fields.node.hidden = true;
@@ -4062,10 +4086,15 @@ export function createDesktopUI(host: DesktopHost) {
               false,
               (value) => {
                 botApprovals.execute = value;
+                hostChecks.disabled = !value;
+                checkHint.hidden = value;
               },
               !description?.capabilities.execute,
             ),
           ),
+          description?.capabilities.execute && checks.length
+            ? el("div", {}, checkHint, hostChecks)
+            : null,
           el("label", {}, "Folder", folder),
           el("label", { class: "inline-check" }, add, "Create a new folder"),
           fields.node,

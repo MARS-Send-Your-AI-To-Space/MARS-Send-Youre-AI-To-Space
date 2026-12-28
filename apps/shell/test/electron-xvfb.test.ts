@@ -2071,6 +2071,16 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         ),
       ).toContain("All skills from parent bot");
       await captureBotView("bot-session-composer");
+      expect(
+        await cdp.evaluate(`(()=>{
+          const input = text => [...document.querySelectorAll('.bot-composer label')].find(l=>l.textContent===text).querySelector('input');
+          const check = input('Documentation tests');
+          const disabled = check.matches(':disabled');
+          input('Run commands').click();
+          check.click();
+          return [disabled, check.checked];
+        })()`),
+      ).toEqual([true, true]);
       await cdp.evaluate(`(()=>{
         document.querySelector('[aria-label="Session title"]').value='Launch from catalog';
         document.querySelector('[aria-label="Session prompt"]').value='Check the telemetry.';
@@ -2106,7 +2116,8 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       ).toMatchObject({
         model_id: "host-paid-model",
         skill_ids: ["flight-review", "orbit-planning"],
-        approvals: { read: true, write: true, execute: false },
+        approvals: { read: true, write: true, execute: true },
+        required_checks: [{ kind: "host_test", check_id: "docs-test" }],
         approved_model_pricing: {
           model_id: "host-paid-model",
           input_per_million_usd: 3,
@@ -2203,6 +2214,17 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           return [...result,all.checked];
         })()`),
       ).toEqual([true, true, false, false]);
+      expect(
+        await cdp.evaluate(`(()=>{
+          const input = text => [...document.querySelectorAll('.bot-composer label')].find(l=>l.textContent===text).querySelector('input');
+          const check = input('Documentation tests');
+          const fresh = !check.checked;
+          input('Run commands').click();
+          check.click();
+          input('Run commands').click();
+          return [fresh, check.matches(':disabled')];
+        })()`),
+      ).toEqual([true, true]);
       await cdp.evaluate(`document.querySelector('[aria-label="Session title"]').value='Automatic skills';
         document.querySelector('[aria-label="Session prompt"]').value='Review telemetry.';
         [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='Create and start').click()`);
@@ -2214,6 +2236,12 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate(`"skill_ids" in window.marsUITest.starts.at(-1)`),
       ).toBe(false);
+      expect(
+        await cdp.evaluate("window.marsUITest.starts.at(-1)"),
+      ).toMatchObject({
+        approvals: { execute: false },
+        required_checks: [],
+      });
       await cdp.evaluate(
         `document.querySelector('[aria-label="Bots"]').click()`,
       );
