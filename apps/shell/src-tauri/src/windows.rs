@@ -9,13 +9,13 @@ use serde_json::Value;
 use std::{
     fs::{self, OpenOptions},
     path::Path,
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, Mutex},
     time::Duration,
 };
 use tauri::{
     ipc::Request,
     menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
-    webview::NewWindowResponse,
+    webview::{NewWindowResponse, PageLoadEvent},
     Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
 };
 
@@ -324,6 +324,39 @@ fn watchdog(window: &WebviewWindow, ticket: u64, show: bool) {
     });
 }
 
+// Only the resolved color palette crosses the webview profile boundary.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum DesktopTheme {
+    Light,
+    Dark,
+    Mars,
+}
+
+impl DesktopTheme {
+    fn script(self) -> &'static str {
+        match self {
+            Self::Light => "document.documentElement.dataset.theme = 'light'",
+            Self::Dark => "document.documentElement.dataset.theme = 'dark'",
+            Self::Mars => "document.documentElement.dataset.theme = 'mars'",
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_desktop_theme(window: WebviewWindow, payload: DesktopTheme) {
+    if !permits(&window, WindowKind::Primary, false, false) {
+        return;
+    }
+    *window
+        .state::<Mutex<DesktopTheme>>()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = payload;
+    if let Some(settings) = window.get_webview_window(WindowKind::Settings.label()) {
+        let _ = settings.eval(payload.script());
+    }
+}
+
 pub(crate) fn open_settings(primary: &WebviewWindow) -> tauri::Result<()> {
     let kind = WindowKind::Settings;
     let app = primary.app_handle();
@@ -336,6 +369,18 @@ pub(crate) fn open_settings(primary: &WebviewWindow) -> tauri::Result<()> {
         .private_subdir(Path::new("settings-webview"))?;
     secondary_window(app, kind, directory)
         .title("MARS Model Settings")
+        .visible(false)
+        .on_page_load(|settings, page| {
+            if page.event() == PageLoadEvent::Finished {
+                let theme = *settings
+                    .state::<Mutex<DesktopTheme>>()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let _ = settings.eval(theme.script());
+                let _ = settings.show();
+                let _ = settings.set_focus();
+            }
+        })
         .inner_size(680.0, 680.0)
         .min_inner_size(560.0, 540.0)
         .parent(primary)?
@@ -452,6 +497,20 @@ pub(crate) fn menu_act(
 #[cfg(test)]
 mod tests {
     use super::{edit_event, has_native_menu, Welcome, NATIVE_CLIPBOARD, NATIVE_EDIT};
+
+    #[test]
+    fn settings_only_accepts_resolved_palettes() {
+        for palette in ["light", "dark", "mars"] {
+            let theme: super::DesktopTheme =
+                serde_json::from_value(serde_json::json!(palette)).unwrap();
+            assert!(theme.script().ends_with(&format!("'{palette}'")));
+        }
+        for invalid in ["system", "midnight", "mars';alert(1)"] {
+            assert!(
+                serde_json::from_value::<super::DesktopTheme>(serde_json::json!(invalid)).is_err()
+            );
+        }
+    }
 
     #[test]
     fn native_menu_is_only_installed_on_macos() {

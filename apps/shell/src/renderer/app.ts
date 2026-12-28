@@ -1,6 +1,9 @@
 import type { DesktopHost } from "../shared/desktop-host";
 import { primaryReply } from "../shared/tauri-replies";
-import { createDesktopUI } from "./desktop-ui";
+import {
+  createDesktopUI,
+  type DesktopHost as RendererHost,
+} from "./desktop-ui";
 
 // Both preloads expose the same scoped globals. Browser previews have none.
 export type PrimaryGlobals = {
@@ -13,7 +16,9 @@ export type PrimaryGlobals = {
 window.__MARS_BIND__?.(primaryReply);
 
 declare global {
-  interface Window extends PrimaryGlobals {}
+  interface Window extends PrimaryGlobals {
+    readonly marsAppearance?: NonNullable<RendererHost["marsAppearance"]>;
+  }
 }
 
 createDesktopUI(window);

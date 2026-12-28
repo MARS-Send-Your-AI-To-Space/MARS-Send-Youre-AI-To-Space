@@ -61,6 +61,9 @@
   }
   if (location.pathname !== "/index.html") return;
 
+  expose("marsAppearance", {
+    setTheme: (theme) => invoke("set_desktop_theme", theme),
+  });
   const workbench = [
     "workbench.describe",
     "tasks.list",
