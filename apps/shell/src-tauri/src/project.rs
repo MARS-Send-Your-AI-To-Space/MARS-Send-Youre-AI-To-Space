@@ -156,6 +156,7 @@ impl Project {
 fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
     let app = window.app_handle();
     let host = window.state::<DesktopHost>();
+    (*host.initial_workbench.wait())?;
     let candidate = match action {
         ProjectAction::Open => {
             let picker = app.dialog().file().set_title("Open a MARS project folder");
@@ -191,7 +192,6 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
         ProjectAction::Verify => return Err(()),
     };
     let next = Project::open(&host.profile, &candidate).map_err(|_| ())?;
-    (*host.initial_workbench.wait())?;
     let _change = host.workbench_change.lock().map_err(|_| ())?;
     let _launch = host.task_launch.write().map_err(|_| ())?;
     if next == host.current_project() {
@@ -281,6 +281,7 @@ pub(crate) fn reconnect(
     let host = app.state::<DesktopHost>();
     (*host.initial_workbench.wait())?;
     let _change = host.workbench_change.lock().map_err(|_| ())?;
+
     let _launch = if sandbox.is_some() {
         host.task_launch.try_write().map_err(|_| ())?
     } else {
