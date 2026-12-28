@@ -24,11 +24,11 @@ import type {
 import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
 import {
-  type CloudApi,
   type CloudRequest,
   type CloudState,
   providerLabels,
 } from "../shared/cloud";
+import type { DesktopHost as HostContract } from "../shared/desktop-host";
 import type { IdeApi } from "../shared/ide";
 import type { MenuAction, MenuApi } from "../shared/menu";
 import type {
@@ -39,7 +39,7 @@ import type {
   ShellBridge,
 } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
-import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
+
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
 import { showChangePicker } from "./change-picker";
@@ -97,11 +97,11 @@ export type DesktopHost = {
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
   marsAccount?: AccountApi;
-  marsCloud?: CloudApi;
+  marsCloud?: HostContract["cloud"];
   marsWelcome?: WelcomeApi;
   marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
-  marsPilotDiagnostics?: PilotDiagnosticsApi;
+  marsPilotDiagnostics?: HostContract["pilotDiagnostics"];
   localStorage?: Pick<Storage, "getItem" | "setItem">;
   matchMedia?: (query: string) => MediaQueryList;
   addEventListener(
@@ -178,7 +178,7 @@ export function createDesktopUI(host: DesktopHost) {
   let profileOpen = false;
   let accountName: string | null | undefined;
   const accounts = host.marsAccount;
-  let cloud: CloudState | undefined;
+  let cloud: CloudState | null | undefined;
   let browserSignIn = false;
   let syncing = false;
   let lastSync = 0;
@@ -1867,9 +1867,17 @@ export function createDesktopUI(host: DesktopHost) {
     }
     render();
   }
+  function dispatchMenu(action: MenuAction) {
+    void host.marsMenu?.act(action).catch(() => {
+      if (disposed) return;
+      notice = "This menu action is unavailable in the current desktop host.";
+      render();
+    });
+  }
+
   function menuBar() {
     if (!host.marsMenu) return null;
-    const menu = host.marsMenu;
+
     const platform =
       doc.defaultView?.navigator?.platform ??
       doc.defaultView?.navigator?.userAgent ??
@@ -1880,7 +1888,7 @@ export function createDesktopUI(host: DesktopHost) {
       menuOpen = "";
       extensionMenuOpen = false;
       refreshMenuBar();
-      void menu.act(action);
+      dispatchMenu(action);
     };
     const run = (fn: () => void) => {
       menuOpen = "";
@@ -5052,7 +5060,7 @@ export function createDesktopUI(host: DesktopHost) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
       if (host.marsMenu) {
         event.preventDefault();
-        void host.marsMenu.act("open-project");
+        dispatchMenu("open-project");
       }
     }
     if (event.key === "Escape" && (profileOpen || menuOpen)) {
@@ -5077,7 +5085,7 @@ export function createDesktopUI(host: DesktopHost) {
         refreshMenuBar();
       }
     });
-  host.marsAssistant?.onWorkbenchChanged?.(() => {
+  const stopWorkbench = host.marsAssistant?.onWorkbenchChanged?.(() => {
     stash();
     closeComparison();
     workspaceGeneration++;
@@ -5136,6 +5144,7 @@ export function createDesktopUI(host: DesktopHost) {
     closeComparison();
     disposed = true;
     clearInterval(timer);
+    stopWorkbench?.();
     stopExtensions?.();
     stopChatDeltas?.();
     clearPendingChat();

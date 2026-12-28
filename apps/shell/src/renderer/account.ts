@@ -1,15 +1,14 @@
-const login = (
-  globalThis as typeof globalThis & {
-    marsLogin: {
-      enrolling: boolean;
-      submit(
-        action: string,
-        name: string,
-        password: string,
-      ): Promise<string | null>;
-    };
+import type { DesktopHostLoginApi } from "../shared/desktop-host";
+import { loginReply } from "./tauri-replies";
+
+window.__MARS_BIND__?.(loginReply);
+
+declare global {
+  interface Window {
+    readonly marsLogin: DesktopHostLoginApi;
   }
-).marsLogin;
+}
+const login = window.marsLogin;
 function required<T extends HTMLElement = HTMLElement>(selector: string) {
   const element = document.querySelector<T>(selector);
   if (!element) throw new Error("Missing account field: " + selector);
@@ -75,4 +74,3 @@ form.addEventListener("submit", async (event) => {
   }
 });
 update();
-export {};

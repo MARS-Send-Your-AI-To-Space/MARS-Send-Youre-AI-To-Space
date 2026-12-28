@@ -131,6 +131,9 @@ const assistant: AssistantApi = {
   },
   onWorkbenchChanged(callback) {
     changed = callback;
+    return () => {
+      changed = undefined;
+    };
   },
   async request(request) {
     if (request.action === "load" && holdNextLoad) {

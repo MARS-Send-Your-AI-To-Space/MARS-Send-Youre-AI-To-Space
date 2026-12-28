@@ -1,16 +1,20 @@
+import type { DesktopHostSettingsApi } from "../shared/desktop-host";
 import type {
-  DesktopModelSettings,
   ModelSettingsState,
   ProviderKeySummary,
   ProviderKind,
 } from "../shared/desktop-model";
 import { settingsActions } from "./settings-actions";
+import { settingsReply } from "./tauri-replies";
 
-const settings = (
-  globalThis as typeof globalThis & {
-    marsModelSettings?: DesktopModelSettings;
+window.__MARS_BIND__?.(settingsReply);
+
+declare global {
+  interface Window {
+    readonly marsModelSettings?: DesktopHostSettingsApi;
   }
-).marsModelSettings;
+}
+const settings = window.marsModelSettings;
 const form = document.querySelector<HTMLFormElement>("#key-form");
 const input = document.querySelector<HTMLInputElement>("#model-key");
 const save = document.querySelector<HTMLButtonElement>(
