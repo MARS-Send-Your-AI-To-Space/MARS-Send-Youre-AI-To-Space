@@ -151,7 +151,17 @@ fn confirm(window: &WebviewWindow, message: String) -> bool {
         .blocking_show()
 }
 
-fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
+fn task_title(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 100
+        })
+        .collect()
+}
+
+fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> Option<Value> {
     let host = window.state::<DesktopHost>();
     host.account.current()?;
     let cloud = &host.cloud;
@@ -324,9 +334,9 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         return result("Could not read local tasks. Retry sync.");
     };
     for task in &mut local {
-        for field in ["title", "request"] {
-            task[field] = json!(redact(task[field].as_str()?, &known));
-        }
+        let title = task["title"].as_str().unwrap_or(task["request"].as_str()?);
+        task["title"] = json!(task_title(&redact(title, &known)));
+        task["request"] = json!(redact(task["request"].as_str()?, &known));
     }
     for _ in 0..3 {
         let Some(row) = call(json!({"action":"pull","token":account.access_token}), 15) else {
@@ -358,7 +368,7 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         } else {
             serde_json::from_value(row["payload"]["chats"].clone()).ok()?
         };
-        let chats = match history.merge_cloud(incoming, &known) {
+        let chats = match history.merge_cloud_with_forks(incoming, &known, forks) {
             Ok(chats) => chats,
             Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
         };
@@ -405,12 +415,24 @@ pub(crate) async fn cloud_request(
             host.cloud.snapshot("Invalid cloud request.", json!([])),
         ));
     };
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || dispatch(&window, action))
-            .await
-            .ok()
-            .flatten(),
-    )
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let mut forks = Vec::new();
+        let result = dispatch(&window, action, &mut forks);
+        if forks.is_empty() {
+            return result;
+        }
+        let mut state = result.unwrap_or_else(|| {
+            window
+                .state::<DesktopHost>()
+                .cloud
+                .snapshot("Sync interrupted.", json!([]))
+        });
+        state["forks"] = Value::Array(forks);
+        Some(state)
+    })
+    .await
+    .ok()
+    .flatten())
 }
 
 #[cfg(test)]
@@ -440,6 +462,13 @@ mod tests {
         drop(switch);
         let status = cloud.status.lock().unwrap();
         assert!(status.account.is_none() && status.pending.is_none());
+    }
+
+    #[test]
+    fn task_titles_fit_utf16_without_splitting_surrogates() {
+        let prefix = "a".repeat(99);
+        assert_eq!(task_title(&format!("{prefix}🛰")), prefix);
+        assert_eq!(task_title(&"🛰".repeat(70)), "🛰".repeat(50));
     }
 
     #[test]
