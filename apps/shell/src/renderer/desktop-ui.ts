@@ -1038,7 +1038,7 @@ export function createDesktopUI(host: DesktopHost) {
       review = undefined;
       detailError = "Could not load session details. Try refreshing.";
     }
-    if (!disposed) render();
+    if (!disposed) render(true);
   }
   function makeLocal(): LocalSession {
     const existing = localSession();
@@ -4932,8 +4932,15 @@ export function createDesktopUI(host: DesktopHost) {
       button("Start a session", () => newSession(), "button primary", "plus"),
     );
   }
-  function render() {
+  function render(preserveDiff = false) {
     if (disposed) return;
+    // Activity can finish after the user has expanded the current patch.
+    const expanded = preserveDiff
+      ? Array.from(
+          root?.querySelectorAll<HTMLDetailsElement>(".diff-file") ?? [],
+          (file) => file.open,
+        )
+      : [];
     if (page !== "settings") pilotDiagnostics = undefined;
     const focus =
       doc.activeElement?.getAttribute("data-focus") ??
@@ -5056,6 +5063,12 @@ export function createDesktopUI(host: DesktopHost) {
           )
         : el("span", { hidden: "" }),
     );
+    if (expanded.length)
+      root
+        ?.querySelectorAll<HTMLDetailsElement>(".diff-file")
+        .forEach((file, index) => {
+          if (expanded[index]) file.open = true;
+        });
     for (const item of scroll) {
       const node = Array.from(
         root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
