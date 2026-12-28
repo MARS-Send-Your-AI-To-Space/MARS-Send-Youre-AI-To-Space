@@ -301,7 +301,7 @@ impl<'a> History<'a> {
             // Compare the masked wire prefix, but retain the local form and answers.
             if let Some((original, wire)) = projections.iter().find(|(original, wire)| {
                 original.id == chat.id
-                    && prior.is_some_and(|p| p.chat == *original)
+                    && prior.is_some_and(|p| p.chat.messages.starts_with(&original.messages))
                     && wire.id == chat.id
                     && wire.messages.len() == original.messages.len()
             }) {
@@ -402,4 +402,36 @@ fn trim(tx: &Transaction<'_>, limit: usize) -> Result<(), HistoryError> {
     )?;
     tx.execute("DELETE FROM chat_forks WHERE copy_id NOT IN (SELECT id FROM chats) OR parent_id NOT IN (SELECT id FROM chats)", [])?;
     Ok(())
+}
+
+#[test]
+fn reply_saved_during_projection_keeps_the_masked_prefix() {
+    let base = tempfile::tempdir().unwrap();
+    let profile = crate::profile::TauriProfileConfig::new(base.path(), None, None)
+        .create()
+        .unwrap();
+    let workspace = "a".repeat(64);
+    let history = History::new(&profile, &workspace).unwrap();
+    let message = |text: &str| Message {
+        role: Role::User,
+        content: text.into(),
+        interaction: None,
+    };
+    let original = Chat {
+        id: Uuid::new_v4().to_string(),
+        title: "Form".into(),
+        messages: vec![message("private answer")],
+    };
+    history.commit_turn(original.clone(), 0, &[]).unwrap();
+    let mut wire = original.clone();
+    wire.messages[0] = message("[redacted]");
+    let mut extended = original.clone();
+    extended.messages.push(message("next"));
+    history.commit_turn(extended.clone(), 1, &[]).unwrap();
+    let mut forks = Vec::new();
+    let merged = history
+        .merge_projected(vec![wire.clone()], &[], &mut forks, &[(original, wire)])
+        .unwrap();
+    assert_eq!(merged, vec![extended]);
+    assert!(forks.is_empty());
 }
