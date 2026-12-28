@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const TAURI_CLI = "@tauri-apps/cli@2.13.1";
 export const BINARY = "mars-shell-tauri";
@@ -49,14 +49,7 @@ export function bundleConfig(platform: NodeJS.Platform, payload?: string) {
         [`${relative(tauri, payload).split(sep).join("/")}/`]: "workbench/",
       },
       windows: {
-        nsis: {
-          installMode: "currentUser",
-          installerHooks: "windows/hooks.nsh",
-        },
-        wix: {
-          fragmentPaths: ["windows/workbench-links.wxs"],
-          componentRefs: ["MarsWorkbenchLinks"],
-        },
+        nsis: { installMode: "currentUser" },
       },
     },
   };
@@ -68,7 +61,7 @@ export async function stageWindowsPayload(
   destination: string,
 ) {
   const source = resolve(workbench);
-  const links: { path: string }[] = JSON.parse(
+  const links: { path: string; target: string }[] = JSON.parse(
     await readFile(join(source, "junctions.json"), "utf8"),
   );
   const skipped = new Set(links.map((link) => join(source, link.path)));
@@ -78,13 +71,26 @@ export async function stageWindowsPayload(
     verbatimSymlinks: true,
     filter: (path) => !skipped.has(resolve(path)),
   });
-  // Installers drop empty directories, but each junction needs its parent.
-  for (const link of links) {
-    const parent = dirname(join(destination, link.path));
-    await mkdir(parent, { recursive: true });
-    if ((await readdir(parent)).length === 0)
-      await writeFile(join(parent, ".mars-junctions"), "");
+  // Make workspace modules ordinary installer-owned files. No elevated
+  // scripts or out-of-transaction junction changes on uninstall or rollback.
+  for (const { path, target } of links) {
+    for (const entry of [path, target]) {
+      const local = relative(destination, resolve(destination, entry));
+      if (
+        !local ||
+        isAbsolute(local) ||
+        local === ".." ||
+        local.startsWith(".." + sep)
+      )
+        throw new Error("Workspace link escapes the Windows payload.");
+    }
+    await cp(join(destination, target), join(destination, path), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
   }
+  await rm(join(destination, "junctions.json"));
+  await rm(join(destination, "windows-junctions.ts"));
   for (const name of await readdir(destination, { recursive: true }))
     if ((await lstat(join(destination, name))).isSymbolicLink())
       throw new Error(`Unlisted link in the Windows payload: ${name}`);
@@ -234,8 +240,8 @@ async function packageWindows(extra: string[]) {
     "--locked",
   ]);
   const workbench = join(release, "workbench");
-  smoke(workbench);
   await stageWindowsPayload(workbench, payload);
+  smoke(payload);
   tauriCli([
     "bundle",
     "--bundles",

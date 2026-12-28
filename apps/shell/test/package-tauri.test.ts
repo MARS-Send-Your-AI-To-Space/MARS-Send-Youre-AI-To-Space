@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import {
   copyFile,
   lstat,
@@ -61,37 +60,21 @@ async function windowsWorkbench(root: string) {
   return { workbench, link };
 }
 
-test("the Windows payload drops junctions and can recreate them once installed", () =>
+test("Windows packages workspace modules without installer-time junctions", () =>
   fixture(async (root) => {
     const { workbench, link } = await windowsWorkbench(root);
     const payload = join(root, "payload");
     await stageWindowsPayload(workbench, payload);
 
-    await expect(lstat(join(payload, link))).rejects.toThrow();
-    expect(
-      await Bun.file(join(payload, dirname(link), ".mars-junctions")).exists(),
-    ).toBe(true);
-    expect(await readFile(join(payload, "bun.exe"), "utf8")).toBe("bun");
-    // Staging must not disturb the build's own working copy.
-    expect((await lstat(join(workbench, link))).isSymbolicLink()).toBe(true);
-
-    const installed = join(root, "installed");
-    await stageWindowsPayload(workbench, installed);
-    const junctions = (...args: string[]) =>
-      execFileSync(process.execPath, [
-        "--no-env-file",
-        join(installed, "windows-junctions.ts"),
-        ...args,
-      ]);
-    junctions();
-    expect(await readFile(join(installed, link, "index.ts"), "utf8")).toBe(
+    expect((await lstat(join(payload, link))).isDirectory()).toBe(true);
+    expect(await readFile(join(payload, link, "index.ts"), "utf8")).toBe(
       "source",
     );
-    expect(await realpath(join(installed, link))).toBe(
-      join(installed, "packages", "contracts"),
-    );
-    junctions("--remove");
-    await expect(lstat(join(installed, link))).rejects.toThrow();
+    expect(await readFile(join(payload, "bun.exe"), "utf8")).toBe("bun");
+    expect((await lstat(join(workbench, link))).isSymbolicLink()).toBe(true);
+    await expect(
+      lstat(join(payload, "windows-junctions.ts")),
+    ).rejects.toThrow();
   }));
 
 test("the Windows payload rejects a link the installer would not recreate", () =>
@@ -118,20 +101,7 @@ test("Windows installers place the workbench where the executable looks for it",
     },
   });
   if (!("windows" in bundle)) throw new Error("Missing Windows bundle config.");
-  const { nsis, wix } = bundle.windows;
-  const hooks = await readFile(join(tauri, nsis.installerHooks), "utf8");
-  for (const hook of ["PREINSTALL", "POSTINSTALL", "PREUNINSTALL"])
-    expect(hooks).toContain(`!macro NSIS_HOOK_${hook}`);
-  expect(hooks).toContain("$INSTDIR\\workbench\\bun.exe");
-  expect(hooks).toContain("$INSTDIR\\workbench\\windows-junctions.ts");
-  const fragment = await readFile(
-    join(tauri, wix.fragmentPaths[0] ?? ""),
-    "utf8",
-  );
-  for (const component of wix.componentRefs)
-    expect(fragment).toContain(`<Component Id="${component}"`);
-  expect(fragment).toContain("[INSTALLDIR]workbench\\bun.exe");
-  expect(fragment).toContain("[INSTALLDIR]workbench\\windows-junctions.ts");
+  expect(bundle.windows).toEqual({ nsis: { installMode: "currentUser" } });
   expect(() => bundleConfig("win32")).toThrow("payload");
 });
 
