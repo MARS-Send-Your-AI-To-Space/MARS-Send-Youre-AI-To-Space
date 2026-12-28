@@ -292,6 +292,11 @@ fn service_command(channel: &str, app: &tauri::AppHandle, project: &Project) -> 
             .join("apps/shell/src-tauri/service-bridge.ts")
     };
     let mut command = Command::new(bun);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     command
         .arg("--no-env-file")
         .arg(service)

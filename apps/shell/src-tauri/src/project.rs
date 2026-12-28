@@ -118,6 +118,10 @@ impl Project {
         } else {
             profile.private_subdir(&Path::new("projects").join(workspace_id(&source)))?
         };
+        // Bun realpath strips verbatim prefixes. Both the connection ACL and
+        // extension trust store require canonical, identical paths.
+        #[cfg(windows)]
+        let state = dunce::simplified(&state).to_owned();
         Ok(Self {
             source,
             state,
@@ -332,6 +336,10 @@ mod tests {
         assert!(!opened.demo);
         assert_ne!(opened.id(), demo.id());
         assert_ne!(opened.state, demo.state);
+        #[cfg(windows)]
+        for project in [&demo, &opened] {
+            assert_eq!(project.state, dunce::canonicalize(&project.state).unwrap());
+        }
         opened.persist(&profile).unwrap();
         assert_eq!(Project::initial(&profile).unwrap(), opened);
         demo.persist(&profile).unwrap();

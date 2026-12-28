@@ -41,6 +41,10 @@ Bot-created tasks carry durable bot ownership, folder, model, and skill metadata
 
 Fork PR #26’s viewer is ported onto the canonical Gen UI parser and desktop layout. Completed reply fences open a read-only Markdown, JSON, or code pane; verified task files use the same preview. JSON preserves literals and duplicate keys, and only bounded plain-text clipboard writes are exposed. See [Shell](documentation/SHELL.md).
 
+## Desktop: Rust shell packaging for Linux and Windows
+
+`bun run --cwd apps/shell package:tauri:linux` builds a `.deb` and AppImage, and `package:tauri:windows` builds NSIS and MSI installers, each carrying Bun and the workbench (`documentation/SHELL.md`). Unsigned and unpublished; CI does not build them. Linux was verified on Ubuntu 22.04, including deb upgrade and rollback. The Windows installers have not been built or run on Windows. Both Tauri and Electron Windows installers use the product name `MARS`, so settle side-by-side installation before releasing either.
+
 ## Milestone 1: verified patch through VS Code (branch `devin/1794199219-m1-verified-patch`, base `09d8a01`)
 
 Gate: one bug report → one verified, exportable patch. State: **deterministic path implemented and offline-tested; real-model and real-editor acceptance BLOCKED** (no model credentials, no Ollama, no VS Code binary on the build VM).

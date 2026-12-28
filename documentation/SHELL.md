@@ -137,6 +137,33 @@ This builds and verifies an ad-hoc signed `apps/shell/src-tauri/target/<host-tri
 
 To check portability, copy the app with Finder or `ditto` outside the checkout, run `codesign --verify --deep --strict` on the copy, then double-click it in Finder. Check the icon and **Settings → Workspace → Local execution → Connected**.
 
+### Rust shell on Linux
+
+On Ubuntu 22.04 or later with stable Rust and the pinned Bun on PATH, install the build libraries and run from the repository root:
+
+```sh
+sudo apt-get install -y build-essential pkg-config curl wget file libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev xdg-utils
+bun install --frozen-lockfile --ignore-scripts
+bun run --cwd apps/shell package:tauri:linux
+```
+
+This writes `MARS_<version>_<arch>.deb` and `MARS_<version>_<arch>.AppImage` under `apps/shell/src-tauri/target/release/bundle/` and smoke-tests the workbench extracted from each. Both carry Bun and the workbench. The deb installs the app and workbench in `/usr/lib/MARS` with `/usr/bin/mars-shell-tauri` pointing at it. The first AppImage build downloads Tauri's AppImage tools.
+
+The packages need the glibc of the build host or newer, so build on the oldest distribution you support. The AppImage expects the host's graphics libraries (`libgbm1`, `libegl1`, `libgles2`), which desktop installs already have. Saved API keys need a Secret Service keyring such as GNOME Keyring; without one they last until MARS quits.
+
+Only native release builds are supported. Pass Tauri configuration with `--config`, for example `package:tauri:linux --config '{"version":"0.0.6"}'`. Each run clears `target/release/bundle`.
+
+### Rust shell on Windows
+
+With the Microsoft C++ build tools, WebView2, stable Rust and the pinned Bun on PATH:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run --cwd apps/shell package:tauri:windows
+```
+
+This builds unsigned per-user NSIS and per-machine MSI installers. Bun and the workbench are installed in `workbench\` beside the executable. The build expands workspace junctions to normal files, so installation and rollback need no custom scripts. NSIS registers MARS Rust and MSI registers MARS Rust Machine, separate from Electron (MARS). Keep the default installation paths. As on Linux, only native release builds are supported.
+
 ## Run from source
 
 Headless unit, security/CSP, static-scan, interactive-flow, and Electron/Xvfb checks (part of `bun run check`; the Electron/Xvfb test runs when Electron and `xvfb-run` are installed, and CI installs both, makes `chrome-sandbox` a setuid-root helper so the sandbox starts under Ubuntu 24.04's user-namespace restriction, and sets `MARS_REQUIRE_ELECTRON_XVFB=1` so a missing binary fails instead of skipping):
