@@ -73,7 +73,9 @@ pixels including window manager decorations; resize time is included.
 Linux cold launches attempt a non-interactive filesystem cache drop with
 `sudo -n`. If unavailable (for example, in a container), the benchmark
 continues and records the failure for each affected launch in both reports;
-these samples are restarts, not cache-cold measurements.
+these samples are restarts, not cache-cold measurements. They remain in the
+launch table but not the cold summary. The cold gate is unavailable if any
+cache drop failed, since the two arms no longer have complete pairs.
 
 Linux memory uses the app's process ancestry and launch session. RSS, PSS
 (proportional set size), and private clean plus dirty are read from

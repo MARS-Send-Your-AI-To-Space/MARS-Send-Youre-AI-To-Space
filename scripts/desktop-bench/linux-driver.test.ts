@@ -278,6 +278,22 @@ test("waits for a viewable window at confirmed outer dimensions and times out if
   );
 });
 
+test("failed cache drops cannot skew the cold median or pass a paired gate", () => {
+  const memory = { physicalBytes: 1, rssBytes: 1 };
+  const cold = { phase: "cold", idle: memory, chat: memory } as const;
+  const report = makeReport(
+    [
+      { ...cold, app: "electron", startupMs: 100, cacheDropSucceeded: true },
+      { ...cold, app: "tauri", startupMs: 80, cacheDropSucceeded: true },
+      { ...cold, app: "tauri", startupMs: 10, cacheDropSucceeded: false },
+    ],
+    options,
+    { mode: "fixture" },
+  );
+  expect(report.tauri.cold?.median).toBe(80);
+  expect(report.gate.cold.passed).toBeNull();
+});
+
 test("renders every launch including slow outliers and Linux memory details", async () => {
   const { runtime } = simulation({ dropFails: true });
   const run = await measureLinuxRun(
