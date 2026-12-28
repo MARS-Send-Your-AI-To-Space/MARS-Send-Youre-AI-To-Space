@@ -20,6 +20,7 @@ import {
   VerificationViewSchema,
   type WorkspaceRef,
 } from "@mars/contracts";
+import { ExecutionRuntimeLoadError } from "@mars/execution/preflight";
 import { z } from "zod";
 import {
   type ActivityEvent,
@@ -221,6 +222,7 @@ export type RpcErrorCode =
   | "conflict"
   | "patch_round_trip_failed"
   | "unavailable"
+  | "runtime_unavailable"
   | "model_unavailable"
   | "too_large"
   | "internal_error";
@@ -244,6 +246,11 @@ const errors: Record<RpcErrorCode, { status: number; message: string }> = {
     message: "The patch could not be reconstructed from the task baseline.",
   },
   unavailable: { status: 503, message: "Workbench execution is unavailable." },
+  runtime_unavailable: {
+    status: 503,
+    message:
+      "Could not load the execution runtime. Retry the task. If this persists, restart the workbench.",
+  },
   model_unavailable: {
     status: 503,
     message:
@@ -327,6 +334,7 @@ function responseError(code: RpcErrorCode): Response {
 
 function errorCode(error: unknown): RpcErrorCode {
   if (error instanceof WorkbenchError) return error.code;
+  if (error instanceof ExecutionRuntimeLoadError) return "runtime_unavailable";
   if (error instanceof Error && "code" in error) {
     switch (error.code) {
       case "stale_revision":
