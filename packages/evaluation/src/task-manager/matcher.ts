@@ -325,6 +325,8 @@ export function matchEvaluationTasksForSkill(
   options: SkillTaskMatchOptions = {},
 ): SkillEvaluationSelection {
   const splits: EvalTaskSplit[] = [...(options.splits ?? ["validation"])];
+  if (splits.includes("development"))
+    throw new RangeError("Skill evaluation requires held-out splits.");
   const allowedSplits = new Set<EvalTaskSplit>(splits);
   const minTasks = options.min_tasks ?? GATE_POLICY.min_trials;
   const maxTasks = options.max_tasks ?? Math.max(20, minTasks);

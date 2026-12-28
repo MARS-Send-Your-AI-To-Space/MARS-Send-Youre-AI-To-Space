@@ -127,6 +127,14 @@ export async function runBenchTasks(
   }
 
   if (subcommand === "match") {
+    if (
+      values.split !== undefined &&
+      values.split !== "validation" &&
+      values.split !== "final"
+    )
+      throw new CliUsageError(
+        "--split must be 'validation' or 'final' for matching.",
+      );
     if (!values.skill) {
       throw new CliUsageError(
         "mars bench tasks match requires --skill SKILL.md.",
@@ -149,9 +157,7 @@ export async function runBenchTasks(
           .map((task) => task.request),
       },
       {
-        splits: values.split
-          ? [values.split as "development" | "validation" | "final"]
-          : ["validation"],
+        splits: [values.split ?? "validation"],
         ...(values["min-tasks"]
           ? { min_tasks: Number(values["min-tasks"]) }
           : {}),
