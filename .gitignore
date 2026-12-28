@@ -5,6 +5,8 @@ node_modules/
 !.env.example
 coverage/
 dist/
+/apps/shell/src-tauri/gen/schemas/
+/apps/shell/src-tauri/target/
 *.log
 .venv/
 __pycache__/
