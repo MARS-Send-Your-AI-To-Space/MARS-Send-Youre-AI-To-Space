@@ -2,6 +2,7 @@ import { createTaskStore } from "@mars/tasks";
 import { createResearchService, type ResearchWorker } from "../index";
 
 interface FixtureInput {
+  now: number;
   tasksRoot: string;
   researchRoot: string;
 }
@@ -22,7 +23,7 @@ const worker: ResearchWorker = {
   async run(input, context) {
     runCount += 1;
     const url = `https://evidence.example/${input.request_id}`;
-    const retrievedAt = new Date().toISOString();
+    const retrievedAt = new Date(fixture.now).toISOString();
     const evidence = await context.captureEvidence({
       url,
       retrieved_at: retrievedAt,
@@ -72,6 +73,7 @@ const worker: ResearchWorker = {
 };
 
 service = await createResearchService({
+  now: () => fixture.now,
   rootDir: fixture.researchRoot,
   tasks,
   artifacts: tasks.artifacts,

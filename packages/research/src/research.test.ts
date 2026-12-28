@@ -257,7 +257,6 @@ async function setup(
     artifacts: tasks.artifacts,
     worker: options.worker ?? publishingWorker(now),
     autoStart: true,
-    leaseMs: 150,
     pollMs: 10,
     retryBackoffMs: 0,
     now,
@@ -463,7 +462,6 @@ describe("@mars/research durable control plane", () => {
       tasks: env.tasks,
       artifacts: env.tasks.artifacts,
       worker,
-      leaseMs: 150,
       pollMs: 10,
       now,
     });
@@ -611,7 +609,6 @@ describe("@mars/research durable control plane", () => {
       tasks: env.tasks,
       artifacts: env.tasks.artifacts,
       worker: readerWorker,
-      leaseMs: 150,
       pollMs: 10,
       now: env.now,
     });
@@ -698,7 +695,6 @@ describe("@mars/research durable control plane", () => {
       tasks: env.tasks,
       artifacts,
       worker,
-      leaseMs: 150,
       pollMs: 10,
       now: env.now,
     });
@@ -1418,6 +1414,7 @@ describe("@mars/research durable control plane", () => {
   });
 
   test("enforces local concurrency and per-scope backpressure", async () => {
+    const admitted = Promise.withResolvers<void>();
     let running = 0;
     let maxRunning = 0;
     const now = Date.now;
@@ -1427,7 +1424,8 @@ describe("@mars/research durable control plane", () => {
       async run(input, workerContext) {
         running += 1;
         maxRunning = Math.max(maxRunning, running);
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        if (running === 2) admitted.resolve();
+        await admitted.promise;
         const evidence = await capture(workerContext, now, input.request_id);
         await workerContext.publish(
           proposal(evidence.ref, evidence.url, evidence.retrievedAt),
@@ -2061,6 +2059,7 @@ describe("@mars/research durable control plane", () => {
     const env = await setup({
       worker,
       service: {
+        autoStart: false,
         events: { appendEvent: async () => undefined },
         onInternalError: (where, error) => {
           reports.push({ where, error });
@@ -2071,6 +2070,7 @@ describe("@mars/research durable control plane", () => {
     const db = new Database(path.join(env.researchRoot, "research.sqlite"));
     try {
       const id = await request(env.service, now, "post-run-flush");
+      await env.service.pump();
       await waitFor(() =>
         reports.some((report) => report.where === "flush_events"),
       );
@@ -2182,7 +2182,6 @@ describe("@mars/research durable control plane", () => {
       tasks: interrupted.tasks,
       artifacts: interrupted.tasks.artifacts,
       worker: publishingWorker(interrupted.now),
-      leaseMs: 150,
       pollMs: 10,
       now: interrupted.now,
     });
@@ -3069,7 +3068,9 @@ describe("@mars/research durable control plane", () => {
   });
 
   test("propagates cancellation, staleness, and deadline expiry across Bun processes", async () => {
+    let now = Date.now();
     const env = await setup({
+      now: () => now,
       service: { autoStart: false, leaseMs: 150, pollMs: 10 },
     });
     const childPath = path.join(
@@ -3082,6 +3083,7 @@ describe("@mars/research durable control plane", () => {
         process.execPath,
         childPath,
         JSON.stringify({
+          now,
           tasksRoot: env.taskRoot,
           researchRoot: env.researchRoot,
         }),
@@ -3131,7 +3133,7 @@ describe("@mars/research durable control plane", () => {
     ).toBe("stale");
     expect((await nextOutput("late-write", staleId)).code).toBe("cancelled");
 
-    const deadline = Date.now() + 500;
+    const deadline = now + 500;
     const deadlineId = await request(env.service, env.now, "cross-deadline", {
       deadline: new Date(deadline).toISOString(),
       budget: {
@@ -3140,9 +3142,8 @@ describe("@mars/research durable control plane", () => {
       },
     });
     await nextOutput("ready", deadlineId);
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    // Only the parent reaches the deadline. The child must observe durable expiry.
+    now = deadline;
     await env.service.pump();
     expect((await env.service.inspect(context(), deadlineId)).status).toBe(
       "expired",

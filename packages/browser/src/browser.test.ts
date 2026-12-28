@@ -287,12 +287,14 @@ test("the shared ledger refuses a job that would overrun the task beside other s
 });
 
 test("one task slot stays free for the foreground run; queued jobs wait for a slot", async () => {
+  const now = Date.now();
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const started: string[] = [];
   const { service, tasks } = await setup({
+    service: { autoStart: false, now: () => now },
     task: makeTask({ max_concurrency: 2 }),
     run: async (input, context) => {
       started.push(input.request_id);
@@ -302,25 +304,29 @@ test("one task slot stays free for the foreground run; queued jobs wait for a sl
   });
   const a = await service.submit(ctx("a"), request());
   const b = await service.submit(ctx("b"), request());
-  await Bun.sleep(100);
+  await service.pump();
   expect(started).toEqual([a.request_id]);
   expect((await service.inspect(ctx("b"), b.request_id)).status).toBe("queued");
   // Another spender cannot take a slot either: the only background slot is in use.
   expect(
     await tasks.acquireSlot!(ctx(), "task-1", "other", {
-      now: Date.now(),
-      expiresAt: Date.now() + 1_000,
+      now,
+      expiresAt: now + 1_000,
     }),
   ).toBe(false);
   release();
+  expect((await settled(service, a.request_id, ctx("a"))).status).toBe(
+    "completed",
+  );
+  await service.pump();
   expect((await settled(service, b.request_id, ctx("b"))).status).toBe(
     "completed",
   );
   expect(started).toEqual([a.request_id, b.request_id]);
   expect(
     await tasks.acquireSlot!(ctx(), "task-1", "other", {
-      now: Date.now(),
-      expiresAt: Date.now() + 1_000,
+      now,
+      expiresAt: now + 1_000,
     }),
   ).toBe(true);
 });
@@ -519,7 +525,9 @@ test("reported usage over the job budget fails the job and aborts the worker", a
 
 test("sessions are shared only between jobs of the same task with the same key", async () => {
   const seen: (string | null)[] = [];
+  const now = Date.now();
   const { service } = await setup({
+    service: { now: () => now },
     run: async (input, context) => {
       const state = await context.loadSession();
       seen.push(state ? new TextDecoder().decode(state) : null);

@@ -1016,16 +1016,21 @@ describe("evaluate bounds", () => {
   test("cancel during a stalled validation call returns promptly as cancelled", async () => {
     const root = await newRoot();
     const artifacts = createMemoryArtifactStore();
+    const scoring = Promise.withResolvers<void>();
     let calls = 0;
     const signals: (AbortSignal | undefined)[] = [];
     const backend: PromptScoringBackend = {
       async score(_context, _request, options) {
         calls += 1;
         signals.push(options?.signal);
+        scoring.resolve();
         return new Promise<never>(() => undefined);
       },
     };
+    const now = Date.now();
     const service = createOptimizationService({
+      // The real scoring timer should expire, not the preceding candidate read.
+      now: () => now,
       rootDir: root,
       backend,
       backendId: "stalled",
@@ -1058,7 +1063,7 @@ describe("evaluate bounds", () => {
         budget,
       }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await scoring.promise;
     const began = Date.now();
     await service.cancel(context, job.job_id);
     expect(Date.now() - began).toBeLessThan(2000);
@@ -1163,18 +1168,16 @@ describe("evaluate bounds", () => {
   test("cancel reports a cancellation that cannot be written", async () => {
     const root = await newRoot();
     const artifacts = createMemoryArtifactStore();
-    let jobsDir = "";
+    const scoring = Promise.withResolvers<AbortSignal>();
     const backend: PromptScoringBackend = {
       async score(_context, _request, options) {
-        const [scope] = await readdir(root);
-        jobsDir = path.join(root, scope ?? "", "jobs");
+        const signal = options?.signal;
+        if (!signal) throw new Error("Expected cancellation signal");
         return new Promise<never>((_resolve, reject) => {
-          options?.signal?.addEventListener("abort", () => {
-            chmod(jobsDir, 0o500).then(
-              () => reject(new Error("aborted")),
-              reject,
-            );
+          signal.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
           });
+          scoring.resolve(signal);
         });
       },
     };
@@ -1211,15 +1214,20 @@ describe("evaluate bounds", () => {
         budget,
       }),
     );
+    const signal = await scoring.promise;
+    const [scope] = await readdir(root);
+    const jobsDir = path.join(root, scope ?? "", "jobs");
     try {
-      while (!jobsDir) await new Promise((resolve) => setTimeout(resolve, 5));
+      // Cancellation writes immediately, without waiting for the backend to settle.
+      await chmod(jobsDir, 0o500);
       const error = await service
         .cancel(context, job.job_id)
         .catch((caught: unknown) => caught);
+      expect(signal.aborted).toBe(true);
       expect(error).toBeInstanceOf(AggregateError);
       expect((error as AggregateError).message).toContain(job.job_id);
     } finally {
-      if (jobsDir) await chmod(jobsDir, 0o700);
+      await chmod(jobsDir, 0o700);
     }
   });
 
