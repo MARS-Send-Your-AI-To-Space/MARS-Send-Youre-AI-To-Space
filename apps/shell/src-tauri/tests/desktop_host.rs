@@ -142,6 +142,27 @@ fn message(text: &str) -> Message {
 }
 
 #[test]
+fn oversized_merge_rolls_back_without_losing_local_chats() {
+    let base = tempdir().unwrap();
+    let profile = TauriProfileConfig::new(base.path(), None, None)
+        .create()
+        .unwrap();
+    let workspace = "b".repeat(64);
+    let history = History::new(&profile, &workspace).unwrap();
+    let chat = || Chat {
+        id: Uuid::new_v4().to_string(),
+        title: "fixture".into(),
+        messages: vec![message("hello")],
+    };
+    let before = history.commit_turn(chat(), 0, &[]).unwrap();
+    assert_eq!(
+        history.merge_cloud((0..50).map(|_| chat()).collect(), &[]),
+        Err(HistoryError::Invalid)
+    );
+    assert_eq!(history.list(&[]).unwrap(), before);
+}
+
+#[test]
 fn history_refuses_corruption_and_linked_electron_files() {
     let base = tempdir().unwrap();
     let electron = base.path().join("Electron");

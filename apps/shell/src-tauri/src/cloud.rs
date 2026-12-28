@@ -322,7 +322,10 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         } else {
             serde_json::from_value(row["payload"]["chats"].clone()).ok()?
         };
-        let chats = history.merge_cloud(incoming, &known).ok()?;
+        let chats = match history.merge_cloud(incoming, &known) {
+            Ok(chats) => chats,
+            Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
+        };
         tasks = row["payload"]["tasks"]
             .as_array()
             .map_or_else(|| json!([]), |tasks| json!(tasks));

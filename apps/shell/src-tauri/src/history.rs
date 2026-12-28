@@ -299,10 +299,12 @@ impl<'a> History<'a> {
             )?;
         }
         tx.execute("DELETE FROM chat_masks WHERE rowid NOT IN (SELECT rowid FROM chat_masks ORDER BY rowid DESC LIMIT ?1)", [CLOUD_LIMIT])?;
-        trim(&tx, LOCAL_LIMIT)?;
+        let count: usize = tx.query_row("SELECT count(*) FROM chats", [], |row| row.get(0))?;
+        if count > CLOUD_LIMIT {
+            return Err(HistoryError::Invalid);
+        }
         let merged = read(&tx, known)?
             .into_iter()
-            .take(CLOUD_LIMIT)
             .map(|session| session.chat)
             .collect();
         tx.commit()?;
