@@ -39,7 +39,7 @@ impl AccountState {
         !self.startup.load(Ordering::Acquire)
     }
 
-    fn current(&self) -> Option<String> {
+    pub(crate) fn current(&self) -> Option<String> {
         self.current.lock().ok()?.clone()
     }
 }
