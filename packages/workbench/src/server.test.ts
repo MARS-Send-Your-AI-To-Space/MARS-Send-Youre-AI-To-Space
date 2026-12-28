@@ -1084,12 +1084,12 @@ test("skill RPC methods are validated and answer unavailable without a skill sto
     },
     async skillProposals(_, params) {
       seen.push(["list", params]);
-      return [proposal];
+      return [{ ...proposal, task_id: "linked" }];
     },
     async acceptSkillProposal(_, params) {
       seen.push(["accept", params]);
       return params.proposal_id === "p1"
-        ? { ...proposal, status: "accepted" }
+        ? { ...proposal, task_id: "linked", status: "accepted" }
         : proposal;
     },
     async rejectSkillProposal(_, params) {
@@ -1115,8 +1115,8 @@ test("skill RPC methods are validated and answer unavailable without a skill sto
         proposal_id: "p1",
         without_gate_reason: "no model key",
       })
-    ).body.result.status,
-  ).toBe("accepted");
+    ).body.result,
+  ).toEqual({ ...proposal, status: "accepted" });
   expect(
     (await call("skills.proposals.reject", { proposal_id: "p1", reason: "no" }))
       .body.result.reason,
