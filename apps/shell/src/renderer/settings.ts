@@ -4,7 +4,32 @@ import type {
   ProviderKeySummary,
   ProviderKind,
 } from "../shared/desktop-model";
+import {
+  DARK_SCHEME,
+  DESKTOP_STORAGE,
+  desktopTheme,
+  parseDesktopData,
+} from "./desktop-store";
 import { settingsActions } from "./settings-actions";
+
+const scheme = window.matchMedia(DARK_SCHEME);
+function applyTheme() {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(DESKTOP_STORAGE);
+  } catch {
+    // Keep model connections usable when storage is unavailable.
+  }
+  document.documentElement.setAttribute(
+    "data-theme",
+    desktopTheme(parseDesktopData(raw), scheme.matches),
+  );
+}
+applyTheme();
+scheme.addEventListener("change", applyTheme);
+window.addEventListener("storage", (event) => {
+  if (event.key === DESKTOP_STORAGE || event.key === null) applyTheme();
+});
 
 const settings = (
   globalThis as typeof globalThis & {
