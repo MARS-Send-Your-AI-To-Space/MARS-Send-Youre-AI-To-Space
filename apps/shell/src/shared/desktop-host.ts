@@ -64,6 +64,7 @@ export type DesktopHostSettingsApi = Required<DesktopModelSettings>;
 
 export interface DesktopHostLoginApi {
   readonly enrolling: boolean;
+  readonly singleAccount?: boolean;
   submit(
     action: "create" | "login",
     name: string,

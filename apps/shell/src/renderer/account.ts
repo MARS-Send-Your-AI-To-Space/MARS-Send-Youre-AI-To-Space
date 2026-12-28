@@ -33,7 +33,7 @@ function update() {
       "Choose a password with at least 12 characters."
     : "Open your workspace on this device.";
   submit.textContent = title;
-  toggle.hidden = login.enrolling;
+  toggle.hidden = login.enrolling || login.singleAccount === true;
   toggle.textContent = creating ? "Back to sign in" : "Create another account";
   password.autocomplete = creating ? "new-password" : "current-password";
   password.minLength = creating ? 12 : 1;

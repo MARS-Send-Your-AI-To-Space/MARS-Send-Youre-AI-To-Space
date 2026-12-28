@@ -44,6 +44,7 @@
   if (location.pathname === "/account.html") {
     expose("marsLogin", {
       enrolling: window.__MARS_ENROLLING__ === true,
+      singleAccount: true,
       submit: (action, name, password) =>
         invoke("login_submit", { action, name, password }),
     });

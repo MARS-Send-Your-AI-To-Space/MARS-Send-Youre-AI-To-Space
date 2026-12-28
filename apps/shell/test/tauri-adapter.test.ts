@@ -142,6 +142,7 @@ test("Tauri exposes only the window's contract, preserves cloud null and scopes 
     { payload: { key: null, providerId: "openrouter" } },
   ]);
   const login = webview("/account.html");
+  expect(login.window.marsLogin.singleAccount).toBe(true);
   expect(login.window.marsModelSettings).toBeUndefined();
   expect(login.window.marsAssistant).toBeUndefined();
   expect(await login.window.marsLogin.submit("login", "user", "")).toBeNull();
