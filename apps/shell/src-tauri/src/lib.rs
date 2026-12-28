@@ -176,10 +176,11 @@ pub fn run() {
 }
 
 fn start_workbench(app: &tauri::AppHandle, project: &project::Project) -> Result<(), ()> {
-    // Serialize publication with shutdown, including a close during startup.
+    // Keychain prompts must not hold the lock needed by shutdown.
+    let spec = project::prepare(app, project)?;
     let slot = app.state::<ManagedWorkbench>();
     let mut slot = slot.lock().map_err(|_| ())?;
-    *slot = Some(project::start(app, project)?);
+    *slot = Some(project::start_prepared(app, project, spec)?);
     Ok(())
 }
 

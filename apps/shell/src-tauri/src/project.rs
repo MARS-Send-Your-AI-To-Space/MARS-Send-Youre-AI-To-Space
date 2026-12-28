@@ -221,7 +221,11 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
     Ok(())
 }
 
-pub(crate) fn start(app: &AppHandle, project: &Project) -> Result<WorkbenchSupervisor, ()> {
+fn start(app: &AppHandle, project: &Project) -> Result<WorkbenchSupervisor, ()> {
+    start_prepared(app, project, prepare(app, project)?)
+}
+
+pub(crate) fn prepare(app: &AppHandle, project: &Project) -> Result<WorkbenchSpec, ()> {
     let host = app.state::<DesktopHost>();
     if host.closing.load(Ordering::Acquire) {
         return Err(());
@@ -254,6 +258,18 @@ pub(crate) fn start(app: &AppHandle, project: &Project) -> Result<WorkbenchSuper
         json!({"id":p.id,"kind":serialized["kind"],"baseUrl":p.base_url,"apiKeyEnv":p.env_var,"defaultModel":p.default_model})
     }).collect::<Vec<_>>()));
     spec.init = Some(Value::Object(init));
+    Ok(spec)
+}
+
+pub(crate) fn start_prepared(
+    app: &AppHandle,
+    project: &Project,
+    spec: WorkbenchSpec,
+) -> Result<WorkbenchSupervisor, ()> {
+    let host = app.state::<DesktopHost>();
+    if host.closing.load(Ordering::Acquire) {
+        return Err(());
+    }
     let running = WorkbenchSupervisor::start_until(spec, || host.closing.load(Ordering::Acquire))
         .map_err(|_| ())?;
     let handle = app.clone();
