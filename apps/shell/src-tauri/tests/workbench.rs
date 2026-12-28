@@ -18,6 +18,7 @@ const WAIT_FOR_EOF: &str = r#"
 
 fn spec(script: &str) -> WorkbenchSpec {
     let mut spec = WorkbenchSpec::bun(env::current_dir().unwrap());
+    spec.program = "bun".into();
     spec.args = ["--no-env-file", "-e", script].map(Into::into).to_vec();
     spec.ready_timeout = Duration::from_secs(5);
     spec.shutdown_timeout = Duration::from_secs(2);

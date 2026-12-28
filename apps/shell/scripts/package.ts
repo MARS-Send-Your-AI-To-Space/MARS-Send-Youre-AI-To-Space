@@ -355,6 +355,14 @@ try {
     console.log(
       "Installed workbench responded to RPC and passed its runtime probes.",
     );
+  } else if (process.argv[2] === "--stage-tauri" && process.argv[3]) {
+    const destination = resolve(process.argv[3], "workbench");
+    await stageWorkbench(stage, stage);
+    const runtime = join(stage, "workbench");
+    if (process.platform !== "win32")
+      await stagePackagedNativeAddons(runtime, stage);
+    await rm(destination, { recursive: true, force: true });
+    await cp(runtime, destination, { recursive: true, verbatimSymlinks: true });
   } else {
     await (process.platform === "darwin"
       ? packageMac(stage)

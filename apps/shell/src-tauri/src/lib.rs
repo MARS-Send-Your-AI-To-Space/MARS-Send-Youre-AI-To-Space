@@ -28,8 +28,8 @@ pub fn run() {
             let webview_data = profile.private_subdir(Path::new("webview"))?;
             let source = profile.private_subdir(Path::new("demo-project"))?;
             let state = profile.workbench_dir()?;
-            let resources = app.path().resource_dir()?.join("workbench");
-            let resources = if cfg!(debug_assertions)
+            let resources = std::env::current_exe()?.with_file_name("workbench");
+            let resources = if cfg!(all(debug_assertions, not(feature = "custom-protocol")))
                 && !resources
                     .join("apps/shell/src/runtime/workbench.ts")
                     .is_file()

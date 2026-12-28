@@ -31,7 +31,10 @@ impl WorkbenchSpec {
         let bun = if cfg!(windows) { "bun.exe" } else { "bun" };
         let bundled = resources.join(bun);
         Self {
-            program: if bundled.is_file() {
+            program: if bundled.is_file()
+                || !cfg!(debug_assertions)
+                || cfg!(feature = "custom-protocol")
+            {
                 bundled
             } else {
                 bun.into()
