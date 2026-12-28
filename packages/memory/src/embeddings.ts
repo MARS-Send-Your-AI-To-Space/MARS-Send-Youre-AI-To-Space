@@ -219,11 +219,51 @@ export function createNeuralEmbeddingProvider({
 
 export function createDefaultEmbeddingProvider(): ResilientEmbeddingProvider {
   const bundled = join(import.meta.dir, "../models");
+  const packaged = existsSync(bundled);
+  const neural = createNeuralEmbeddingProvider({
+    localFilesOnly: true,
+    ...(packaged ? { cacheDir: bundled } : {}),
+  });
+  if (packaged) {
+    // Process exit releases the native ONNX allocator as well as JS state.
+    neural.embed = async (texts) => {
+      if (!texts.length) return [];
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--no-env-file",
+          join(import.meta.dir, "embed-batch.ts"),
+        ],
+        {
+          stdin: new Blob([JSON.stringify(texts)]),
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      const timer = setTimeout(() => child.kill(), 30_000);
+      try {
+        const [code, data] = await Promise.all([
+          child.exited,
+          new Response(child.stdout).arrayBuffer(),
+        ]);
+        if (code || data.byteLength !== texts.length * neural.dimensions * 4)
+          throw new Error("Offline embedding failed");
+        return texts.map(
+          (_, i) =>
+            new Float32Array(
+              data,
+              i * neural.dimensions * 4,
+              neural.dimensions,
+            ),
+        );
+      } finally {
+        clearTimeout(timer);
+        if (child.exitCode === null) child.kill();
+      }
+    };
+  }
   return createResilientEmbeddingProvider(
-    createNeuralEmbeddingProvider({
-      localFilesOnly: true,
-      ...(existsSync(bundled) ? { cacheDir: bundled } : {}),
-    }),
+    neural,
     createLocalEmbeddingProvider(),
   );
 }

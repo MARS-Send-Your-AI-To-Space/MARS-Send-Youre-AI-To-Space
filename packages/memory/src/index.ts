@@ -887,6 +887,13 @@ export class DurableMemoryStore
       provider,
       pending.map(({ entry }) => entry.fact),
     );
+    return this.cacheVectors(provider, pending, vectors);
+  }
+  private cacheVectors(
+    provider: EmbeddingProvider,
+    pending: { entry: MemoryEntry; hash: string }[],
+    vectors: Float32Array[],
+  ) {
     return this.write(() => {
       const put = this.db.query(
         `INSERT INTO memory_embeddings(entry_id,model_id,content_hash,dimensions,vector,updated_at) VALUES(?,?,?,?,?,?)
@@ -1018,6 +1025,12 @@ export class DurableMemoryStore
       for (const [i, candidate] of missing.entries())
         candidate.vector = vectors[i];
       this.context(ctx);
+      if (settings.cacheEmbeddings && missing.length)
+        await this.cacheVectors(
+          provider,
+          missing.map(({ entry }) => ({ entry, hash: sha256(entry.fact) })),
+          vectors,
+        );
       const live = this.transaction(() =>
         this.revision(ctx) === revision
           ? candidates

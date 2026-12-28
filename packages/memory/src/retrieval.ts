@@ -12,6 +12,7 @@ export interface RetrievalScores {
 }
 
 export interface RetrievalOptions {
+  cacheEmbeddings?: boolean;
   limit?: number;
   maxChars?: number;
   maxTokens?: number;
@@ -44,6 +45,7 @@ export interface RetrievalResult {
 const nonnegative = z.number().finite().nonnegative();
 const count = nonnegative.int().max(Number.MAX_SAFE_INTEGER);
 export const retrievalOptionsSchema = z.object({
+  cacheEmbeddings: z.boolean().default(false),
   limit: count.default(10),
   maxChars: count.optional(),
   maxTokens: count.optional(),

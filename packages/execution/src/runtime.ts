@@ -953,6 +953,8 @@ function historyEntry(entry: ReturnType<SessionManager["getEntries"]>[number]) {
   return { type, id, parentId, timestamp, message: { role, content } };
 }
 
+export const loadAgentSdk = () => import("@oh-my-pi/pi-coding-agent");
+
 export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const {
     AuthStorage,
@@ -960,7 +962,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ModelRegistry,
     SessionManager,
     Settings,
-  } = await import("@oh-my-pi/pi-coding-agent");
+  } = await loadAgentSdk();
   const task = TaskSchema.parse(options.task);
   const readSummary = ReadSummaryOptionsSchema.parse(options.readSummary ?? {});
   const systemPrompt = resolveSystemPrompt(options.systemPromptOverride);

@@ -2816,6 +2816,14 @@ export async function createWorkbenchHost(
           query,
           prompt.instruction,
           prompt.remainingCapacity,
+          options.runtimeFactory
+            ? undefined
+            : () => {
+                // Load the SDK during inference, without opening a session or sending a prompt.
+                void loadExecutionRuntime()
+                  .then((runtime) => runtime.loadAgentSdk())
+                  .catch(() => {});
+              },
         );
       } catch {
         throw new WorkbenchError("unavailable");

@@ -1400,15 +1400,18 @@ test("launch prioritizes a paraphrased fact beyond the snapshot cutoff", async (
   const f = await fixture();
   const target = "JWT access tokens expire after fifteen minutes.";
   const input = task();
-  input.request = "How long until I have to log back in?";
+  input.request = "/login";
+  const prompt = "How long until I have to log back in?";
+  const batches: number[] = [];
   const memory = createMemoryStore({
     rootDir: join(f.root, "memory"),
     embedder: {
       modelId: "fixture",
       dimensions: 2,
       async embed(texts) {
+        batches.push(texts.length);
         return texts.map((text) =>
-          text === target || text === input.request
+          text === target || text === prompt
             ? Float32Array.of(1, 0)
             : Float32Array.of(0, 1),
         );
@@ -1435,7 +1438,31 @@ test("launch prioritizes a paraphrased fact beyond the snapshot cutoff", async (
       },
     })),
   );
-  const api = await f.makeHost(undefined, memory);
+  const api = await f.makeHost(
+    undefined,
+    memory,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      conventions: {
+        commands: {
+          expand: () => ({
+            name: "login",
+            prompt,
+            command: {
+              name: "login",
+              path: ".mars/commands/login.md",
+              source: ".mars/commands",
+              body: prompt,
+              unsupported: [],
+            },
+          }),
+        },
+      },
+    },
+  );
   await api.create(context(), input);
   await api.start(context(), {
     task_id: input.task_id,
@@ -1446,6 +1473,8 @@ test("launch prioritizes a paraphrased fact beyond the snapshot cutoff", async (
   const frozen = JSON.parse(
     await readFile(join(session.options.stateDir, "launch.json"), "utf8"),
   ).memory;
+  expect(batches).toEqual([82]);
+  expect(await memory.syncEmbeddings(context())).toBe(0);
   expect(frozen.omitted_entries).toBeGreaterThan(0);
   expect(JSON.parse(frozen.text)[0].fact).toBe(target);
   expect(session.instructions[0]).toContain(target);

@@ -7,7 +7,7 @@ import { z } from "zod";
 
 export type WorkbenchMemory = Pick<MemoryService, "snapshot"> &
   Pick<DurableMemoryStore, "indexJournal" | "searchHistory"> &
-  Partial<Pick<DurableMemoryStore, "retrieve" | "syncEmbeddings">>;
+  Partial<Pick<DurableMemoryStore, "retrieve">>;
 
 export async function freezeRankedMemory(
   memory: WorkbenchMemory,
@@ -15,15 +15,18 @@ export async function freezeRankedMemory(
   query: string,
   instruction: string,
   capacityBytes: number,
+  onRanking?: () => void,
 ) {
   const initial = await memory.snapshot(context);
   const frozen = freezeMemory(context, initial, instruction, capacityBytes);
   if (!memory.retrieve || initial.entries.length < 2 || !frozen.omitted_entries)
     return frozen;
-  await memory.syncEmbeddings?.(context);
-  const { hits } = await memory.retrieve(context, query, {
+  const ranking = memory.retrieve(context, query, {
     limit: initial.entries.length,
+    cacheEmbeddings: true,
   });
+  onRanking?.();
+  const { hits } = await ranking;
   // Use only the latest visible facts, never stale text from an in-flight lookup.
   const snapshot = await memory.snapshot(context);
   const rank = new Map(hits.map(({ entry }, i) => [entry.entry_id, i]));
