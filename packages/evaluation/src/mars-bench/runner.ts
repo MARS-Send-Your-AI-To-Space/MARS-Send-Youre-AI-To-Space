@@ -259,7 +259,11 @@ export async function runMarsBench(options: {
     );
   const now = (options.clock ?? (() => new Date()))().toISOString();
   const job_seed = sha256(
-    canonicalJson([manifest.schema, manifest_sha256, manifest.seed]),
+    canonicalJson([
+      manifest.schema,
+      manifest.seed,
+      manifest.tasks.map((task) => task.definition_sha256).sort(),
+    ]),
   );
 
   // Build deterministic randomized schedule across (task, repeat)
