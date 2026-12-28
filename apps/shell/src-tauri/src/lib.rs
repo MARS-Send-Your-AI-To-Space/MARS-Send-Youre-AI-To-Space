@@ -53,15 +53,11 @@ pub fn run() {
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotFound, "Main window is not configured")
                 })?;
+            let dev_url = app.config().build.dev_url.clone();
             WebviewWindowBuilder::from_config(app, main)?
                 .data_directory(webview_data)
                 .devtools(false)
-                .on_navigation(|url| {
-                    matches!(
-                        (url.scheme(), url.host_str()),
-                        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost"))
-                    ) && url.port().is_none()
-                })
+                .on_navigation(move |url| allowed_navigation(url, dev_url.as_ref()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
             *app.state::<ManagedWorkbench>()
@@ -99,4 +95,35 @@ fn stop_workbench(app: &tauri::AppHandle) {
             eprintln!("Could not stop the MARS workbench: {error}");
         }
     }
+}
+
+fn allowed_navigation(url: &tauri::Url, dev_url: Option<&tauri::Url>) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost"))
+    ) && url.port().is_none()
+    {
+        return true;
+    }
+    cfg!(all(debug_assertions, not(feature = "custom-protocol")))
+        && matches!(url.scheme(), "http" | "https")
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        && dev_url.is_some_and(|dev| dev.origin() == url.origin())
+}
+
+#[test]
+fn only_the_configured_loopback_origin_is_allowed_in_development() {
+    let dev = tauri::Url::parse("http://127.0.0.1:1430").unwrap();
+    let allowed = |url| allowed_navigation(&tauri::Url::parse(url).unwrap(), Some(&dev));
+    assert!(allowed("tauri://localhost/"));
+    assert_eq!(
+        allowed("http://127.0.0.1:1430/index.html"),
+        cfg!(all(debug_assertions, not(feature = "custom-protocol")))
+    );
+    assert!(!allowed("http://127.0.0.1:1431"));
+    assert!(!allowed("https://example.org"));
+    assert!(!allowed_navigation(&dev, None));
 }
