@@ -378,6 +378,9 @@
         "@mars/team": "workspace:*",
         "zod": "3.25.76",
       },
+      "devDependencies": {
+        "@oh-my-pi/pi-coding-agent": "18.20.0",
+      },
     },
     "packages/team-chat": {
       "name": "@mars/team-chat",
