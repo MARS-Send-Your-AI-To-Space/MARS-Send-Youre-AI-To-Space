@@ -270,6 +270,8 @@ impl CustomProviderInput {
 struct Preferences {
     active_chat_provider: String,
     custom: Vec<Provider>,
+    #[serde(default)]
+    session_only: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -277,6 +279,7 @@ impl Default for Preferences {
         Self {
             active_chat_provider: DEFAULT_PROVIDER.into(),
             custom: Vec::new(),
+            session_only: Vec::new(),
         }
     }
 }
@@ -412,6 +415,25 @@ pub(crate) async fn model_settings_set_key(
     if !exists(&host, id) {
         return Ok(json!("invalid"));
     }
+    if key.is_some() && builtin(id).is_none() {
+        let Some(mut preferences) = host.settings.read() else {
+            return Ok(json!("unavailable"));
+        };
+        // Fail closed if a durable write succeeds but metadata cannot be updated.
+        if preferences.session_only.iter().any(|item| item == id) {
+            preferences.session_only.retain(|item| item != id);
+            if host.settings.save(&preferences).is_err() {
+                return Ok(json!("unavailable"));
+            }
+            let outcome = host.credentials.set(id, key);
+            if outcome == StorageOutcome::Session {
+                preferences.session_only.push(id.into());
+                host.settings.save(&preferences).map_err(|_| ())?;
+            }
+            change(&window);
+            return Ok(json!(outcome));
+        }
+    }
     let outcome = host.credentials.set(id, key);
     change(&window);
     Ok(json!(outcome))
@@ -525,6 +547,10 @@ pub(crate) async fn model_settings_add_custom_provider(
         return Ok(json!("unavailable"));
     }
     let outcome = host.credentials.set(&id, Some(&key));
+    if outcome == StorageOutcome::Session {
+        preferences.session_only.push(id);
+        host.settings.save(&preferences).map_err(|_| ())?;
+    }
     change(&window);
     Ok(json!(outcome))
 }
@@ -553,9 +579,11 @@ pub(crate) async fn model_settings_remove_custom_provider(
         return Ok(json!("invalid"));
     };
     let outcome = host.credentials.set(id, None);
-    if outcome != StorageOutcome::Cleared {
+    if outcome != StorageOutcome::Cleared && !preferences.session_only.iter().any(|item| item == id)
+    {
         return Ok(json!(outcome));
     }
+    preferences.session_only.retain(|item| item != id);
     preferences.custom.remove(index);
     if preferences.active_chat_provider == id {
         preferences.active_chat_provider = DEFAULT_PROVIDER.into();
@@ -564,5 +592,5 @@ pub(crate) async fn model_settings_remove_custom_provider(
         return Ok(json!("unavailable"));
     }
     change(&window);
-    Ok(json!(outcome))
+    Ok(json!(StorageOutcome::Cleared))
 }
