@@ -8897,3 +8897,30 @@ test("launch picks the edit format from verified benchmark evidence and records 
   session.finish("completed");
   await api.close();
 });
+
+test("event pages reuse verified payloads only when requested and within budget", async () => {
+  const f = await fixture();
+  const api = await f.makeHost();
+  cleanup.push(() => api.close());
+  await api.create(context(), task());
+  for (let i = 0; i < 7; i++) {
+    await f.store.appendEvent(context(), "task", {
+      run_id: "fixture-run",
+      versions: [{ component: "fixture", revision: "1" }],
+      event_type: "tool.completed",
+      producer: "fixture",
+      payload: { i, text: "x".repeat(i === 0 ? 131072 : 100000) },
+    });
+  }
+  const legacy = await api.events(context(), "task");
+  const page = await api.events(context(), "task", undefined, true);
+  expect(page.map(({ inline_payload: _, ...event }) => event)).toEqual(legacy);
+  const rows = page.filter((event) => event.producer === "fixture");
+  expect(rows).toHaveLength(7);
+  expect(rows[0]?.inline_payload).toBeUndefined();
+  expect(rows[6]?.inline_payload).toBeUndefined();
+  for (const row of rows.slice(1, 6))
+    expect(row.inline_payload).toEqual(
+      await api.artifact(context(), "task", row.payload),
+    );
+});

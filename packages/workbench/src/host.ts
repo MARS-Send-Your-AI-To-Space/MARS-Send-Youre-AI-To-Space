@@ -22,7 +22,6 @@ import type { RepositoryMapProvider } from "@mars/context";
 import type {
   ArtifactRef,
   Budget,
-  EventEnvelope,
   ExecutionProvider,
   PatchExport,
   RequestContext,
@@ -45,28 +44,28 @@ import {
   WorkbenchVaultSchema,
 } from "@mars/contracts";
 import { hasPrivateStateAccess } from "@mars/contracts/private-state";
+import type {
+  EditFormatEvidence,
+  MarsEditFormat,
+  RuntimeObservation,
+  RuntimeOutcome,
+  RuntimePatch,
+  RuntimeSession,
+  RuntimeSessionOptions,
+  RuntimeTools,
+  RuntimeWatch,
+  SharedBudget,
+} from "@mars/execution";
 import {
-  type EditFormatEvidence,
   EXECUTION_PACKAGE_VERSION,
   executionFallbacks,
-  initialRequestAllowance,
+  loadExecutionRuntime,
   MAX_RUNTIME_INSTRUCTION_LENGTH,
-  type MarsEditFormat,
   MIN_INITIAL_OUTPUT_RESERVE,
   openRuntimeSession,
-  optionalInstructionCapacity,
-  type RuntimeObservation,
-  type RuntimeOutcome,
-  type RuntimePatch,
-  type RuntimeSession,
-  type RuntimeSessionOptions,
-  type RuntimeTools,
-  type RuntimeWatch,
-  replayInstructionCapacity,
-  type SharedBudget,
   selectEditFormat,
   selectExecutionModel,
-} from "@mars/execution";
+} from "@mars/execution/preflight";
 import { localCallGraph } from "@mars/knowledge-graph";
 import type { StatusReport } from "@mars/memory-vault";
 import type { ModelProviderRegistry } from "@mars/providers";
@@ -74,7 +73,7 @@ import {
   isLoopbackUrl,
   OMNIROUTE_PROVIDER_ID,
 } from "@mars/providers-omniroute";
-import { redact } from "@mars/research-worker";
+import { redact } from "@mars/research-worker/scrub";
 import type { Turn } from "@mars/review";
 import {
   type AppendEventInput,
@@ -164,6 +163,7 @@ import {
 } from "./memory-context";
 import { proposalTools, type WorkbenchOptimization } from "./proposal-context";
 import {
+  type ActivityEvent,
   type Approvals,
   CheckpointRefSchema,
   type DiffResult,
@@ -2348,6 +2348,7 @@ export async function createWorkbenchHost(
           let routing: FrozenRouting | null = null;
           if (options.specialists) {
             try {
+              const { initialRequestAllowance } = await loadExecutionRuntime();
               routing = await routeLaunch(
                 internalContext(options.scope),
                 { task_id: request.child_task_id, budget: request.budget },
@@ -2509,6 +2510,7 @@ export async function createWorkbenchHost(
       requestedLaunchModel(task, params) !== undefined
     )
       return undefined;
+    const { initialRequestAllowance } = await loadExecutionRuntime();
     try {
       return await routeLaunch(
         context,
@@ -2565,6 +2567,7 @@ export async function createWorkbenchHost(
     let routed: RoutedTaskStep;
     let outcome: ResumeRoutingOutcome;
     let rebound: Launch | undefined;
+    const { initialRequestAllowance } = await loadExecutionRuntime();
     try {
       const usage = { tokens: 0, usd: 0 };
       let unpriced = false;
@@ -3822,6 +3825,7 @@ export async function createWorkbenchHost(
         !approved
       )
         throw new WorkbenchError("forbidden");
+      const { optionalInstructionCapacity } = await loadExecutionRuntime();
       const capacity = optionalInstructionCapacity({
         model,
         budget: coordinatorBudget,
@@ -4087,6 +4091,7 @@ export async function createWorkbenchHost(
           )
             model = fallback;
         }
+        const { replayInstructionCapacity } = await loadExecutionRuntime();
         const capacity = replayInstructionCapacity({
           model,
           committed: await options.store.budgetCommitted?.(
@@ -4301,9 +4306,9 @@ export async function createWorkbenchHost(
         await reconcileResearch(taskId);
       }
     },
-    async events(context, taskId, cursor) {
+    async events(context, taskId, cursor, includePayloads) {
       checkContext(context);
-      const events: EventEnvelope[] = [];
+      const events: ActivityEvent[] = [];
       const patterns = await privatePatterns(context, taskId);
       for await (const event of options.store.events(
         context,
@@ -4315,18 +4320,38 @@ export async function createWorkbenchHost(
         if (events.length >= 100) break;
       }
       const artifacts = options.store.artifacts;
+      // Reuse the scoped reads and privacy checks instead of repeating launch
+      // metadata validation (a PowerShell ACL probe on Windows) for each row.
+      let remaining = 512 * 1024;
+      let index = 0;
+      const verify = (bytes: Uint8Array) => {
+        assertPublicBytes(bytes, patterns);
+        const event = events[index++];
+        if (
+          !includePayloads ||
+          !event ||
+          bytes.length > 128 * 1024 ||
+          bytes.length > remaining
+        )
+          return;
+        remaining -= bytes.length;
+        events[index - 1] = {
+          ...event,
+          inline_payload: {
+            media_type: event.payload.media_type,
+            data_base64: Buffer.from(bytes).toString("base64"),
+          },
+        };
+      };
       if (artifacts.verifyBatch) {
         await artifacts.verifyBatch(
           context,
           events.map((event) => event.payload),
-          (bytes) => assertPublicBytes(bytes, patterns),
+          verify,
         );
       } else {
         for (const event of events)
-          assertPublicBytes(
-            await artifacts.get(context, event.payload),
-            patterns,
-          );
+          verify(await artifacts.get(context, event.payload));
       }
       return events;
     },

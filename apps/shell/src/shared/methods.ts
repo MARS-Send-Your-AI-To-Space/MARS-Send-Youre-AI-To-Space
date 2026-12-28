@@ -90,6 +90,7 @@ export type BridgeErrorKind =
   | "too_large"
   | "timeout"
   | "unavailable"
+  | "runtime_unavailable"
   | "model_unavailable"
   | "protocol"
   | "invalid_response"
@@ -114,6 +115,8 @@ export const BRIDGE_ERROR_MESSAGES: Readonly<Record<BridgeErrorKind, string>> =
     too_large: "The workbench request or response exceeds the size limit.",
     timeout: "Workbench did not respond in time.",
     unavailable: "Workbench is unavailable.",
+    runtime_unavailable:
+      "Could not load the execution runtime. Retry the task. If this persists, restart MARS or the attached workbench.",
     model_unavailable:
       "No available model matches this task. Check model setup or choose another model.",
     protocol: "Workbench returned an invalid response.",

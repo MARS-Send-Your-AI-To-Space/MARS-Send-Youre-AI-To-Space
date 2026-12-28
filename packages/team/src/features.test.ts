@@ -160,17 +160,18 @@ test("(b) backfill switches to live without a gap or a duplicate while sends rac
       client_message_id: `k${n}`,
       body: `message ${n}`,
     });
-  for (let n = 1; n <= 10; n++) await send("alice", n);
+  const batch = (user: "alice" | "bob", first: number, count: number) =>
+    Promise.all(Array.from({ length: count }, (_, i) => send(user, first + i)));
+  await batch("alice", 1, 10);
   // Fire the next batch while the stream connects and backfills page by page.
-  const racing = Promise.all(
-    Array.from({ length: 10 }, (_, i) => send("bob", 11 + i)),
-  );
+  const racing = batch("bob", 11, 10);
   const carol = await open(f, "carol", [
     { conversation_id: id, after_event_seq: 0 },
   ]);
   expect(carol.status).toBe(200);
   await racing;
-  for (let n = 21; n <= 25; n++) await send("alice", n);
+  await carol.waitFor(() => carol.events.length === 21);
+  await batch("alice", 21, 5);
   await carol.waitFor(() => carol.events.length === 26);
   // Event 1 is the membership row from creation; then 25 message rows.
   expect(carol.events.map((e) => e.event_seq)).toEqual(

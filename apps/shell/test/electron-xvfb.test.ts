@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   chmod,
@@ -380,7 +380,6 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
     const hiddenCheckout = `${REPO_ROOT}.hidden-${process.pid}`;
     const children: ReturnType<typeof spawn>[] = [];
     const config = join(home, "config");
-    let loadedAddon: string | undefined;
     let checkoutHidden = false;
     const launch = async () => {
       const port = await freePort();
@@ -447,15 +446,11 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
         await waitForPageTarget(mainPort, 30_000, "node"),
       );
       try {
-        const native = await main.evaluate<{
-          path: string | null;
+        const desktop = await main.evaluate<{
           resourcesPath: string;
           rendererCommandLine: string;
         }>(`(() => {
           const fs = process.getBuiltinModule("fs");
-          const entry = fs.readFileSync("/proc/self/maps", "utf8")
-            .split("\\n")
-            .find((line) => line.includes("pi_natives.") && line.includes(".node"));
           const { BrowserWindow } = process.getBuiltinModule("module")
             .createRequire(process.resourcesPath + "/app/main.cjs")("electron");
           const renderer = BrowserWindow.getAllWindows()[0]?.webContents;
@@ -464,24 +459,41 @@ test.skipIf(!PACKAGED_ELECTRON || process.platform !== "linux")(
                 .split(String.fromCharCode(0)).join(" ")
             : "";
           return {
-            path: entry ? entry.slice(entry.indexOf("/")) : null,
             resourcesPath: process.resourcesPath,
             rendererCommandLine,
           };
         })()`);
-        const nativePath = native.path ?? "";
-        expect(nativePath).toContain(
-          `${native.resourcesPath}/workbench/node_modules/.bun/`,
+        expect(desktop.rendererCommandLine).toContain("--enable-sandbox");
+        expect(desktop.rendererCommandLine).not.toContain("--no-sandbox");
+        // Native grep loads in the workbench on first search, not in Electron.
+        const runtime = join(desktop.resourcesPath, "workbench");
+        const tree = await mkdtemp(join(home, "search-"));
+        await writeFile(join(tree, "fixture.txt"), "installed-search-marker");
+        const nativePath = execFileSync(
+          join(runtime, "bun"),
+          [
+            "--no-env-file",
+            "-e",
+            `import { searchWorkspaceTree } from "./packages/workspaces/src/search.ts";
+             const { matches } = await searchWorkspaceTree(process.env.SEARCH_TREE, { pattern: "installed-search-marker" });
+             if (matches[0]?.path !== "fixture.txt") throw new Error("Installed search failed");
+             const maps = await Bun.file("/proc/self/maps").text();
+             const entry = maps.split("\\n").find(line => line.includes("pi_natives.") && line.includes(".node"));
+             if (!entry) throw new Error("Native grep was not loaded");
+             console.log(entry.slice(entry.indexOf("/")));`,
+          ],
+          {
+            cwd: runtime,
+            env: { HOME: home, SEARCH_TREE: tree },
+            encoding: "utf8",
+          },
+        ).trim();
+        expect(nativePath.startsWith(join(runtime, "node_modules/.bun/"))).toBe(
+          true,
         );
         expect(nativePath).toMatch(
-          /pi_natives\.linux-(?:x64|arm64)(?:-(?:baseline|modern))?\.node/,
+          /pi_natives\.linux-(?:x64|arm64)(?:-(?:baseline|modern))?\.node$/,
         );
-        expect(native.rendererCommandLine).toContain("--enable-sandbox");
-        expect(native.rendererCommandLine).not.toContain("--no-sandbox");
-        if (loadedAddon !== nativePath) {
-          loadedAddon = nativePath;
-          console.log(`Installed MARS loaded ${loadedAddon}`);
-        }
         await main.evaluate(`const dialog = process.getBuiltinModule("module").createRequire(process.resourcesPath+"/app/main.cjs")("electron").dialog;
           const show = dialog.showMessageBox;
           dialog.showMessageBox = (...args) => args.at(-1)?.detail?.startsWith("Git status and diff")
@@ -755,6 +767,24 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       const fixture = JSON.parse(
         await readFile(fixtureUrl, "utf8"),
       ) as FixtureData;
+      const question = fixture.tasks.find(
+        (task) => task.task_id === "fixture-completed-unverified",
+      );
+      if (!question) throw new Error("Missing answer-only fixture");
+      question.request = "Which planet is known as the Red Planet?";
+      const answer = Buffer.from(
+        "    Mars <strong>is</strong>\n    the Red Planet.\n",
+      );
+      question.artifacts.push({
+        artifact_id: "answer-only",
+        sha256: sha256Hex(answer),
+        media_type: "text/plain",
+        byte_length: answer.byteLength,
+      });
+      fixture.artifact_data["answer-only"] = {
+        media_type: "text/plain",
+        data_base64: answer.toString("base64"),
+      };
       const verifiedId = "fixture-completed-verified";
       const detail = fixture.details[verifiedId];
       const record = detail?.verification.record;
@@ -1017,12 +1047,36 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
 
       // Existing host verification and safe literal transcript rendering survive the rebuild.
       await open("fixture-completed-verified");
+      await click("Toggle session details");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.task-artifacts')?.textContent.includes('artifact-invalid-utf8')",
+        "task artifact preview checks",
+      );
+      expect(
+        await cdp.evaluate(`Array.from(document.querySelectorAll('.task-artifacts .artifact')).map(el => [
+          el.textContent.includes('SHA-256 verified · untrusted content'),
+          el.textContent.includes('rejected: sha256 mismatch'),
+          el.textContent.includes('not valid UTF-8'),
+          el.querySelector('code') !== null,
+        ])`),
+      ).toEqual([
+        [true, false, false, true],
+        [false, true, false, false],
+        [false, false, true, false],
+      ]);
+      await click("Close details");
       await click("Review changes");
       await waitForCondition(
         cdp,
         "!!document.querySelector('.diff-file')",
         "verified README diff",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("Completed");
       await click("Checks");
       await waitForCondition(
         cdp,
@@ -1082,6 +1136,16 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.querySelector('.verification-state')?.textContent === 'unverified'",
         "unverified host verdict",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("Finished · No file changes");
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.message.assistant .message-text')?.textContent",
+        ),
+      ).toBe(answer.toString());
       expect(
         await cdp.evaluate(
           "document.body.textContent.includes('Save verified patch')",
@@ -1437,6 +1501,81 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("document.querySelector('.mode-select').value"),
       ).toBe("chat");
+      const artifact = (title: string) =>
+        `Array.from(document.querySelectorAll('.artifact-card')).find(b => b.textContent.includes(${JSON.stringify(title)}))`;
+      await cdp.evaluate(`${artifact("data.json")}.click()`);
+      expect(await cdp.evaluate("document.activeElement.textContent")).toBe(
+        "data.json",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe('{\n  "id": 9007199254740993,\n  "same": 1,\n  "same": 2\n}');
+      await cdp.evaluate(
+        "document.querySelector('[data-focus-key=artifact-source]').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe('{"id":9007199254740993,"same":1,"same":2}');
+      await cdp.evaluate(
+        "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}))",
+      );
+      expect(
+        await cdp.evaluate(
+          `document.activeElement === ${artifact("data.json")}`,
+        ),
+      ).toBe(true);
+      await cdp.evaluate(`${artifact("notes.md")}.click()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas h1').textContent.trim()",
+        ),
+      ).toBe("Notes");
+      expect(
+        await cdp.evaluate("!!document.querySelector('.artifact-canvas img')"),
+      ).toBe(false);
+      await cdp.evaluate(
+        "document.querySelector('[aria-label=\"Close artifact\"]').click()",
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 800,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.evaluate(`${artifact("page.html")}.click()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.artifact-canvas code').textContent",
+        ),
+      ).toBe("<script>throw 1</script>");
+      expect(
+        await cdp.evaluate(
+          "getComputedStyle(document.querySelector('.conversation')).visibility",
+        ),
+      ).toBe("hidden");
+      await cdp.evaluate(`(() => {
+        const select = document.querySelector('[aria-label="Choose artifact"]');
+        select.value = Array.from(select.options).find(option => option.textContent === "notes.md").value;
+        select.dispatchEvent(new Event("change"));
+      })()`);
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('#artifact-heading').textContent",
+        ),
+      ).toBe("notes.md");
+      await cdp.evaluate(
+        "document.querySelector('[aria-label=\"Close artifact\"]').click()",
+      );
+      expect(
+        await cdp.evaluate(
+          `document.activeElement === ${artifact("page.html")}`,
+        ),
+      ).toBe(true);
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
       await cdp.evaluate(
         `(()=>{const i=document.querySelector('.composer-input');i.value='Continue the earlier request';i.dispatchEvent(new Event('input',{bubbles:true}));const c=document.querySelector('.composer-wrap .check-label input');c.checked=true;c.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-send]').click();})()`,
       );
@@ -1502,17 +1641,41 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("window.marsUITest.eventCursors.slice(-4)"),
       ).toEqual([null, "paged-event-0", "paged-event-1", "paged-event-2"]);
+      const desktop = cdp;
+      const eventFetchCounts = () =>
+        desktop.evaluate(
+          "[0, 1, 2].map(i => window.marsUITest.artifactCalls['paged-payload-' + i])",
+        );
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
       expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+        await cdp.evaluate(
+          "window.marsUITest.artifactCalls['artifact-invalid-utf8']",
+        ),
+      ).toBe(1);
+      expect(
+        await cdp.evaluate(
+          "!!document.querySelector('.message.assistant .message-text')",
+        ),
+      ).toBe(false);
       await cdp.evaluate(
-        "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
+        "window.marsUITest.holdActivity = true; Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
+      );
+      await waitForCondition(
+        cdp,
+        "!!window.marsUITest.releaseActivity && !!document.querySelector('.diff-file')",
+        "diff visible before activity",
+      );
+      await cdp.evaluate(
+        "document.querySelector('.diff-file').open = true; window.marsUITest.releaseActivity()",
       );
       await waitForCondition(
         cdp,
         "window.marsUITest.eventCursors.length >= 5",
         "review details refresh",
       );
+      expect(
+        await cdp.evaluate("document.querySelector('.diff-file').open"),
+      ).toBe(true);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Refresh details').click()",
       );
@@ -1521,19 +1684,17 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "window.marsUITest.eventCursors.length >= 6",
         "unchanged detail refresh",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
 
-      await cdp.evaluate("window.marsUITest.changeProject('second-project')");
+      await cdp.evaluate(
+        "window.marsUITest.inlineActivity = true; window.marsUITest.changeProject('second-project')",
+      );
       await waitForCondition(
         cdp,
         "document.body.textContent.includes('Paged activity 2')",
         "completed task activity after reconnect",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([2, 2, 2]);
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Changes').click()",
       );
@@ -1965,6 +2126,16 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         ),
       ).toContain("All skills from parent bot");
       await captureBotView("bot-session-composer");
+      expect(
+        await cdp.evaluate(`(()=>{
+          const input = text => [...document.querySelectorAll('.bot-composer label')].find(l=>l.textContent===text).querySelector('input');
+          const check = input('Documentation tests');
+          const disabled = check.matches(':disabled');
+          input('Run commands').click();
+          check.click();
+          return [disabled, check.checked];
+        })()`),
+      ).toEqual([true, true]);
       await cdp.evaluate(`(()=>{
         document.querySelector('[aria-label="Session title"]').value='Launch from catalog';
         document.querySelector('[aria-label="Session prompt"]').value='Check the telemetry.';
@@ -2000,7 +2171,8 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       ).toMatchObject({
         model_id: "host-paid-model",
         skill_ids: ["flight-review", "orbit-planning"],
-        approvals: { read: true, write: true, execute: false },
+        approvals: { read: true, write: true, execute: true },
+        required_checks: [{ kind: "host_test", check_id: "docs-test" }],
         approved_model_pricing: {
           model_id: "host-paid-model",
           input_per_million_usd: 3,
@@ -2079,8 +2251,24 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           "document.querySelector('.page-content').textContent",
         ),
       ).not.toContain("Validate flight telemetry");
-      await cdp.evaluate(`[...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control')).click();
-        [...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session')).click()`);
+      const missionDesktop = cdp;
+      const openMissionSession = async () => {
+        const mission = `[...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control'))`;
+        const launch = `[...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session'))`;
+        await waitForCondition(
+          missionDesktop,
+          `!!${mission}`,
+          "Mission Control sidebar row",
+        );
+        await missionDesktop.evaluate(`${mission}.click()`);
+        await waitForCondition(
+          missionDesktop,
+          `!!${launch}`,
+          "Mission Control session launcher",
+        );
+        await missionDesktop.evaluate(`${launch}.click()`);
+      };
+      await openMissionSession();
       await waitForCondition(
         cdp,
         `!!document.querySelector('.parent-skills input')`,
@@ -2097,6 +2285,17 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           return [...result,all.checked];
         })()`),
       ).toEqual([true, true, false, false]);
+      expect(
+        await cdp.evaluate(`(()=>{
+          const input = text => [...document.querySelectorAll('.bot-composer label')].find(l=>l.textContent===text).querySelector('input');
+          const check = input('Documentation tests');
+          const fresh = !check.checked;
+          input('Run commands').click();
+          check.click();
+          input('Run commands').click();
+          return [fresh, check.matches(':disabled')];
+        })()`),
+      ).toEqual([true, true]);
       await cdp.evaluate(`document.querySelector('[aria-label="Session title"]').value='Automatic skills';
         document.querySelector('[aria-label="Session prompt"]').value='Review telemetry.';
         [...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='Create and start').click()`);
@@ -2108,6 +2307,12 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate(`"skill_ids" in window.marsUITest.starts.at(-1)`),
       ).toBe(false);
+      expect(
+        await cdp.evaluate("window.marsUITest.starts.at(-1)"),
+      ).toMatchObject({
+        approvals: { execute: false },
+        required_checks: [],
+      });
       await cdp.evaluate(
         `document.querySelector('[aria-label="Bots"]').click()`,
       );
@@ -2126,9 +2331,8 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "saved parent skill in bot editor",
       );
       await cdp.evaluate(`document.querySelector('.bot-editor input[value="flight-review"]').click();
-        [...document.querySelectorAll('.bot-editor button')].find(b=>b.textContent==='Save changes').click();
-        [...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control')).click();
-        [...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session')).click()`);
+        [...document.querySelectorAll('.bot-editor button')].find(b=>b.textContent==='Save changes').click()`);
+      await openMissionSession();
       await waitForCondition(
         cdp,
         `!!document.querySelector('.parent-skills input')`,

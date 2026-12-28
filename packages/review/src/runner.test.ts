@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -442,30 +442,47 @@ test("add-only review proposals rebase onto later user writes instead of clobber
 });
 
 test("one review in flight, timeouts cancel, and stop drains", async () => {
-  let resolveFirst: (() => void) | undefined;
+  let started = Promise.withResolvers<AbortSignal>();
   const model = fakeModel(
-    (request) =>
-      new Promise<string>((resolve, reject) => {
-        resolveFirst = () => resolve(output([]));
-        request.signal.addEventListener("abort", () =>
-          reject(request.signal.reason),
-        );
+    ({ signal }) =>
+      new Promise<string>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+        started.resolve(signal);
       }),
   );
   const { runner } = setup(model, { timeoutMs: 40 });
-  const first = runner.reviewNow(turn("session-a"));
-  await tick();
-  expect((await runner.reviewNow(turn("session-b"))).status).toBe("skipped");
-  expect((await first).status).toBe("cancelled");
-  resolveFirst?.();
-  const second = runner.reviewNow(turn("session-c"));
-  await tick();
-  await runner.stop();
-  expect((await second).status).toBe("cancelled");
-  runner.recordTurn(turn("session-d"));
-  expect(runner.pendingSessions).toEqual([]);
-  expect((await runner.reviewNow(turn("session-e"))).status).toBe("skipped");
-  expect(runner.modelRequests).toBe(2);
+  jest.useFakeTimers();
+  try {
+    const first = runner.reviewNow(turn("session-a"));
+    const firstSignal = await started.promise;
+    jest.advanceTimersByTime(39);
+    expect(firstSignal.aborted).toBe(false);
+    expect((await runner.reviewNow(turn("session-b"))).status).toBe("skipped");
+    jest.advanceTimersByTime(1);
+    expect(firstSignal.aborted).toBe(true);
+    expect((await first).status).toBe("cancelled");
+
+    started = Promise.withResolvers<AbortSignal>();
+    let drained = false;
+    const second = runner.reviewNow(turn("session-c")).then((result) => {
+      drained = true;
+      return result;
+    });
+    const secondSignal = await started.promise;
+    expect(secondSignal.aborted).toBe(false);
+    await runner.stop();
+    expect(secondSignal.aborted).toBe(true);
+    expect(drained).toBe(true);
+    expect((await second).status).toBe("cancelled");
+    runner.recordTurn(turn("session-d"));
+    expect(runner.pendingSessions).toEqual([]);
+    expect((await runner.reviewNow(turn("session-e"))).status).toBe("skipped");
+    expect(runner.modelRequests).toBe(2);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("oversized context and transcripts are rejected without a model call", async () => {

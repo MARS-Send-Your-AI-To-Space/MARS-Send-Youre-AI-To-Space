@@ -365,9 +365,11 @@ export function createOpenAICompatibleAdapter(
           if (typeof choice.finish_reason === "string")
             finishReason = choice.finish_reason;
           if (payload.usage) {
-            usage =
-              usageFrom(payload.usage, "prompt_tokens", "completion_tokens") ??
-              usage;
+            usage = usageFrom(
+              payload.usage,
+              "prompt_tokens",
+              "completion_tokens",
+            );
           }
 
           if (Array.isArray(delta.tool_calls)) {

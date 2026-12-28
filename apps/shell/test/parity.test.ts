@@ -11,6 +11,7 @@ import {
   VerificationViewSchema,
 } from "@mars/contracts";
 import {
+  ActivityEventSchema,
   ArtifactDataSchema,
   ChangesResultSchema,
   DescribeResultSchema,
@@ -75,7 +76,7 @@ test("bridge schemas reuse the server request and result schemas", async () => {
   expect(ResultSchema["workbench.describe"]).toBe(DescribeResultSchema);
   expect(ResultSchema["tasks.list"].element).toBe(TaskSchema);
   expect(ResultSchema["tasks.inspect"]).toBe(InspectResultSchema);
-  expect(ResultSchema["tasks.events"].element).toBe(EventEnvelopeSchema);
+  expect(ResultSchema["tasks.events"].element).toBe(ActivityEventSchema);
   expect(ResultSchema["tasks.artifact"]).toBe(ArtifactDataSchema);
   expect(ResultSchema["tasks.diff"]).toBe(DiffResultSchema);
   expect(ResultSchema["tasks.changes"]).toBe(ChangesResultSchema);

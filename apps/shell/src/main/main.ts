@@ -29,6 +29,7 @@ import { prepareIntroProfile } from "./intro-profile";
 import {
   registerAssistantBridge,
   registerBridge,
+  registerClipboardBridge,
   registerIdeBridge,
   registerPatchHandoff,
   registerPilotDiagnosticsBridge,
@@ -275,6 +276,11 @@ app.on("ready", async () => {
   window.on("closed", endIntro);
   const openRenderer = installRendererRecovery(window);
   const senderPolicy = { trustedOrigin, trustedContents: window.webContents };
+  registerClipboardBridge(
+    ipcMain,
+    (text) => clipboard.writeText(text),
+    senderPolicy,
+  );
   if (managed) {
     let enrolling = false;
     let restarting = false;

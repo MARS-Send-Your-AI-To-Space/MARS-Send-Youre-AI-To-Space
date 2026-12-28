@@ -86,13 +86,15 @@ let paidOutputRate = 15;
 let legacyPricing = false;
 let legacyFallbacks = 0;
 let legacyListFallbacks = 0;
+const artifactReply =
+  'Previous assistant reply\n\n```md file=notes.md\n# Notes\n\n<img src=x onerror=alert(1)>\n```\n\n<gen-ui name="NotAComponent">\n{}\n</gen-ui>\n\n```json file=data.json\n{"id":9007199254740993,"same":1,"same":2}\n```\n\n~~~ html page.html\n<script>throw 1</script>\n~~~';
 const chats: AssistantSession[] = [
   {
     id: "01234567-89ab-4cde-8fab-0123456789ab",
     title: "Existing chat",
     messages: [
       { role: "user", content: "Previous user request" },
-      { role: "assistant", content: "Previous assistant reply" },
+      { role: "assistant", content: artifactReply },
     ],
   },
   {
@@ -109,7 +111,7 @@ const chats: AssistantSession[] = [
     title: "Existing chat",
     messages: [
       { role: "user", content: "Previous user request" },
-      { role: "assistant", content: "Previous assistant reply" },
+      { role: "assistant", content: artifactReply },
     ],
   },
 ];
@@ -319,14 +321,33 @@ const bridge = {
   "tasks.events": async ({
     task_id,
     after_event_id,
+    include_payloads,
   }: ParamsFor<"tasks.events">) => {
+    if (include_payloads && !window.marsUITest.inlineActivity)
+      return bridgeFailure("protocol");
+    if (window.marsUITest.holdActivity)
+      await new Promise<void>((resolve) => {
+        window.marsUITest.releaseActivity = () => {
+          window.marsUITest.holdActivity = false;
+          resolve();
+        };
+      });
     eventCursors.push(after_event_id);
     const events = fixture.details[task_id]?.events ?? [];
     const index = after_event_id
       ? events.findIndex((e) => e.event_id === after_event_id) + 1
       : 0;
     // A byte-limited host may return fewer than 100 rows without reaching the end.
-    return { ok: true, result: events.slice(index, index + eventPageSize) };
+    const page = events.slice(index, index + eventPageSize);
+    return {
+      ok: true,
+      result: include_payloads
+        ? page.map((event) => ({
+            ...event,
+            inline_payload: fixture.artifact_data[event.payload.artifact_id],
+          }))
+        : page,
+    };
   },
   "tasks.artifact": async ({ artifact }: ParamsFor<"tasks.artifact">) => {
     artifactCalls[artifact.artifact_id] =
@@ -418,6 +439,9 @@ declare global {
       changeProject(name: string): void;
       replaceReply(text: string): void;
       finishTask(): void;
+      holdActivity?: boolean;
+      inlineActivity?: boolean;
+      releaseActivity?(): void;
       holdNextLoad(): void;
       loadHeld: boolean;
       releaseLoad(): void;

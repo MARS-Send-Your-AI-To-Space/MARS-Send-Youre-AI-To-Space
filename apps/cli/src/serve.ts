@@ -2,7 +2,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import { createPlaywrightEngine } from "@mars/browser-worker";
 import { applyPatch, discoverInstructions } from "@mars/codex-tools";
-import { registerRuntimeCleanup } from "@mars/execution";
+import { NoEligibleModelError, registerRuntimeCleanup } from "@mars/execution";
 import { loadModelRegistry } from "@mars/providers";
 import {
   createBraveSearch,
@@ -517,6 +517,10 @@ export async function runServer(
         }
       : {}),
     trustProjectConfig: trustProject,
+  }).catch((error: unknown) => {
+    if (error instanceof NoEligibleModelError)
+      throw new ServeUsageError(new NoEligibleModelError().message, 1);
+    throw error;
   });
   await new Promise<void>((resolve, reject) => {
     registerRuntimeCleanup("mars-workbench", async () => {

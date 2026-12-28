@@ -23,6 +23,7 @@ import type {
 } from "../shared/assistant";
 import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
+import type { ClipboardApi } from "../shared/clipboard";
 import {
   type CloudApi,
   type CloudRequest,
@@ -42,15 +43,28 @@ import type { PatchHandoffApi } from "../shared/patch-handoff";
 import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
+import { type ArtifactView, loadTaskArtifact } from "./artifact-data";
+import {
+  type ArtifactMode,
+  type ChatArtifact,
+  chatArtifact,
+  renderArtifactCard,
+  renderArtifactWorkspace,
+  renderTaskArtifact,
+} from "./artifact-view";
 import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
+import { desktopPolling, POLL_MS, sameData } from "./desktop-refresh";
 import {
   type Bot,
   botDashboard,
   botOwner,
   containsModelKey,
+  DARK_SCHEME,
+  DESKTOP_STORAGE,
   type DesktopData,
   defaultDesktopData,
+  desktopTheme,
   type LocalSession,
   parseDesktopData,
   scopedTasks,
@@ -62,7 +76,11 @@ import type { ExtensionItem, ExtensionsApi } from "./extensions-view";
 import { folderIcon } from "./folder-icons";
 import { createIdeController } from "./ide-controller";
 import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
-import { type PatchReview, reviewPatch } from "./patch-review";
+import {
+  completionSummary,
+  type PatchReview,
+  reviewPatch,
+} from "./patch-review";
 import { renderPatchReview } from "./patch-review-view";
 import { renderPilotDiagnostics } from "./pilot-diagnostics-view";
 import { renderProjectProgress } from "./project-progress-view";
@@ -93,6 +111,7 @@ export type DesktopHost = {
   document: Document;
   marsWorkbench?: ShellBridge;
   marsAssistant?: AssistantApi;
+  marsClipboard?: ClipboardApi;
   marsExtensions?: ExtensionsApi;
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
@@ -111,9 +130,12 @@ export type DesktopHost = {
   ): void;
 };
 type Child = Node | string | null | undefined | false;
-const STORAGE = "mars.desktop.v1";
 const MAX_EVENT_PAGES = 100;
 const MAX_EVENT_PAYLOADS = 300;
+const MAX_ACTIVITY_BYTES = 512 * 1024;
+// Base64 expansion plus padding for independently encoded payloads.
+const MAX_INLINE_CHARS =
+  Math.ceil(MAX_ACTIVITY_BYTES / 3) * 4 + 4 * MAX_EVENT_PAYLOADS;
 const paths: Record<string, string> = {
   home: "⌂",
   bots: "▦",
@@ -144,11 +166,20 @@ export function createDesktopUI(host: DesktopHost) {
   let data: DesktopData;
   let storageAvailable = true;
   try {
-    data = parseDesktopData(host.localStorage?.getItem(STORAGE) ?? null);
+    data = parseDesktopData(
+      host.localStorage?.getItem(DESKTOP_STORAGE) ?? null,
+    );
   } catch {
     data = defaultDesktopData();
     storageAvailable = false;
   }
+  const scheme = host.matchMedia?.(DARK_SCHEME);
+  const applyTheme = () =>
+    doc.documentElement.setAttribute(
+      "data-theme",
+      desktopTheme(data, scheme?.matches),
+    );
+  scheme?.addEventListener("change", applyTheme);
   let page: Page = "home";
   let pilotDiagnostics: ShellElement | undefined;
   let botId = "mars";
@@ -262,8 +293,9 @@ export function createDesktopUI(host: DesktopHost) {
   let inspectorOpen = false;
   let selectedCheckIds: string[] = [];
   let detailTab: "overview" | "changes" | "checks" = "overview";
-  let review: PatchReview | null | undefined;
+  let review: (PatchReview & { answer: string | null }) | null | undefined;
   let detailError = "";
+  let taskArtifacts: ArtifactView[] = [];
   let workbenchAvailable = false;
   let events: ProjectionEvent[] = [];
   let eventCount = 0;
@@ -286,6 +318,9 @@ export function createDesktopUI(host: DesktopHost) {
   let chatConsent = false;
   let chatRevision = 0;
   const chatCards = new Map<string, CardDraft>();
+  let artifactPane:
+    | { id: string; opener: string; mode: ArtifactMode }
+    | undefined;
   let pendingChat:
     | {
         id: string;
@@ -434,7 +469,7 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function save() {
     try {
-      host.localStorage?.setItem(STORAGE, serializeDesktopData(data));
+      host.localStorage?.setItem(DESKTOP_STORAGE, serializeDesktopData(data));
     } catch {
       storageAvailable = false;
     }
@@ -494,6 +529,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (busy) return;
     if (page === "team" && next !== "team") team.close();
     stash();
+    if (next !== page) artifactPane = undefined;
     page = next;
     // Team follows the current session, not a previous Knowledge selection.
     if (next === "team") clearContext();
@@ -511,6 +547,8 @@ export function createDesktopUI(host: DesktopHost) {
     detailGeneration++;
     review = undefined;
     detailError = "";
+    taskArtifacts = [];
+    artifactPane = undefined;
     events = [];
     eventCount = 0;
     moreEvents = false;
@@ -660,8 +698,7 @@ export function createDesktopUI(host: DesktopHost) {
     activeProvider = r.activeProvider;
     if (
       doc.querySelector("dialog.chat-comparison[open]") &&
-      (chatWorkspace !== r.workspace ||
-        JSON.stringify(chats) !== JSON.stringify(r.sessions))
+      (chatWorkspace !== r.workspace || !sameData(chats, r.sessions))
     ) {
       closeComparison();
       chatConsent = false;
@@ -693,21 +730,28 @@ export function createDesktopUI(host: DesktopHost) {
     dialog.close();
     openSession(id);
   }
+  function refreshState() {
+    return [
+      description,
+      tasks,
+      folders,
+      foldersReady,
+      notice,
+      configured,
+      configuredProviders,
+      activeProvider,
+      chatWorkspace,
+      chats,
+    ];
+  }
   async function refresh() {
     if (refreshing || disposed) return;
     refreshing = true;
     const generation = workspaceGeneration;
     const wasAvailable = workbenchAvailable;
     const hadTasks = tasks.length > 0;
-    const before = JSON.stringify([
-      description,
-      tasks,
-      chats,
-      configured,
-      notice,
-      folders,
-      foldersReady,
-    ]);
+    const before = refreshState();
+    let failed = false;
     try {
       const bridge = host.marsWorkbench;
       if (bridge) {
@@ -766,10 +810,12 @@ export function createDesktopUI(host: DesktopHost) {
           const previous = task();
           tasks = t.result;
           const current = task();
-          // Load against the refreshed revision, including the final poll after completion.
+          // A short run can start and finish between polls or while hidden.
           if (
             current &&
-            (current.status === "running" || previous?.status === "running")
+            (current.status === "running" ||
+              previous?.status !== current.status ||
+              previous.revision !== current.revision)
           )
             detailsNeedRefresh = true;
         }
@@ -788,9 +834,13 @@ export function createDesktopUI(host: DesktopHost) {
         )
           return;
         if (r.ok) applyChatHistory(r);
-        else if (initialLoad) notice = r.error;
+        else {
+          failed = true;
+          if (initialLoad) notice = r.error;
+        }
       }
     } catch {
+      failed = true;
       if (generation === workspaceGeneration) workbenchAvailable = false;
       if (initialLoad)
         notice =
@@ -821,16 +871,14 @@ export function createDesktopUI(host: DesktopHost) {
         }
         const changed =
           wasAvailable !== workbenchAvailable ||
-          before !==
-            JSON.stringify([
-              description,
-              tasks,
-              chats,
-              configured,
-              notice,
-              folders,
-              foldersReady,
-            ]);
+          !sameData(before, refreshState());
+        polling.finished(
+          initialLoad ||
+            changed ||
+            failed ||
+            !workbenchAvailable ||
+            tasks.some((t) => t.status === "running"),
+        );
         const wasInitial = initialLoad;
         initialLoad = false;
         if (
@@ -848,6 +896,27 @@ export function createDesktopUI(host: DesktopHost) {
       }
     }
   }
+  async function finalAnswer(t: Task, bridge: ShellBridge) {
+    if (t.status !== "completed") return null;
+    const artifact = t.artifacts.findLast(
+      (ref) => ref.media_type === "text/plain",
+    );
+    if (!artifact || artifact.byte_length > 512 * 1024) return null;
+    const data = await bridge["tasks.artifact"]({
+      task_id: t.task_id,
+      artifact,
+    });
+    if (
+      !data.ok ||
+      !(await verifyArtifact(artifact, data.result, globalThis.crypto.subtle))
+    )
+      return null;
+    const bytes = Uint8Array.from(atob(data.result.data_base64), (c) =>
+      c.charCodeAt(0),
+    );
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return text.trim() ? text : null;
+  }
   async function loadDetails() {
     const t = task();
     const generation = ++detailGeneration;
@@ -858,7 +927,10 @@ export function createDesktopUI(host: DesktopHost) {
     if (inspectorOpen && detailTab !== "overview") render();
     try {
       const bridge = host.marsWorkbench;
-      const [v, d] = await Promise.all([
+      if (inspectorOpen && detailTab === "overview")
+        void loadVisibleTaskArtifacts();
+      const [answer, v, d] = await Promise.all([
+        finalAnswer(t, bridge).catch(() => null),
         bridge["tasks.verification"]({ task_id: id, include_check_logs: true }),
         bridge["tasks.diff"]({ task_id: id }),
       ]);
@@ -871,9 +943,13 @@ export function createDesktopUI(host: DesktopHost) {
       );
       if (disposed || generation !== detailGeneration || task()?.task_id !== id)
         return;
-      review = next;
+      review = { ...next, answer };
       detailError = !v.ok ? v.error.message : !d.ok ? d.error.message : "";
+      if (inspectorOpen && detailTab !== "overview") render();
       const rows = events.map((row) => row.event);
+      const inline = new Map<string, string>();
+      let inlineBytes = 0;
+      let includePayloads = true;
       const seen = new Set(rows.map((event) => event.event_id));
       let count = eventCount;
       let after = rows.at(-1)?.event_id;
@@ -881,10 +957,26 @@ export function createDesktopUI(host: DesktopHost) {
       // Advance the host cursor rather than repeatedly requesting its first page.
       // Bound each refresh; long histories continue from the last cursor next time.
       for (let page = 0; page < MAX_EVENT_PAGES; page++) {
-        const result = await bridge["tasks.events"]({
+        const params = {
           task_id: id,
           ...(after ? { after_event_id: after } : {}),
+        };
+        let result = await bridge["tasks.events"]({
+          ...params,
+          ...(includePayloads ? { include_payloads: true } : {}),
         });
+        if (
+          !result.ok &&
+          !disposed &&
+          generation === detailGeneration &&
+          task()?.task_id === id &&
+          includePayloads &&
+          (result.error.kind === "protocol" ||
+            result.error.kind === "unavailable")
+        ) {
+          includePayloads = false;
+          result = await bridge["tasks.events"](params);
+        }
         if (
           disposed ||
           generation !== detailGeneration ||
@@ -901,9 +993,22 @@ export function createDesktopUI(host: DesktopHost) {
           break;
         }
         if (seen.has(next)) break;
-        for (const event of result.result) {
+        for (const { inline_payload, ...event } of result.result) {
           if (seen.has(event.event_id)) continue;
           seen.add(event.event_id);
+          if (inline_payload) {
+            inline.set(event.event_id, inline_payload.data_base64);
+            inlineBytes += inline_payload.data_base64.length;
+            while (
+              inlineBytes > MAX_INLINE_CHARS ||
+              inline.size > MAX_EVENT_PAYLOADS
+            ) {
+              const oldest = inline.keys().next().value;
+              if (oldest === undefined) break;
+              inlineBytes -= inline.get(oldest)?.length ?? 0;
+              inline.delete(oldest);
+            }
+          }
           rows.push(event);
           count++;
         }
@@ -920,7 +1025,7 @@ export function createDesktopUI(host: DesktopHost) {
           if (
             hydrated.length >= MAX_EVENT_PAYLOADS ||
             event.payload.byte_length > 128 * 1024 ||
-            totalBytes + event.payload.byte_length > 512 * 1024
+            totalBytes + event.payload.byte_length > MAX_ACTIVITY_BYTES
           ) {
             hydrated.push({ event });
             continue;
@@ -946,10 +1051,20 @@ export function createDesktopUI(host: DesktopHost) {
               task()?.task_id !== id
             )
               return;
-            const payload = await bridge["tasks.artifact"]({
-              task_id: id,
-              artifact: event.payload,
-            });
+            const encoded = inline.get(event.event_id);
+            const payload =
+              encoded !== undefined
+                ? {
+                    ok: true as const,
+                    result: {
+                      data_base64: encoded,
+                      media_type: ref.media_type,
+                    },
+                  }
+                : await bridge["tasks.artifact"]({
+                    task_id: id,
+                    artifact: event.payload,
+                  });
             if (
               payload.ok &&
               (await verifyArtifact(
@@ -991,7 +1106,31 @@ export function createDesktopUI(host: DesktopHost) {
       review = undefined;
       detailError = "Could not load session details. Try refreshing.";
     }
-    if (!disposed) render();
+    if (!disposed) render(true);
+  }
+  async function loadVisibleTaskArtifacts() {
+    const bridge = host.marsWorkbench;
+    const id = task()?.task_id;
+    if (!bridge || !id) return;
+    const generation = detailGeneration;
+    const isCurrent = () =>
+      !disposed && generation === detailGeneration && task()?.task_id === id;
+    try {
+      const result = await bridge["tasks.inspect"]({ task_id: id });
+      if (!result.ok || !isCurrent()) return;
+      const artifacts: ArtifactView[] = [];
+      for (const ref of result.result.artifacts) {
+        if (!isCurrent()) return;
+        artifacts.push(
+          await loadTaskArtifact(bridge["tasks.artifact"], id, ref),
+        );
+      }
+      if (!isCurrent()) return;
+      taskArtifacts = artifacts;
+      if (inspectorOpen && detailTab === "overview") render();
+    } catch {
+      // Optional artifact previews do not affect the verification or activity panels.
+    }
   }
   function makeLocal(): LocalSession {
     const existing = localSession();
@@ -1227,7 +1366,7 @@ export function createDesktopUI(host: DesktopHost) {
           if (!r.ok) throw new Error(r.error.message);
           resetActivity();
           s.taskId = r.result.task_id;
-          tasks.unshift(r.result);
+          tasks = [r.result, ...tasks];
           s.draft = "";
           draft = "";
           save();
@@ -1255,6 +1394,11 @@ export function createDesktopUI(host: DesktopHost) {
       }
     }
   }
+  function requiredHostChecks(execute: boolean, ids: string[]) {
+    if (!execute) return [];
+    if (ids.length > 32) throw new Error("Choose at most 32 host checks.");
+    return ids.map((check_id) => ({ kind: "host_test" as const, check_id }));
+  }
   async function startTask() {
     const t = task();
     if (!t || !host.marsWorkbench)
@@ -1272,12 +1416,7 @@ export function createDesktopUI(host: DesktopHost) {
         : modelChoice === "default" && t.requested_model_id
           ? { model_id: null }
           : {}),
-      required_checks: approvals.execute
-        ? selectedCheckIds.map((id) => ({
-            kind: "host_test" as const,
-            check_id: id,
-          }))
-        : [],
+      required_checks: requiredHostChecks(approvals.execute, selectedCheckIds),
     });
     if (!r.ok) throw new Error(r.error.message);
     tasks = tasks.map((old) => (old.task_id === t.task_id ? r.result : old));
@@ -1846,6 +1985,8 @@ export function createDesktopUI(host: DesktopHost) {
           ? iconButton("Toggle session details", "split", () => {
               inspectorOpen = !inspectorOpen;
               render();
+              if (inspectorOpen && detailTab === "overview")
+                void loadVisibleTaskArtifacts();
             })
           : null,
       ),
@@ -2363,11 +2504,28 @@ export function createDesktopUI(host: DesktopHost) {
       ),
     );
   }
+  function focusArtifact(key: string) {
+    Array.from(root?.querySelectorAll<HTMLElement>("[data-focus-key]") ?? [])
+      .find((element) => element.getAttribute("data-focus-key") === key)
+      ?.focus({ preventScroll: true });
+  }
+  function openArtifact(id: string) {
+    artifactPane = { id, opener: id, mode: "preview" };
+    render();
+    focusArtifact("artifact-heading");
+  }
+  function closeArtifact() {
+    const opener = artifactPane?.opener;
+    artifactPane = undefined;
+    render();
+    if (opener) focusArtifact(`artifact-card:${opener}`);
+  }
   function sessionView() {
     const t = task();
     const c = chat();
     const pending = pendingChat?.id === sessionId ? pendingChat : undefined;
     if (t) return taskView(t);
+    const artifacts: ChatArtifact[] = [];
     const conversation = el("div", {
       class: `conversation ${c || pending ? "has-messages" : ""}`,
     });
@@ -2395,6 +2553,15 @@ export function createDesktopUI(host: DesktopHost) {
                       (action) => void interact(action),
                       workbenchNavigation,
                     ),
+                    (fence) => {
+                      const artifact = chatArtifact(index, fence);
+                      artifacts.push(artifact);
+                      return renderArtifactCard(
+                        shellDoc,
+                        artifact,
+                        openArtifact,
+                      );
+                    },
                   )
                 : undefined;
             reply?.append(m.content, true);
@@ -2496,11 +2663,31 @@ export function createDesktopUI(host: DesktopHost) {
       );
     }
     conversation.append(composer());
+    const selection = artifactPane;
+    const active = artifacts.find((artifact) => artifact.id === selection?.id);
     return el(
       "div",
       { class: "session-workspace" },
       conversation,
-      inspectorOpen && !data.mods.includes("focus") ? detailPanel() : null,
+      active && selection
+        ? (renderArtifactWorkspace(shellDoc, {
+            artifacts,
+            active,
+            mode: selection.mode,
+            clipboard: host.marsClipboard,
+            onSelect(id) {
+              artifactPane = { ...selection, id, mode: "preview" };
+              render();
+            },
+            onMode(mode) {
+              artifactPane = { ...selection, mode };
+              render();
+            },
+            onClose: closeArtifact,
+          }) as unknown as HTMLElement)
+        : inspectorOpen && !data.mods.includes("focus")
+          ? detailPanel()
+          : null,
     );
   }
   function buttonCard(title: string, sub: string, action: () => void) {
@@ -2513,6 +2700,10 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function taskView(t: Task) {
     const status = t.status;
+    const evidence = currentReview();
+    const completion =
+      status === "completed" ? completionSummary(evidence) : undefined;
+    const answer = completion && evidence?.answer;
     const review = t.recovery === "review_required";
     const resume =
       status === "paused" && t.recovery !== "no_session"
@@ -2563,9 +2754,9 @@ export function createDesktopUI(host: DesktopHost) {
           { class: "task-title" },
           el(
             "span",
-            { class: `status-pill ${status}` },
+            { class: `status-pill ${status}`, role: "status" },
             el("span", { class: `status-dot ${status}` }),
-            status,
+            completion?.label ?? status,
           ),
           el(
             "h1",
@@ -2599,25 +2790,33 @@ export function createDesktopUI(host: DesktopHost) {
               "div",
               { class: "message-copy" },
               el("strong", {}, activeBot().name),
-              el(
-                "p",
-                {},
-                status === "pending"
-                  ? "This session is saved and ready to start. Review the permissions below, then start when you’re ready."
-                  : status === "running"
-                    ? "Working in your local workspace. Session status updates automatically."
-                    : status === "completed"
-                      ? "The agent has finished. Review the changes and host verification before using the result."
-                      : status === "paused"
-                        ? t.recovery === "no_session"
-                          ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
-                          : review
-                            ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
-                            : "This session is paused and needs your attention."
-                        : status === "failed"
-                          ? "The session stopped with an error. Check your model connection and the session details."
-                          : "This session was cancelled.",
-              ),
+              answer ? el("div", { class: "message-text" }, answer) : null,
+              answer && completion && evidence?.diff?.files.length === 0
+                ? el(
+                    "details",
+                    { class: "muted" },
+                    el("summary", {}, "Expected file changes?"),
+                    el("p", {}, completion.message),
+                  )
+                : el(
+                    "p",
+                    answer ? { class: "muted" } : {},
+                    status === "pending"
+                      ? "This session is saved. If you want the agent to change files, enable Edit files below before starting."
+                      : status === "running"
+                        ? "Working in your local workspace. Session status updates automatically."
+                        : completion
+                          ? completion.message
+                          : status === "paused"
+                            ? t.recovery === "no_session"
+                              ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
+                              : review
+                                ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
+                                : "This session is paused and needs your attention."
+                            : status === "failed"
+                              ? "The session stopped with an error. Check your model connection and the session details."
+                              : "This session was cancelled.",
+                  ),
               review && resume
                 ? checkbox(
                     "I reviewed the interrupted work and it’s safe to continue.",
@@ -2906,7 +3105,13 @@ export function createDesktopUI(host: DesktopHost) {
                 el("h3", {}, "Workspace"),
                 el("p", {}, description?.workspaceLabel ?? "Local workspace"),
                 el("h3", {}, "Session status"),
-                el("p", {}, t.status),
+                el(
+                  "p",
+                  {},
+                  t.status === "completed"
+                    ? completionSummary(evidence).label
+                    : t.status,
+                ),
                 el("h3", {}, "Acceptance criteria"),
                 el(
                   "ul",
@@ -2919,6 +3124,20 @@ export function createDesktopUI(host: DesktopHost) {
                   {},
                   `Up to $${t.budget.max_usd} · ${Math.round(t.budget.max_duration_ms / 60000)} minutes`,
                 ),
+                taskArtifacts.length
+                  ? el(
+                      "section",
+                      { class: "task-artifacts" },
+                      el("h3", {}, "Artifacts"),
+                      ...taskArtifacts.map(
+                        (artifact) =>
+                          renderTaskArtifact(
+                            shellDoc,
+                            artifact,
+                          ) as unknown as HTMLElement,
+                      ),
+                    )
+                  : null,
               )
             : el(
                 "div",
@@ -3675,6 +3894,7 @@ export function createDesktopUI(host: DesktopHost) {
     }
     const generation = workspaceGeneration;
     const botApprovals = { read: true, write: false, execute: false };
+    const botCheckIds = new Set<string>();
     const title = el("input", {
       class: "field-input",
       "aria-label": "Session title",
@@ -3746,6 +3966,10 @@ export function createDesktopUI(host: DesktopHost) {
             throw new Error(
               "Enter a title and prompt under 8,000 characters without model keys.",
             );
+          const approvals = { ...botApprovals };
+          const required_checks = requiredHostChecks(approvals.execute, [
+            ...botCheckIds,
+          ]);
           const skillSelection = selection.skillIds.length
             ? { skill_ids: selection.skillIds }
             : {};
@@ -3800,7 +4024,8 @@ export function createDesktopUI(host: DesktopHost) {
               bridge?.["tasks.start"]({
                 task_id: created.task_id,
                 expected_revision: created.revision,
-                approvals: { ...botApprovals },
+                approvals,
+                required_checks,
                 model_id: selection.modelId,
                 ...skillSelection,
                 ...(selection.pricing
@@ -3918,6 +4143,24 @@ export function createDesktopUI(host: DesktopHost) {
       if (!available.length)
         picker.node.append(el("p", { class: "muted" }, "No available skills."));
       const folder = folderSelect(id, "Session folder");
+      const checks = description?.checks ?? [];
+      const hostChecks = el(
+        "fieldset",
+        { class: "skill-options" },
+        el("legend", {}, "Host checks"),
+        ...checks.map(({ id, label }) =>
+          checkbox(label, false, (checked) => {
+            if (checked) botCheckIds.add(id);
+            else botCheckIds.delete(id);
+          }),
+        ),
+      );
+      hostChecks.disabled = true;
+      const checkHint = el(
+        "p",
+        { class: "muted" },
+        "Enable Run commands to require host checks.",
+      );
       const add = el("input", { type: "checkbox" });
       const fields = folderFields();
       fields.node.hidden = true;
@@ -3945,10 +4188,15 @@ export function createDesktopUI(host: DesktopHost) {
               false,
               (value) => {
                 botApprovals.execute = value;
+                hostChecks.disabled = !value;
+                checkHint.hidden = value;
               },
               !description?.capabilities.execute,
             ),
           ),
+          description?.capabilities.execute && checks.length
+            ? el("div", {}, checkHint, hostChecks)
+            : null,
           el("label", {}, "Folder", folder),
           el("label", { class: "inline-check" }, add, "Create a new folder"),
           fields.node,
@@ -4885,8 +5133,15 @@ export function createDesktopUI(host: DesktopHost) {
       button("Start a session", () => newSession(), "button primary", "plus"),
     );
   }
-  function render() {
+  function render(preserveDiff = false) {
     if (disposed) return;
+    // Activity can finish after the user has expanded the current patch.
+    const expanded = preserveDiff
+      ? Array.from(
+          root?.querySelectorAll<HTMLDetailsElement>(".diff-file") ?? [],
+          (file) => file.open,
+        )
+      : [];
     if (page !== "settings") pilotDiagnostics = undefined;
     const focus =
       doc.activeElement?.getAttribute("data-focus") ??
@@ -4902,15 +5157,7 @@ export function createDesktopUI(host: DesktopHost) {
     const scroll = Array.from(
       root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
     ).map((node) => ({ className: node.className, top: node.scrollTop }));
-    const dark =
-      data.appearance === "dark" ||
-      data.mods.includes("midnight") ||
-      (data.appearance === "system" &&
-        host.matchMedia?.("(prefers-color-scheme: dark)").matches);
-    doc.documentElement.setAttribute(
-      "data-theme",
-      dark ? "dark" : data.appearance === "mars" ? "mars" : "light",
-    );
+    applyTheme();
     root?.setAttribute(
       "class",
       `${data.mods.includes("compact") ? "compact" : ""} ${sidebarOpen ? "" : "sidebar-hidden"} ${host.marsMenu ? "with-menubar" : ""}`,
@@ -5009,6 +5256,12 @@ export function createDesktopUI(host: DesktopHost) {
           )
         : el("span", { hidden: "" }),
     );
+    if (expanded.length)
+      root
+        ?.querySelectorAll<HTMLDetailsElement>(".diff-file")
+        .forEach((file, index) => {
+          if (expanded[index]) file.open = true;
+        });
     for (const item of scroll) {
       const node = Array.from(
         root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
@@ -5120,10 +5373,14 @@ export function createDesktopUI(host: DesktopHost) {
       if (!disposed) render();
     } catch {}
   }
+  const polling = desktopPolling(doc, () => {
+    if (!busy && !doc.querySelector(".modal-overlay")) void refresh();
+  });
   const timer = setInterval(() => {
     if (!busy && !doc.querySelector(".modal-overlay")) {
-      void refresh();
-      if (doc.querySelector("dialog.chat-comparison[open]")) return;
+      const comparing = !!doc.querySelector("dialog.chat-comparison[open]");
+      if (polling.tick(comparing || modelChoice === "paid")) void refresh();
+      if (comparing) return;
       if (
         cloud?.phase === "connected" &&
         Date.now() - lastSync >= 30000 &&
@@ -5131,11 +5388,13 @@ export function createDesktopUI(host: DesktopHost) {
       )
         void cloudAction({ action: "sync" }, true);
     }
-  }, 5000);
+  }, POLL_MS);
   const dispose = () => {
     closeComparison();
     disposed = true;
+    scheme?.removeEventListener("change", applyTheme);
     clearInterval(timer);
+    polling.dispose();
     stopExtensions?.();
     stopChatDeltas?.();
     clearPendingChat();

@@ -8,6 +8,9 @@
     "test": "bun test src",
     "typecheck": "tsc --noEmit -p ../../tsconfig.json"
   },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "18.20.0"
+  },
   "dependencies": {
     "@mars/contracts": "workspace:*",
     "@mars/execution": "workspace:*",

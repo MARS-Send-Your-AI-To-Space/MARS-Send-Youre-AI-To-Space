@@ -287,12 +287,14 @@ test("the shared ledger refuses a job that would overrun the task beside other s
 });
 
 test("one task slot stays free for the foreground run; queued jobs wait for a slot", async () => {
+  const now = Date.now();
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
   const started: string[] = [];
   const { service, tasks } = await setup({
+    service: { autoStart: false, now: () => now },
     task: makeTask({ max_concurrency: 2 }),
     run: async (input, context) => {
       started.push(input.request_id);
@@ -302,25 +304,29 @@ test("one task slot stays free for the foreground run; queued jobs wait for a sl
   });
   const a = await service.submit(ctx("a"), request());
   const b = await service.submit(ctx("b"), request());
-  await Bun.sleep(100);
+  await service.pump();
   expect(started).toEqual([a.request_id]);
   expect((await service.inspect(ctx("b"), b.request_id)).status).toBe("queued");
   // Another spender cannot take a slot either: the only background slot is in use.
   expect(
     await tasks.acquireSlot!(ctx(), "task-1", "other", {
-      now: Date.now(),
-      expiresAt: Date.now() + 1_000,
+      now,
+      expiresAt: now + 1_000,
     }),
   ).toBe(false);
   release();
+  expect((await settled(service, a.request_id, ctx("a"))).status).toBe(
+    "completed",
+  );
+  await service.pump();
   expect((await settled(service, b.request_id, ctx("b"))).status).toBe(
     "completed",
   );
   expect(started).toEqual([a.request_id, b.request_id]);
   expect(
     await tasks.acquireSlot!(ctx(), "task-1", "other", {
-      now: Date.now(),
-      expiresAt: Date.now() + 1_000,
+      now,
+      expiresAt: now + 1_000,
     }),
   ).toBe(true);
 });
@@ -519,7 +525,9 @@ test("reported usage over the job budget fails the job and aborts the worker", a
 
 test("sessions are shared only between jobs of the same task with the same key", async () => {
   const seen: (string | null)[] = [];
+  const now = Date.now();
   const { service } = await setup({
+    service: { now: () => now },
     run: async (input, context) => {
       const state = await context.loadSession();
       seen.push(state ? new TextDecoder().decode(state) : null);
@@ -551,23 +559,28 @@ test("stale revisions and terminal tasks cancel active jobs", async () => {
 });
 
 test("a run interrupted by shutdown is requeued and finished by the next process", async () => {
+  const now = Date.now();
+  const started = Promise.withResolvers<AbortSignal>();
   const { service, root, tasks } = await setup({
-    run: async (_input, context) =>
-      new Promise((_, reject) =>
-        context.signal.addEventListener("abort", () =>
-          reject(new Error("closed")),
-        ),
-      ),
+    service: { now: () => now },
+    run: async (_input, { signal }) => {
+      started.resolve(signal);
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("closed"))),
+      );
+    },
   });
   const job = await service.submit(ctx(), request());
-  await Bun.sleep(50);
+  const signal = await started.promise;
   await service.close({ drainMs: 100 });
+  expect(signal.reason).toBe("closed");
   services.splice(services.indexOf(service), 1);
   const next = await createBrowserService({
     rootDir: path.join(root, "browser"),
     tasks,
     artifacts: tasks.artifacts,
     worker: worker(completing),
+    now: () => now,
     leaseMs: 300,
     pollMs: 10,
   });
@@ -733,16 +746,20 @@ test("a retry may cite evidence identical to what an earlier attempt captured", 
 });
 
 test("jobs sharing a session key run one at a time; jobs without a key stay concurrent", async () => {
+  const now = Date.now();
+  const sharedGate = Promise.withResolvers<void>();
+  const unsharedGate = Promise.withResolvers<void>();
   let active = 0;
   let peakShared = 0;
   let peakUnshared = 0;
   let sessionText = "";
   const { service } = await setup({
+    service: { autoStart: false, now: () => now },
     run: async (input, context) => {
       active += 1;
       if (input.session_key) peakShared = Math.max(peakShared, active);
       else peakUnshared = Math.max(peakUnshared, active);
-      await Bun.sleep(60);
+      await (input.session_key ? sharedGate : unsharedGate).promise;
       if (input.session_key) {
         const before = await context.loadSession();
         const text = before ? new TextDecoder().decode(before) : "";
@@ -760,21 +777,32 @@ test("jobs sharing a session key run one at a time; jobs without a key stay conc
       service.submit(ctx(goal), request({ goal, session_key: "login" })),
     ),
   );
-  for (const [index, job] of shared.entries())
-    expect(
-      (await settled(service, job.request_id, ctx(["a", "b"][index]))).status,
-    ).toBe("completed");
+  // Let the scheduler admit every eligible job before any worker can finish.
+  await service.pump();
+  expect(active).toBe(1);
+  sharedGate.resolve();
+  const results = shared.map((job, index) =>
+    settled(service, job.request_id, ctx(["a", "b"][index])),
+  );
+  await Promise.race(results);
+  await service.pump();
+  for (const result of await Promise.all(results))
+    expect(result.status).toBe("completed");
   expect(peakShared).toBe(1);
   // The second job loaded the first one's save, so neither save is lost.
   const reader = await service.submit(
     ctx("c"),
     request({ goal: "c", session_key: "login" }),
   );
+  await service.pump();
   await settled(service, reader.request_id, ctx("c"));
   expect(["a;b;c;", "b;a;c;"]).toContain(sessionText);
   const unshared = await Promise.all(
     ["x", "y"].map((goal) => service.submit(ctx(goal), request({ goal }))),
   );
+  await service.pump();
+  expect(active).toBe(2);
+  unsharedGate.resolve();
   for (const [index, job] of unshared.entries())
     await settled(service, job.request_id, ctx(["x", "y"][index]));
   expect(peakUnshared).toBe(2);

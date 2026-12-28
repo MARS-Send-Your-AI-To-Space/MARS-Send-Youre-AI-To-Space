@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { CLIPBOARD_CHANNEL, type ClipboardApi } from "../shared/clipboard";
 import { IDE_CHANNEL, IDE_EDIT_CHANNEL, type IdeApi } from "../shared/ide";
 import {
   BRIDGE_CHANNEL,
@@ -89,5 +90,11 @@ if (typeof contextBridge?.exposeInMainWorld === "function") {
       request: (request) =>
         ipcRenderer.invoke(PILOT_DIAGNOSTICS_CHANNEL, request),
     } satisfies PilotDiagnosticsApi),
+  );
+  contextBridge.exposeInMainWorld(
+    "marsClipboard",
+    Object.freeze({
+      writeText: (text) => ipcRenderer.invoke(CLIPBOARD_CHANNEL, text),
+    } satisfies ClipboardApi),
   );
 }

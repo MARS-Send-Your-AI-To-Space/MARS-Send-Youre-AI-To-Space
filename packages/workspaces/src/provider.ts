@@ -74,6 +74,7 @@ import {
 } from "./store";
 import {
   assertArtifactBytes,
+  collectedFileMediaType,
   compareStrings,
   DEFAULT_WORKSPACE_LIMITS,
   ensureDirectory,
@@ -1790,7 +1791,7 @@ export async function createLocalWorkspaceProvider(
             await options.artifacts.put(
               context,
               currentFile.data,
-              "application/octet-stream",
+              collectedFileMediaType(file.path, currentFile.data),
             ),
           );
           assertArtifactBytes(currentFile.data, artifact);

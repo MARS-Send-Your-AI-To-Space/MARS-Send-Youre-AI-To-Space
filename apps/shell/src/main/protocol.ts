@@ -1,5 +1,4 @@
 import {
-  EventEnvelopeSchema,
   JournalResultSchema,
   PatchExportSchema,
   ReviewVerificationViewSchema,
@@ -8,6 +7,7 @@ import {
 } from "@mars/contracts";
 import { z } from "zod";
 import {
+  ActivityEventSchema,
   ArtifactDataSchema,
   ChangesResultSchema,
   DescribeResultSchema,
@@ -77,7 +77,7 @@ export const ResultSchema = {
   "workbench.describe": DescribeResultSchema,
   "tasks.list": z.array(TaskSchema).max(10_000),
   "tasks.inspect": InspectResultSchema,
-  "tasks.events": z.array(EventEnvelopeSchema).max(10_000),
+  "tasks.events": z.array(ActivityEventSchema).max(10_000),
   "tasks.artifact": ArtifactDataSchema,
   "tasks.diff": DiffResultSchema,
   "tasks.changes": ChangesResultSchema,

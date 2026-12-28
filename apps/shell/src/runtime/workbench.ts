@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
-import { loadModelRegistry } from "@mars/providers";
+import { createProviderAdapter, loadModelRegistry } from "@mars/providers";
 import { createWorkbenchService } from "@mars/workbench";
 import { z } from "zod";
 import { isLocalDockerHost } from "../../../../packages/workspaces/src/docker-host";
@@ -45,6 +45,7 @@ const CustomProviderStartSchema = z
     kind: z.enum(["openai-compatible", "anthropic"]),
     baseUrl: z.string().url().max(256),
     apiKeyEnv: z.string().regex(/^MARS_PROVIDER_[A-Z0-9_]{1,48}_API_KEY$/),
+    freeAgentContextWindow: z.number().int().positive().safe().optional(),
     defaultModel: z.string().min(1).max(160),
   })
   .strict();
@@ -113,6 +114,90 @@ export function desktopDelegation(setting: string | undefined) {
     : {};
 }
 
+function desktopRegistry(
+  baseRegistry: Awaited<ReturnType<typeof loadModelRegistry>>,
+  {
+    providerKeys,
+    customProviders,
+  }: Pick<z.infer<typeof StartSchema>, "providerKeys" | "customProviders">,
+) {
+  const configuredDesktopProviders = DESKTOP_EXTRA_PROVIDERS.filter(
+    (provider) =>
+      Boolean(providerKeys?.[provider.apiKeyEnv]) &&
+      !baseRegistry.getProvider(provider.id),
+  );
+  // Host models may reference the settings provider by its original ID.
+  // Only namespace opted-in endpoints that collide (e.g. built-in Ollama).
+  const custom = (customProviders ?? [])
+    .map((provider) =>
+      provider.freeAgentContextWindow && baseRegistry.getProvider(provider.id)
+        ? { ...provider, id: `custom:${provider.id}` }
+        : provider,
+    )
+    .filter((provider) => !baseRegistry.getProvider(provider.id));
+  if (!custom.length && !configuredDesktopProviders.length) return baseRegistry;
+  const models = custom
+    .map((provider) => ({
+      id: `${provider.id}/${provider.defaultModel}`,
+      providerId: provider.id,
+      model: provider.defaultModel,
+      capabilities: {
+        tools: provider.freeAgentContextWindow !== undefined,
+        vision: false,
+        contextWindow: provider.freeAgentContextWindow ?? 128_000,
+      },
+      pricing: {
+        free:
+          provider.freeAgentContextWindow !== undefined &&
+          custom.filter((other) => other.apiKeyEnv === provider.apiKeyEnv)
+            .length === 1,
+      },
+    }))
+    .map((model) =>
+      model.pricing.free && baseRegistry.getModel(model.id)
+        ? { ...model, id: `custom-model:${model.id}` }
+        : model,
+    )
+    .filter((model) => !baseRegistry.getModel(model.id));
+  const factory = baseRegistry.adapterFactory ?? createProviderAdapter;
+  return baseRegistry.extend({
+    adapterFactory(provider, options) {
+      if (
+        !custom.some(
+          (item) => item.id === provider.id && item.freeAgentContextWindow,
+        )
+      )
+        return factory(provider, options);
+      // Agent consent covers only the endpoint entered in Settings.
+      const send = options?.fetch ?? fetch;
+      return factory(provider, {
+        ...options,
+        fetch: (url, init) => send(url, { ...init, redirect: "error" }),
+      });
+    },
+    providers: [
+      ...configuredDesktopProviders,
+      ...custom.map(({ id, kind, baseUrl, apiKeyEnv }) => ({
+        id,
+        kind,
+        baseUrl,
+        apiKeyEnv,
+      })),
+    ],
+    models,
+    routes: {
+      default: [
+        ...new Set([
+          ...(baseRegistry.routes.default ?? []),
+          ...models
+            .filter((model) => model.pricing.free)
+            .map((model) => model.id),
+        ]),
+      ],
+    },
+  });
+}
+
 async function serve(): Promise<void> {
   const input = createInterface({ input: process.stdin, terminal: false });
   let stop: () => void = () => {};
@@ -157,40 +242,10 @@ async function serve(): Promise<void> {
         ...(openRouterKey ? { OPENROUTER_API_KEY: openRouterKey } : {}),
       },
     });
-    const configuredDesktopProviders = DESKTOP_EXTRA_PROVIDERS.filter(
-      (provider) =>
-        Boolean(providerKeys?.[provider.apiKeyEnv]) &&
-        !baseRegistry.getProvider(provider.id),
-    );
-    const newCustomProviders = (customProviders ?? []).filter(
-      (provider) => !baseRegistry.getProvider(provider.id),
-    );
-    const extraProviders = [
-      ...configuredDesktopProviders,
-      ...newCustomProviders.map((provider) => ({
-        id: provider.id,
-        kind: provider.kind,
-        baseUrl: provider.baseUrl,
-        apiKeyEnv: provider.apiKeyEnv,
-      })),
-    ];
-    const registry =
-      extraProviders.length > 0
-        ? baseRegistry.extend({
-            providers: extraProviders,
-            models: newCustomProviders.map((provider) => ({
-              id: `${provider.id}/${provider.defaultModel}`,
-              providerId: provider.id,
-              model: provider.defaultModel,
-              capabilities: {
-                tools: true,
-                vision: false,
-                contextWindow: 128_000,
-              },
-              pricing: { free: false },
-            })),
-          })
-        : baseRegistry;
+    const registry = desktopRegistry(baseRegistry, {
+      providerKeys,
+      customProviders,
+    });
     const sandboxDockerPath = dockerPath ?? Bun.which("docker");
     const service = await createWorkbenchService({
       ...desktopDelegation(process.env.MARS_DESKTOP_DELEGATION),

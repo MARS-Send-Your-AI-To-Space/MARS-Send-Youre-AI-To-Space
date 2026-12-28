@@ -517,6 +517,36 @@ export function defineProviderConformance(
     );
 
     test(
+      "collect labels known UTF-8 files but not binary or unknown outputs",
+      withFixture(async (fx) => {
+        const ws = await fx.provider.prepare(context, "task-media");
+        await writeText(fx, ws, "README.md", "# Résumé\n");
+        await writeText(fx, ws, "binary.json", "a\0b");
+        await writeText(fx, ws, "docs/report.JSON", '{"ok":true}');
+        await writeText(fx, ws, "unknown.bin", "hello");
+        await writeText(fx, ws, "output.txt", "not the task answer");
+        const invalid = await fx.artifacts.put(
+          context,
+          new Uint8Array([255]),
+          "text/plain",
+        );
+        await fx.provider.write(context, ws, "invalid.md", invalid);
+        const candidate = await fx.provider.inspect(context, ws.workspace_id);
+        const refs = await fx.provider.collect(context, candidate);
+        expect(refs.map((ref) => ref.media_type)).toEqual([
+          "text/x-diff; charset=utf-8",
+          "text/markdown; charset=utf-8",
+          "application/octet-stream",
+          "application/json",
+          "application/octet-stream",
+          "application/octet-stream",
+          "application/octet-stream",
+        ]);
+      }),
+      T,
+    );
+
+    test(
       "exportPatch reproduces the exact tested candidate",
       withFixture(async (fx) => {
         const ws = await fx.provider.prepare(context, "task-export");

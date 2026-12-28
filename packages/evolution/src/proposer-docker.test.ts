@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1187,7 +1187,7 @@ describe("EvolutionService with model proposer and Docker --network=none builds"
       const base = createFixtureEvaluator({ usdPerTrialPerEffort: 0 });
       const runDuration = 120_000;
       let clock = 1_000;
-      let signalAtProvider: AbortSignal | undefined;
+      const dispatched = Promise.withResolvers<AbortSignal>();
       const service = await EvolutionService.open({
         storeDir: fixture.storeDir,
         workDir: fixture.workDir,
@@ -1204,9 +1204,10 @@ describe("EvolutionService with model proposer and Docker --network=none builds"
         proposer: createModelProposer({
           client: {
             async complete(_request, _selection, signal) {
-              signalAtProvider = signal;
+              if (!signal) throw new Error("Missing proposal deadline");
+              dispatched.resolve(signal);
               return new Promise((_resolve, reject) => {
-                signal?.addEventListener("abort", () => reject(signal.reason), {
+                signal.addEventListener("abort", () => reject(signal.reason), {
                   once: true,
                 });
               });
@@ -1220,8 +1221,18 @@ describe("EvolutionService with model proposer and Docker --network=none builds"
           selection: { stages: [{ tasks: ["s1"] }], repeats: 1 },
           budget: { ...cfg.budget, max_duration_ms: runDuration },
         });
-        expect((await service.run("run-1")).status).toBe("deadline_exceeded");
-        expect(signalAtProvider?.aborted).toBe(true);
+        jest.useFakeTimers();
+        try {
+          const run = service.run("run-1");
+          const signal = await dispatched.promise;
+          jest.advanceTimersByTime(79);
+          expect(signal.aborted).toBe(false);
+          jest.advanceTimersByTime(1);
+          expect(signal.aborted).toBe(true);
+          expect((await run).status).toBe("deadline_exceeded");
+        } finally {
+          jest.useRealTimers();
+        }
         expect((await service.verify("run-1")).ok).toBe(true);
       } finally {
         service.close();

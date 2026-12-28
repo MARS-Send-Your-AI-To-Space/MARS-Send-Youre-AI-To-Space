@@ -6,7 +6,7 @@ import {
 import { diffDigest } from "@mars/workbench";
 import { patchSha256 } from "../../../packages/workbench/src/host-verification";
 import { reviewSelection } from "../src/renderer/change-picker";
-import { reviewPatch } from "../src/renderer/patch-review";
+import { completionSummary, reviewPatch } from "../src/renderer/patch-review";
 import { renderPatchReview } from "../src/renderer/patch-review-view";
 import type { DiffResult } from "../src/shared/methods";
 import { MiniDocument, type MiniElement, serialize } from "./mini-dom";
@@ -299,3 +299,28 @@ test.each(["failed", "inconclusive"] as const)(
     expect(serialize(checks)).toContain("&lt;script&gt;literal&lt;/script&gt;");
   },
 );
+
+test("an empty diff reports no edits without failing an answer-only session", async () => {
+  const { task } = await fixture();
+  const review = await reviewPatch(task, { files: [] }, undefined);
+  const summary = completionSummary(review);
+  expect(summary.label).toBe("Finished · No file changes");
+  expect(summary.message).toContain("If you expected edits");
+  expect(summary.message).toContain("Edit files");
+  expect(task.status).toBe("completed");
+  expect(
+    (renderPatchReview(new MiniDocument(), review, "changes") as MiniElement)
+      .textContent,
+  ).toContain("No file changes in this session.");
+});
+
+test("completion distinguishes a real diff from loading and unavailable evidence", async () => {
+  const { task, diff, view } = await fixture();
+  expect(completionSummary(await reviewPatch(task, diff, view)).label).toBe(
+    "Completed",
+  );
+  expect(completionSummary(null).message).toContain("Checking");
+  expect(
+    completionSummary(await reviewPatch(task, undefined, view)).message,
+  ).toContain("could not be confirmed");
+});

@@ -1,3 +1,5 @@
+// Load the real runtime during suite discovery, not on the first worker test's clock.
+import "@oh-my-pi/pi-coding-agent";
 import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";

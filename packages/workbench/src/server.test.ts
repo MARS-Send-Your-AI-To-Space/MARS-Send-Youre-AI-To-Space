@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { EventEnvelope, Scope, Task } from "@mars/contracts";
+import { ExecutionRuntimeLoadError } from "@mars/execution/preflight";
+import {
+  DEFAULT_WORKSPACE_LIMITS,
+  validateRelativePath,
+} from "@mars/workspaces";
 import { MarsClient } from "../../../apps/vscode/src/client";
 import { HttpRpcTransport } from "../../../apps/vscode/src/rpc";
 import {
@@ -240,6 +245,30 @@ function fixture(overrides: Partial<WorkbenchOperations> = {}) {
     });
   return { server, api, calls, url, send };
 }
+
+test.each(["../x", ".env"])(
+  "workspace policy denials for %s return HTTP 403",
+  async (path) => {
+    const { send } = fixture({
+      async diff() {
+        validateRelativePath(path, DEFAULT_WORKSPACE_LIMITS);
+        throw new Error("Expected workspace policy denial");
+      },
+    });
+    const response = await send({
+      method: "tasks.diff",
+      context,
+      params: { task_id: "task" },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "forbidden",
+        message: "The workbench request is not permitted.",
+      },
+    });
+  },
+);
 
 test("bot session RPC strictly dispatches catalogs, folder changes, and launch selections", async () => {
   const now = "2026-11-01T12:00:00.000Z";
@@ -1119,4 +1148,29 @@ test("skill RPC methods are validated and answer unavailable without a skill sto
     params: {},
   });
   expect(response.status).toBe(503);
+});
+
+test("a runtime import failure gives safe task recovery guidance", async () => {
+  const { send } = fixture({
+    async start() {
+      throw new ExecutionRuntimeLoadError(new Error("private path"));
+    },
+  });
+  const response = await send({
+    method: "tasks.start",
+    context,
+    params: {
+      task_id: "task",
+      expected_revision: 0,
+      approvals: { read: true, write: false, execute: false },
+    },
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    error: {
+      code: "runtime_unavailable",
+      message:
+        "Could not load the execution runtime. Retry the task. If this persists, restart the workbench.",
+    },
+  });
 });

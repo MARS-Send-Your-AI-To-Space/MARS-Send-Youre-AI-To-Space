@@ -134,6 +134,7 @@ export function findDesktopProvider(
 }
 
 export type CustomProviderMetadata = {
+  freeAgentContextWindow?: number | undefined;
   id: string;
   label: string;
   kind: ProviderKind;
@@ -143,6 +144,7 @@ export type CustomProviderMetadata = {
 };
 
 export type CustomProviderInput = {
+  freeAgentContextWindow?: number | undefined;
   label: string;
   id?: string;
   kind: ProviderKind;

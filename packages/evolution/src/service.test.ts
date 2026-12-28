@@ -379,10 +379,10 @@ describe("durability and service boundaries", () => {
         },
       },
     });
-    await fixture.start(
-      service,
-      runConfig({ children_per_generation: 2, generations: 2 }),
-    );
+    const config = runConfig({ children_per_generation: 2, generations: 2 });
+    // These proposals only edit data. Build the same bundle in one process per candidate.
+    config.harness.build.argv = ["/bin/cp", "-R", "harness", "dist"];
+    await fixture.start(service, config);
     expect(await codeOf(service.run("run-1"))).toBe("closed");
     const proposedBefore = fixture.contexts.length;
     expect(proposedBefore).toBe(2);

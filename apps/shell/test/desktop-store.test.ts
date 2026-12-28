@@ -6,6 +6,7 @@ import type { FixtureData } from "../scripts/fixture-workbench";
 import {
   botDashboard,
   defaultDesktopData,
+  desktopTheme,
   parseDesktopData,
   scopedTasks,
   serializeDesktopData,
@@ -154,4 +155,18 @@ test("every appearance survives a saved-profile reload, including Mars", () => {
   expect(
     parseDesktopData('{"version":1,"appearance":"unknown"}').appearance,
   ).toBe("light");
+});
+
+test("desktop and model settings resolve saved themes, system changes and Midnight alike", () => {
+  for (const appearance of ["light", "dark", "mars", "system"] as const) {
+    const data = parseDesktopData(JSON.stringify({ version: 1, appearance }));
+    expect(desktopTheme(data, false)).toBe(
+      appearance === "system" ? "light" : appearance,
+    );
+    expect(desktopTheme(data, true)).toBe(
+      appearance === "system" ? "dark" : appearance,
+    );
+    data.mods = ["midnight"];
+    expect(desktopTheme(data, false)).toBe("dark");
+  }
 });

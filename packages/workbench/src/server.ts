@@ -3,8 +3,6 @@ import {
   type ArtifactRef,
   type CheckpointRef,
   type CreateSessionFolder,
-  type EventEnvelope,
-  EventEnvelopeSchema,
   type JournalResult,
   JournalResultSchema,
   type PatchExport,
@@ -22,8 +20,11 @@ import {
   VerificationViewSchema,
   type WorkspaceRef,
 } from "@mars/contracts";
+import { ExecutionRuntimeLoadError } from "@mars/execution/preflight";
 import { z } from "zod";
 import {
+  type ActivityEvent,
+  ActivityEventSchema,
   type ArtifactData,
   ArtifactDataSchema,
   type ChangesResult,
@@ -130,7 +131,8 @@ export interface WorkbenchOperations {
     context: RequestContext,
     taskId: string,
     cursor?: string,
-  ): Promise<EventEnvelope[]>;
+    includePayloads?: boolean,
+  ): Promise<ActivityEvent[]>;
   artifact(
     context: RequestContext,
     taskId: string,
@@ -220,6 +222,7 @@ export type RpcErrorCode =
   | "conflict"
   | "patch_round_trip_failed"
   | "unavailable"
+  | "runtime_unavailable"
   | "model_unavailable"
   | "too_large"
   | "internal_error";
@@ -243,6 +246,11 @@ const errors: Record<RpcErrorCode, { status: number; message: string }> = {
     message: "The patch could not be reconstructed from the task baseline.",
   },
   unavailable: { status: 503, message: "Workbench execution is unavailable." },
+  runtime_unavailable: {
+    status: 503,
+    message:
+      "Could not load the execution runtime. Retry the task. If this persists, restart the workbench.",
+  },
   model_unavailable: {
     status: 503,
     message:
@@ -286,16 +294,16 @@ function stripSessionMetadata<T extends Task>(task: T) {
   } = task;
   return legacy;
 }
-const eventList = z.array(EventEnvelopeSchema).max(10_000);
+const eventList = z.array(ActivityEventSchema).max(10_000);
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-function eventPage(events: EventEnvelope[]): EventEnvelope[] {
+function eventPage(events: ActivityEvent[]): ActivityEvent[] {
   if (!Array.isArray(events)) throw new WorkbenchError("internal_error");
-  const page: EventEnvelope[] = [];
+  const page: ActivityEvent[] = [];
   let bytes = Buffer.byteLength('{"result":[]}');
   for (const value of events) {
     if (page.length >= MAX_EVENT_PAGE_EVENTS) break;
-    const event = EventEnvelopeSchema.parse(value);
+    const event = ActivityEventSchema.parse(value);
     const size =
       Buffer.byteLength(JSON.stringify(event)) + (page.length ? 1 : 0);
     if (bytes + size > MAX_RESPONSE_BYTES) {
@@ -326,6 +334,7 @@ function responseError(code: RpcErrorCode): Response {
 
 function errorCode(error: unknown): RpcErrorCode {
   if (error instanceof WorkbenchError) return error.code;
+  if (error instanceof ExecutionRuntimeLoadError) return "runtime_unavailable";
   if (error instanceof Error && "code" in error) {
     switch (error.code) {
       case "stale_revision":
@@ -338,6 +347,7 @@ function errorCode(error: unknown): RpcErrorCode {
       case "not_found":
         return "not_found";
       case "unsafe_path":
+      case "policy":
       case "permission_denied":
       case "scope_denied":
         return "forbidden";
@@ -477,6 +487,7 @@ async function dispatch(
           context,
           request.params.task_id,
           request.params.after_event_id,
+          request.params.include_payloads,
         ),
       );
     case "tasks.artifact":
@@ -619,6 +630,8 @@ function validateResult(request: RpcRequest, result: unknown, scope: Scope) {
     const seen = new Set<string>();
     for (const event of eventList.parse(result)) {
       if (
+        (event.inline_payload !== undefined &&
+          !request.params.include_payloads) ||
         !sameScope(event.scope, scope) ||
         event.task_id !== request.params.task_id ||
         event.event_id === request.params.after_event_id ||

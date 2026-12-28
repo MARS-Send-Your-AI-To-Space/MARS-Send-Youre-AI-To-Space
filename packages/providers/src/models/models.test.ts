@@ -21,7 +21,7 @@ import type { ProviderAdapter } from "./adapter-types";
 import { createAnthropicAdapter } from "./anthropic";
 import { discoverModels } from "./discovery";
 import { ProviderError } from "./errors";
-import { assertOk, readSseFrames } from "./http";
+import { assertOk, parseRetryAfter, readSseFrames } from "./http";
 import { createOpenAICompatibleAdapter } from "./openai-compatible";
 import { loadModelRegistry } from "./registry";
 import { ModelRouter } from "./router";
@@ -29,6 +29,14 @@ import { ModelRouter } from "./router";
 const request: ChatRequest = {
   messages: [{ role: "user", content: "Hello" }],
 };
+
+test("parseRetryAfter ignores whitespace-only headers instead of returning 0ms", () => {
+  expect(parseRetryAfter(null)).toBeUndefined();
+  expect(parseRetryAfter("   ")).toBeUndefined();
+  expect(parseRetryAfter("\t\n")).toBeUndefined();
+  expect(parseRetryAfter(" 2 ")).toBe(2000);
+  expect(parseRetryAfter("0")).toBe(0);
+});
 
 function model(
   id: string,
@@ -2068,7 +2076,7 @@ test("both adapters report malformed tool-argument JSON with the same error in b
   }
 });
 
-test("all four adapter paths report usage only for integer token counts", async () => {
+test("all four adapter paths report usage only for non-negative integer token counts", async () => {
   const openai = (usage: unknown, stream: boolean) => {
     const adapter = createOpenAICompatibleAdapter(
       provider("stub", "https://models.example/v1"),
@@ -2076,6 +2084,7 @@ test("all four adapter paths report usage only for integer token counts", async 
         fetch: async () =>
           stream
             ? sseResponse([
+                'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n',
                 `data: ${JSON.stringify({
                   choices: [
                     { delta: { content: "hi" }, finish_reason: "stop" },
@@ -2107,10 +2116,11 @@ test("all four adapter paths report usage only for integer token counts", async 
                   type: "message_start",
                   message: { usage: { input_tokens: input } },
                 })}\n\n`,
+                'event: message_delta\ndata: {"type":"message_delta","delta":{},"usage":{"output_tokens":1}}\n\n',
                 `event: message_delta\ndata: ${JSON.stringify({
                   type: "message_delta",
                   delta: { stop_reason: "end_turn" },
-                  usage: { output_tokens: output },
+                  usage: { input_tokens: null, output_tokens: output },
                 })}\n\n`,
                 'event: message_stop\ndata: {"type":"message_stop"}\n\n',
               ])
@@ -2139,6 +2149,27 @@ test("all four adapter paths report usage only for integer token counts", async 
       outputTokens: 2,
     });
     expect((await anthropic(3, 2.5, stream)).usage).toBeUndefined();
+    for (const [input, output] of [
+      [-1, 2],
+      [3, -1],
+    ]) {
+      expect(
+        (
+          await openai(
+            { prompt_tokens: input, completion_tokens: output },
+            stream,
+          )
+        ).usage,
+      ).toBeUndefined();
+      expect((await anthropic(input, output, stream)).usage).toBeUndefined();
+    }
+    expect(
+      (await openai({ prompt_tokens: 0, completion_tokens: 0 }, stream)).usage,
+    ).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect((await anthropic(0, 0, stream)).usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+    });
   }
 });
 

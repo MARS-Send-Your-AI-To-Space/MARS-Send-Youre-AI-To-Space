@@ -281,7 +281,8 @@ export function createAnthropicAdapter(
             if (typeof message.model === "string")
               responseModel = message.model;
             const usage = asObject(message.usage);
-            inputTokens = tokenCount(usage.input_tokens) ?? inputTokens;
+            if (usage.input_tokens != null)
+              inputTokens = tokenCount(usage.input_tokens);
             cacheReadTokens = cacheReadCount(usage) ?? cacheReadTokens;
             cacheWriteTokens = cacheWriteCount(usage) ?? cacheWriteTokens;
           } else if (eventType === "content_block_start") {
@@ -329,8 +330,10 @@ export function createAnthropicAdapter(
             if (typeof delta.stop_reason === "string")
               finishReason = delta.stop_reason;
             const usage = asObject(payload.usage);
-            inputTokens = tokenCount(usage.input_tokens) ?? inputTokens;
-            outputTokens = tokenCount(usage.output_tokens) ?? outputTokens;
+            if (usage.input_tokens != null)
+              inputTokens = tokenCount(usage.input_tokens);
+            if ("output_tokens" in usage)
+              outputTokens = tokenCount(usage.output_tokens);
             cacheReadTokens = cacheReadCount(usage) ?? cacheReadTokens;
             cacheWriteTokens = cacheWriteCount(usage) ?? cacheWriteTokens;
           } else if (eventType === "message_stop") {

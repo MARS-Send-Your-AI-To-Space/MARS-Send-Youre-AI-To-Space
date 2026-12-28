@@ -3,13 +3,17 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./preflight": "./src/preflight.ts"
+  },
   "dependencies": {
     "@mars/contracts": "workspace:*",
     "@mars/mcp-client": "workspace:*",
     "@mars/output-format": "workspace:*",
     "@mars/providers": "workspace:*",
     "@mars/workspaces": "workspace:*",
+    "@oh-my-pi/omptype": "18.20.0",
     "@oh-my-pi/pi-ai": "18.20.0",
     "@oh-my-pi/pi-coding-agent": "18.20.0",
     "@oh-my-pi/pi-natives": "18.20.0",
