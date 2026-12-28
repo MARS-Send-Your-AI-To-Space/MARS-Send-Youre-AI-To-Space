@@ -151,7 +151,7 @@ This writes `MARS_<version>_<arch>.deb` and `MARS_<version>_<arch>.AppImage` und
 
 The packages need the glibc of the build host or newer, so build on the oldest distribution you support. The AppImage expects the host's graphics libraries (`libgbm1`, `libegl1`, `libgles2`), which desktop installs already have. Saved API keys need a Secret Service keyring such as GNOME Keyring; without one they last until MARS quits.
 
-Extra arguments go to Tauri, for example `package:tauri:linux --config '{"version":"0.0.6"}'`. Each run clears `target/release/bundle`.
+Only native release builds are supported. Pass Tauri configuration with `--config`, for example `package:tauri:linux --config '{"version":"0.0.6"}'`. Each run clears `target/release/bundle`.
 
 ### Rust shell on Windows
 
@@ -162,7 +162,7 @@ bun install --frozen-lockfile --ignore-scripts
 bun run --cwd apps/shell package:tauri:windows
 ```
 
-This builds unsigned per-user NSIS and per-machine MSI installers. Bun and the workbench are installed in `workbench\` beside the executable. Installers cannot carry the workbench's directory junctions, so they run `windows-junctions.ts` with the bundled Bun after installing and before removing files (`apps/shell/src-tauri/windows/`). These installers have not been run on Windows.
+This builds unsigned per-user NSIS and per-machine MSI installers. Bun and the workbench are installed in `workbench\` beside the executable. The build expands workspace junctions to normal files, so installation and rollback need no custom scripts. NSIS registers MARS Rust and MSI registers MARS Rust Machine, separate from Electron (MARS). Keep the default installation paths. As on Linux, only native release builds are supported.
 
 ## Run from source
 

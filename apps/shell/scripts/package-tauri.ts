@@ -259,6 +259,16 @@ async function packageWindows(extra: string[]) {
   console.log(`Built MARS installers in ${bundles}`);
 }
 
+export function checkPackageArgs(args: string[]) {
+  // The staged runtime is native to this host and Cargo stages it for release.
+  for (let i = 0; i < args.length; i += 2) {
+    if (args[i] !== "--config" || !args[i + 1] || args[i + 1]?.startsWith("-"))
+      throw new Error(
+        "Packaging supports only --config <file-or-json> for native release builds.",
+      );
+  }
+}
+
 if (import.meta.main) {
   if (process.platform !== "linux" && process.platform !== "win32")
     throw new Error(
@@ -270,6 +280,7 @@ if (import.meta.main) {
   if (Bun.version !== expected)
     throw new Error(`Use Bun ${expected} to package MARS.`);
   const extra = process.argv.slice(2);
+  checkPackageArgs(extra);
 
   await rm(bundles, { recursive: true, force: true });
   // Cargo only restages the workbench when the build script runs again.

@@ -18,6 +18,7 @@ import {
   addWorkbenchToDeb,
   BINARY,
   bundleConfig,
+  checkPackageArgs,
   stageWindowsPayload,
 } from "../scripts/package-tauri";
 
@@ -106,6 +107,20 @@ test("Windows installers place the workbench where the executable looks for it",
   if (!("windows" in bundle)) throw new Error("Missing Windows bundle config.");
   expect(bundle.windows).toEqual({ nsis: { installMode: "currentUser" } });
   expect(() => bundleConfig("win32")).toThrow("payload");
+});
+
+test("packaging rejects output overrides before cleaning the release directory", () => {
+  for (const flag of [
+    "--debug",
+    "-d",
+    "--target=x86_64-pc-windows-msvc",
+    "-t",
+    "--profile",
+  ])
+    expect(() => checkPackageArgs([flag])).toThrow("native release");
+  expect(() =>
+    checkPackageArgs(["--config", '{"version":"0.0.6"}']),
+  ).not.toThrow();
 });
 
 test("Linux bundles declare no Tauri resources", () => {
