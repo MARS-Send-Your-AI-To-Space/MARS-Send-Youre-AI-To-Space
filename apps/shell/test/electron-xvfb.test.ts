@@ -2238,8 +2238,24 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           "document.querySelector('.page-content').textContent",
         ),
       ).not.toContain("Validate flight telemetry");
-      await cdp.evaluate(`[...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control')).click();
-        [...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session')).click()`);
+      const missionDesktop = cdp;
+      const openMissionSession = async () => {
+        const mission = `[...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control'))`;
+        const launch = `[...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session'))`;
+        await waitForCondition(
+          missionDesktop,
+          `!!${mission}`,
+          "Mission Control sidebar row",
+        );
+        await missionDesktop.evaluate(`${mission}.click()`);
+        await waitForCondition(
+          missionDesktop,
+          `!!${launch}`,
+          "Mission Control session launcher",
+        );
+        await missionDesktop.evaluate(`${launch}.click()`);
+      };
+      await openMissionSession();
       await waitForCondition(
         cdp,
         `!!document.querySelector('.parent-skills input')`,
@@ -2302,9 +2318,8 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "saved parent skill in bot editor",
       );
       await cdp.evaluate(`document.querySelector('.bot-editor input[value="flight-review"]').click();
-        [...document.querySelectorAll('.bot-editor button')].find(b=>b.textContent==='Save changes').click();
-        [...document.querySelectorAll('.bot-row')].find(b=>b.textContent.includes('Mission Control')).click();
-        [...document.querySelectorAll('.page-content button')].find(b=>b.textContent.includes('New bot session')).click()`);
+        [...document.querySelectorAll('.bot-editor button')].find(b=>b.textContent==='Save changes').click()`);
+      await openMissionSession();
       await waitForCondition(
         cdp,
         `!!document.querySelector('.parent-skills input')`,
