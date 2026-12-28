@@ -482,6 +482,8 @@ mod assistant_stream_tests {
                     Err(error) => panic!("{error}"),
                 }
             };
+            // macOS inherits the listener’s nonblocking mode; reads must wait for data or EOF.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(8)))
                 .unwrap();
