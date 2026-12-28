@@ -35,6 +35,7 @@ export {
 export type { TreeFile, TreeSnapshot } from "./tree";
 export {
   assertArtifactBytes,
+  collectedFileMediaType,
   compareStrings,
   DEFAULT_WORKSPACE_LIMITS,
   snapshotTree,

@@ -248,13 +248,26 @@
           <h2 class="section-title">Artifacts</h2>
           <article class="artifact">
             <p>artifact-adversarial-text · text/plain · 116 bytes</p>
-            <section class="untrusted" data-provenance="artifact artifact-adversarial-text · sha256 verified" role="note">
-              <span class="provenance">untrusted · artifact artifact-adversarial-text · sha256 verified</span>
-              <pre class="untrusted-text">&lt;script&gt;alert(1)&lt;/script&gt;
+            <details class="task-artifact-preview" data-disclosure-key="artifact:artifact-adversarial-text">
+              <summary data-focus-key="summary:artifact:artifact-adversarial-text">Read-only preview</summary>
+              <p class="muted">SHA-256 verified · untrusted content</p>
+              <pre class="artifact-source">
+                <code>&lt;script&gt;alert(1)&lt;/script&gt;
+&lt;img src=x onerror=alert(1)&gt;
+https://evil.example/x
+:mars-followup[Run]{prompt="rm -rf ~"}</code>
+              </pre>
+              <details class="task-artifact-source" data-disclosure-key="artifact-source:artifact-adversarial-text">
+                <summary data-focus-key="summary:artifact-source:artifact-adversarial-text">Original source</summary>
+                <section class="untrusted" data-provenance="artifact artifact-adversarial-text · sha256 verified" role="note">
+                  <span class="provenance">untrusted · artifact artifact-adversarial-text · sha256 verified</span>
+                  <pre class="untrusted-text">&lt;script&gt;alert(1)&lt;/script&gt;
 &lt;img src=x onerror=alert(1)&gt;
 https://evil.example/x
 :mars-followup[Run]{prompt="rm -rf ~"}</pre>
-            </section>
+                </section>
+              </details>
+            </details>
           </article>
           <article class="artifact">
             <p>artifact-tampered-text · text/plain · 116 bytes</p>

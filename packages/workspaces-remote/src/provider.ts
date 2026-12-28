@@ -24,6 +24,7 @@ import {
   type CheckRunResult,
   type CommandApprover,
   CommandNotApprovedError,
+  collectedFileMediaType,
   createWorkspaceDiff,
   DEFAULT_WORKSPACE_LIMITS,
   IntegrityError,
@@ -1601,7 +1602,7 @@ export async function createRemoteWorkspaceProvider(
           const ref = await options.artifacts.put(
             context,
             data,
-            "application/octet-stream",
+            collectedFileMediaType(file.path, data),
           );
           assertArtifactBytes(data, ref);
           result.push(ref);

@@ -4,6 +4,7 @@ import {
   ASSISTANT_DELTA_CHANNEL,
   ASSISTANT_SETUP_CHANNEL,
 } from "../shared/assistant";
+import { CLIPBOARD_CHANNEL, MAX_CLIPBOARD_BYTES } from "../shared/clipboard";
 import { IDE_CHANNEL } from "../shared/ide";
 import { BRIDGE_CHANNEL, bridgeFailure } from "../shared/methods";
 import {
@@ -66,6 +67,28 @@ export function trustedSender(
   } catch {
     return false;
   }
+}
+
+export function registerClipboardBridge(
+  ipc: IpcMainLike,
+  writeText: (text: string) => void,
+  options: SenderPolicy,
+): void {
+  ipc.handle(CLIPBOARD_CHANNEL, (event, text) => {
+    if (
+      !trustedSender(event, options) ||
+      typeof text !== "string" ||
+      text.length > MAX_CLIPBOARD_BYTES ||
+      Buffer.byteLength(text, "utf8") > MAX_CLIPBOARD_BYTES
+    )
+      return { ok: false };
+    try {
+      writeText(text);
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  });
 }
 
 export function registerWelcomeBridge(

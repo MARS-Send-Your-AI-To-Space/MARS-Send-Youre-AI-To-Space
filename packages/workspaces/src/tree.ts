@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
@@ -8,7 +9,7 @@ import {
   readFile,
   writeFile,
 } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { extname, join, relative } from "node:path";
 import { sha256 } from "@mars/contracts/canonical";
 import {
   IntegrityError,
@@ -16,6 +17,19 @@ import {
   WorkspacePolicyError,
 } from "./errors";
 import { isIgnored, isSecret, isSupportedWorkspacePath } from "./paths";
+
+const collectedTextTypes = new Map([
+  [".md", "text/markdown; charset=utf-8"],
+  [".markdown", "text/markdown; charset=utf-8"],
+  [".json", "application/json"],
+]);
+
+export function collectedFileMediaType(path: string, data: Uint8Array): string {
+  const type = collectedTextTypes.get(extname(path).toLowerCase());
+  return type && !data.includes(0) && isUtf8(data)
+    ? type
+    : "application/octet-stream";
+}
 
 export interface WorkspaceLimits {
   maxFiles: number;

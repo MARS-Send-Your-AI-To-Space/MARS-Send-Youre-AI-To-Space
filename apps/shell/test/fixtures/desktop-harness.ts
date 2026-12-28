@@ -86,13 +86,15 @@ let paidOutputRate = 15;
 let legacyPricing = false;
 let legacyFallbacks = 0;
 let legacyListFallbacks = 0;
+const artifactReply =
+  'Previous assistant reply\n\n```md file=notes.md\n# Notes\n\n<img src=x onerror=alert(1)>\n```\n\n<gen-ui name="NotAComponent">\n{}\n</gen-ui>\n\n```json file=data.json\n{"id":9007199254740993,"same":1,"same":2}\n```\n\n~~~ html page.html\n<script>throw 1</script>\n~~~';
 const chats: AssistantSession[] = [
   {
     id: "01234567-89ab-4cde-8fab-0123456789ab",
     title: "Existing chat",
     messages: [
       { role: "user", content: "Previous user request" },
-      { role: "assistant", content: "Previous assistant reply" },
+      { role: "assistant", content: artifactReply },
     ],
   },
   {
@@ -109,7 +111,7 @@ const chats: AssistantSession[] = [
     title: "Existing chat",
     messages: [
       { role: "user", content: "Previous user request" },
-      { role: "assistant", content: "Previous assistant reply" },
+      { role: "assistant", content: artifactReply },
     ],
   },
 ];
