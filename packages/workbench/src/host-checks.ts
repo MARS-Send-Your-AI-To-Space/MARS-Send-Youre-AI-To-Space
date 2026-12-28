@@ -267,10 +267,8 @@ function testInput(path: string): boolean {
         part,
       ),
     ) ||
-    /(?:^|[._-])(?:test|spec|tests|specs|config|conftest)(?:[._-]|$)/.test(
-      file,
-    ) ||
-    /^(?:package\.json|bunfig\.toml|tsconfig.*\.json|jsconfig\.json|pytest\.ini|pyproject\.toml|setup\.cfg|\.env(?:\..*)?)$/.test(
+    /(?:^|[._-])(?:test|spec|tests|specs|conftest)(?:[._-]|$)/.test(file) ||
+    /^(?:(?:jest|vitest|vite|playwright|cypress|eslint|babel|webpack)\.config\..+|package\.json|bunfig\.toml|tsconfig.*\.json|jsconfig\.json|pytest\.ini|pyproject\.toml|setup\.cfg|\.env(?:\..*)?)$/.test(
       file,
     )
   );
