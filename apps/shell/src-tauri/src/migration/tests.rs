@@ -458,3 +458,18 @@ fn permissions_and_wire_format_keep_the_commands_primary_only() {
         json!("electronRunning")
     );
 }
+
+#[test]
+fn over_capacity_import_preserves_existing_chats() {
+    let fixture = Fixture::new();
+    let db = fixture.db();
+    for _ in 0..history::LOCAL_LIMIT {
+        put(&db, &uuid::Uuid::new_v4().to_string(), "Chat", "Message");
+    }
+    drop(db);
+    fixture.run().unwrap();
+    let before = snapshot(fixture.profile.root());
+    put(&fixture.db(), LOCAL, "More", "One too many");
+    assert_eq!(fixture.run().unwrap_err(), MigrationError::HistoryFull);
+    assert_eq!(snapshot(fixture.profile.root()), before);
+}

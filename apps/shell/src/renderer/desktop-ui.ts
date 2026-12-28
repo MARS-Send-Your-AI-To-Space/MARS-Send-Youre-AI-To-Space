@@ -4492,6 +4492,8 @@ export function createDesktopUI(host: DesktopHost) {
         return "Open MARS (Electron) and quit it normally to finish saving your chats.";
       case "invalidElectronProfile":
         return "MARS couldn’t read the Electron profile. Check the original app before retrying.";
+      case "historyFull":
+        return "Import would exceed the 100-chat limit in a project. No changes were made.";
       case "destinationUnavailable":
         return "Can’t save to this profile. Check disk space and permissions.";
       case "rollbackFailed":

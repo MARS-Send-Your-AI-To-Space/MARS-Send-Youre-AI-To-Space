@@ -155,6 +155,7 @@ const primary = {
     "electronRunning",
     "electronNeedsRecovery",
     "invalidElectronProfile",
+    "historyFull",
     "destinationUnavailable",
     "rollbackFailed",
   ]),

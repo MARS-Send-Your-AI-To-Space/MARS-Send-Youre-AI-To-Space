@@ -41,6 +41,7 @@ pub enum MigrationError {
     ElectronRunning,
     ElectronNeedsRecovery,
     InvalidElectronProfile,
+    HistoryFull,
     DestinationUnavailable,
     RollbackFailed,
 }
@@ -693,6 +694,12 @@ fn stage_history(
             .map_err(|_| MigrationError::DestinationUnavailable)?;
         let before = (out.chats_imported, out.forks_imported, out.masks_imported);
         copy_history(&input_db, &tx, out)?;
+        let total: usize = tx
+            .query_row("SELECT COUNT(*) FROM chats", [], |row| row.get(0))
+            .map_err(|_| MigrationError::DestinationUnavailable)?;
+        if total > history::LOCAL_LIMIT {
+            return Err(MigrationError::HistoryFull);
+        }
         tx.commit()
             .map_err(|_| MigrationError::DestinationUnavailable)?;
         db.close()
