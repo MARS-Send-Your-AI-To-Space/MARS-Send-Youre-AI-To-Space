@@ -61,6 +61,17 @@ export async function buildShell(
     target: "node",
     format: "cjs",
     external: ["electron"],
+    plugins: [
+      {
+        name: "yaml-explicit-node-builtins",
+        setup(build) {
+          build.onResolve({ filter: /^(buffer|process)$/ }, ({ path }) => ({
+            path: `node:${path}`,
+            external: true,
+          }));
+        },
+      },
+    ],
   });
   if (!main.success) throw new Error(main.logs.join("\n"));
   const preload = await Bun.build({
