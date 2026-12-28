@@ -172,18 +172,31 @@
     { once: true },
   );
 
-  const activeTurns = new Set();
+  const activeTurns = new Map();
   const deltas = new Set();
   let deltaListener;
   expose("marsAssistant", {
+    async cancel(turnId) {
+      const state = activeTurns.get(turnId);
+      if (!state) return false;
+      state.stopped = true;
+      if (!state.started) return true;
+      return (
+        (await invoke("assistant_request", { action: "cancel", turnId })) ===
+        true
+      );
+    },
     async request(payload) {
       const turn = payload?.turnId;
       if (typeof turn !== "string") return invoke("assistant_request", payload);
-      if (deltaListener) await deltaListener.registered;
       if (activeTurns.has(turn))
         return { ok: false, error: "This turn is already in progress." };
-      activeTurns.add(turn);
+      const state = { started: false, stopped: false };
+      activeTurns.set(turn, state);
       try {
+        if (deltaListener) await deltaListener.registered;
+        if (state.stopped) return { ok: false, error: "Reply stopped." };
+        state.started = true;
         return await invoke("assistant_request", payload);
       } finally {
         activeTurns.delete(turn);
@@ -196,7 +209,7 @@
       if (!deltaListener)
         deltaListener = listen("mars-shell:assistant-delta", (delta) => {
           if (
-            activeTurns.has(delta?.turnId) &&
+            activeTurns.get(delta?.turnId)?.stopped === false &&
             Object.keys(delta).length === 2 &&
             typeof delta.text === "string" &&
             delta.text.length <= 32000

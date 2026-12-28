@@ -90,6 +90,7 @@ export type AssistantApi = {
   onDelta?(listener: (delta: AssistantDelta) => void): () => void;
   onWorkbenchChanged?(refresh: () => void): () => void;
   request(payload: AssistantRequest): Promise<AssistantResult>;
+  cancel?(turnId: string): Promise<boolean>;
   /** The local setup journal summary, read without Chat history. */
   setup?(): Promise<SetupSummary | undefined>;
 };
