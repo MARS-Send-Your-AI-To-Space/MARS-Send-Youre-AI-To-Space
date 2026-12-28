@@ -3845,7 +3845,7 @@ export async function createWorkbenchHost(
           instruction: baseInstruction,
           remainingCapacity: capacity,
         },
-        task.request.slice(0, 4096),
+        request.slice(0, 4096),
       );
       const skills = await freezeLaunchSkills(
         params.approvals,
