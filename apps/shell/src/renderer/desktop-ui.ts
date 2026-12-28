@@ -3639,6 +3639,122 @@ export function createDesktopUI(host: DesktopHost) {
     if (!response.ok) throw new Error(response.error.message);
     return response.result;
   }
+  function reviewLearning() {
+    const bridge = host.marsWorkbench;
+    const body = el("div", { class: "learning-review" });
+    const refresh = button("Refresh", () => void load());
+    modal("Review learning", body, refresh, "Close");
+    type Proposal = ResultFor<
+      "memory.proposals.accept" | "skills.proposals.accept"
+    >;
+    let approving = 0;
+    function card(item: Proposal) {
+      const kind = "gate" in item ? "Skill" : "Memory";
+      const origin = tasks.find((t) => t.task_id === item.task_id);
+      const heading = el("h3", {}, kind);
+      const status = el("p", { role: "status" }, item.status);
+      const section = el(
+        "article",
+        {},
+        heading,
+        el(
+          "p",
+          {},
+          item.task_id
+            ? `Task: ${JSON.stringify(item.task_id)}`
+            : "No linked task",
+        ),
+        origin ? el("p", { class: "muted" }, origin.title) : null,
+        el("p", { class: "muted" }, "Untrusted proposal · ", item.source),
+        el("pre", {}, item.rationale),
+        ...item.operations.map((op) => {
+          if ("operation" in op && op.operation === "add")
+            return el("pre", {}, `Add to ${op.entry.target}: ${op.entry.fact}`);
+          if ("op" in op && op.content !== undefined)
+            return el("pre", {}, `${op.op} ${op.name}\n${op.content}`);
+          return el("pre", {}, JSON.stringify(op, null, 2));
+        }),
+        status,
+      );
+      if (item.status !== "pending") return section;
+      const gated = "gate" in item && !item.gate.cleared;
+      const reason = el("input", {
+        type: "text",
+        maxlength: "1024",
+        placeholder: "Reason for approving without a passing gate",
+        "aria-label": "Gate override reason",
+      });
+      if ("gate" in item)
+        section.append(el("p", {}, `Skill gate: ${item.gate.summary}`));
+      if (gated) section.append(reason);
+      const approve = button(
+        gated
+          ? "Approve skill without passing gate"
+          : `Approve ${kind.toLowerCase()}`,
+        async () => {
+          if (gated && !reason.value.trim()) {
+            status.textContent = "Enter a reason to override the skill gate.";
+            reason.focus();
+            return;
+          }
+          approving++;
+          refresh.disabled = true;
+          approve.disabled = true;
+          reason.disabled = true;
+          status.textContent = "Approving…";
+          try {
+            const params = { proposal_id: item.proposal_id };
+            if ("gate" in item)
+              await rpcValue(
+                bridge?.["skills.proposals.accept"]?.({
+                  ...params,
+                  ...(gated
+                    ? { without_gate_reason: reason.value.trim() }
+                    : {}),
+                }),
+              );
+            else await rpcValue(bridge?.["memory.proposals.accept"]?.(params));
+            status.textContent = "Approved";
+            approve.remove();
+            reason.remove();
+          } catch (error) {
+            status.textContent = reportError(error);
+            approve.disabled = false;
+            reason.disabled = false;
+          } finally {
+            refresh.disabled = --approving > 0;
+          }
+        },
+      );
+      section.append(approve);
+      return section;
+    }
+    async function load() {
+      refresh.disabled = true;
+      body.textContent = "Loading proposals…";
+      try {
+        const [memory, skills] = await Promise.all([
+          rpcValue(bridge?.["memory.proposals.list"]?.({})),
+          rpcValue(bridge?.["skills.proposals.list"]?.({})),
+        ]);
+        const items = [...memory, ...skills].filter(
+          (p) => p.status === "pending" || p.status === "accepted",
+        );
+        items.sort(
+          (a, b) =>
+            Number(b.status === "pending") - Number(a.status === "pending"),
+        );
+        body.replaceChildren(...items.map(card));
+        if (!items.length)
+          body.textContent = "No pending or approved proposals.";
+      } catch (error) {
+        body.textContent = reportError(error);
+      } finally {
+        refresh.disabled = false;
+      }
+    }
+    void load();
+  }
   function reportError(error: unknown) {
     return error instanceof Error
       ? error.message
@@ -5179,6 +5295,7 @@ export function createDesktopUI(host: DesktopHost) {
                     ? (renderKnowledge(shellDoc, {
                         tasks: workbenchAvailable ? tasks : [],
                         knowledge,
+                        onReviewLearning: reviewLearning,
                         ...(contextTask ? { selectedTask: contextTask } : {}),
                         ...(contextError ? { eventsError: contextError } : {}),
                         onInspectContext: (id) => void inspectContext(id),
@@ -5335,7 +5452,9 @@ export function createDesktopUI(host: DesktopHost) {
     closeComparison();
     workspaceGeneration++;
     doc
-      .querySelector(".modal-overlay:has(.bot-composer, .folder-dialog)")
+      .querySelector(
+        ".modal-overlay:has(.bot-composer, .folder-dialog, .learning-review)",
+      )
       ?.remove();
     clearPendingChat();
     resetActivity();

@@ -18,6 +18,9 @@ export const READ_METHODS = [
   "tasks.journal",
   "models.list",
   "skills.list",
+  "memory.proposals.list",
+  "skills.proposals.list",
+
   "folders.list",
 ] as const;
 
@@ -30,6 +33,8 @@ export const WRITE_METHODS = [
   "tasks.cancel",
   "tasks.export",
   "tasks.gitHandoff",
+  "memory.proposals.accept",
+  "skills.proposals.accept",
   "folders.create",
   "folders.update",
   "folders.reorder",
@@ -150,6 +155,10 @@ type CatalogMethod =
   | "tasks.combine"
   | "models.list"
   | "skills.list"
+  | "memory.proposals.list"
+  | "skills.proposals.list"
+  | "memory.proposals.accept"
+  | "skills.proposals.accept"
   | "folders.list"
   | "folders.create"
   | "folders.update"

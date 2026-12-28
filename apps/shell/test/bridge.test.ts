@@ -626,3 +626,60 @@ test("inline activity must be requested and match its artifact reference", async
     error: { kind: "hash_mismatch" },
   });
 });
+
+test("desktop negotiates task links and validates learning approvals", async () => {
+  const data = await loadFixtureData();
+  const proposal = {
+    proposal_id: "p1",
+    task_id: "task-1",
+    source: "review:r1",
+    review_id: "r1",
+    rationale: "Keep this procedure",
+    status: "pending" as const,
+    operations: [
+      { op: "create" as const, name: "check", content: "Check results." },
+    ],
+    gate: { required: true, cleared: false, summary: "none yet", latest: null },
+  };
+  const server = serveWorkbench({
+    api: {
+      ...createFixtureOperations(data, true),
+      async skillProposals() {
+        return [proposal];
+      },
+      async acceptSkillProposal(_, params) {
+        expect(params.without_gate_reason).toBe("Reviewed manually");
+        return { ...proposal, status: "accepted" };
+      },
+    },
+    token: TOKEN,
+    port: 0,
+  });
+  try {
+    const bridge = createBridge({
+      transport: createLoopbackTransport({
+        url: `http://127.0.0.1:${server.port}`,
+        token: TOKEN,
+      }),
+      connectionScope: data.describe.scope,
+    });
+    expect(await bridge.call("skills.proposals.list", {})).toEqual({
+      ok: true,
+      result: [proposal],
+    });
+    expect(
+      await bridge.call("skills.proposals.accept", {
+        proposal_id: "p1",
+        without_gate_reason: "Reviewed manually",
+      }),
+    ).toEqual({ ok: true, result: { ...proposal, status: "accepted" } });
+    expect(
+      await bridge.call("memory.proposals.accept", {
+        proposal_id: "p1",
+        without_gate_reason: "invalid",
+      }),
+    ).toEqual(bridgeFailure("protocol"));
+  } finally {
+    server.stop(true);
+  }
+});

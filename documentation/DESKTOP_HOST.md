@@ -94,7 +94,7 @@ that a side effect was undone.
 
 The Workbench multiplexed methods are `workbench.describe`;
 `tasks.{list,inspect,events,artifact,diff,changes,verification,evidence,journal,create,combine,start,resume,steer,cancel,export,gitHandoff}`;
-`models.list`; `skills.list`;
+`models.list`; `skills.list`; `memory.proposals.{list,accept}`; `skills.proposals.{list,accept}`;
 `folders.{list,create,update,reorder,delete,assign_session}`.
 `tasks.events` is pull, not push. The Team methods are
 `team.{state,open,send,markRead,setPinned,setReaction,resolveReference,search,searchCode,switchViewer}`;

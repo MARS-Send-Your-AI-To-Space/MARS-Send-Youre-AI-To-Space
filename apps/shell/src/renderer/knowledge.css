@@ -345,3 +345,25 @@
     max-width: 100%;
   }
 }
+.learning-review article {
+  border-top: 1px solid var(--border);
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.learning-review pre {
+  padding: 10px;
+  background: var(--cardBg);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+.learning-review input {
+  width: 100%;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: var(--cardBg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

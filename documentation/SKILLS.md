@@ -491,6 +491,12 @@ writes. Held-out runs need a live model to produce real trials.
 (`packages/workbench/src/skills-operator.ts`), backed by the host's own skill
 store and outcome ledger:
 
+In desktop **Knowledge → Review learning**, inspect the originating task,
+proposal contents and skill gate before approving. A skill without a passing
+required gate needs an explicit override reason. New clients request task links
+on skill proposal responses with `X-Mars-Skill-Task-Id: 1`; without that header
+the workbench preserves the legacy response shape.
+
 - `skills.list`: every skill with status, pin, use count and, once credited,
   its verified-outcome evidence (loads, verified, no-skill baseline,
   helpfulness lower bound, quarantine).
