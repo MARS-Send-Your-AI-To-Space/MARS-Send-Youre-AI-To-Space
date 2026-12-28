@@ -51,7 +51,11 @@ pub fn run() {
                 let hash = Sha256::digest(webview_data.as_os_str().as_encoded_bytes());
                 window.profile_identifier(hash[..16].try_into().unwrap())
             } else {
-                window.incognito(true)
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The Tauri pilot requires macOS 14 or later for isolated persistent profiles",
+                )
+                .into());
             };
             window
                 .devtools(false)
