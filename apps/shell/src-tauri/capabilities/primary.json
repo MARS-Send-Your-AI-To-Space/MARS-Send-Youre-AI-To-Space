@@ -15,6 +15,7 @@
     "allow-welcome-present",
     "allow-welcome-finish",
     "allow-menu-act",
+    "allow-set-desktop-theme",
     "allow-extensions-call",
     "allow-account-call",
     "allow-cloud-request"

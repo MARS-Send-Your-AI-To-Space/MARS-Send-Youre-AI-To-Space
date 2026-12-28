@@ -215,3 +215,15 @@ test("Stop targets only the active turn and validates the cancel acknowledgement
   expect(await result).toEqual(stopped);
   expect(await assistant.cancel?.(turnId)).toBe(false);
 });
+
+test("only the primary window can publish the resolved desktop palette", async () => {
+  const { window, calls, respond } = webview();
+  expect(webview("/settings.html").window.marsAppearance).toBeUndefined();
+  expect(webview("/account.html").window.marsAppearance).toBeUndefined();
+  await window.marsAppearance?.setTheme("mars");
+  expect(calls).toEqual([["set_desktop_theme", { payload: "mars" }]]);
+  respond("mars");
+  await expect(window.marsAppearance?.setTheme("dark")).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+});

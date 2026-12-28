@@ -167,6 +167,7 @@ const primary = {
   welcome_present: z.null(),
   welcome_finish: z.null(),
   menu_act: z.null(),
+  set_desktop_theme: z.null(),
 };
 
 const workbenchFailure = object({
