@@ -3643,7 +3643,14 @@ export function createDesktopUI(host: DesktopHost) {
     const bridge = host.marsWorkbench;
     const body = el("div", { class: "learning-review" });
     const refresh = button("Refresh", () => void load());
-    modal("Review learning", body, refresh, "Close");
+    let status: "pending" | "accepted" = "pending";
+    const toggle = button("Show approved", () => {
+      status = status === "pending" ? "accepted" : "pending";
+      toggle.textContent =
+        status === "pending" ? "Show approved" : "Show pending";
+      void load();
+    });
+    modal("Review learning", el("div", {}, toggle, body), refresh, "Close");
     type Proposal = ResultFor<
       "memory.proposals.accept" | "skills.proposals.accept"
     >;
@@ -3698,6 +3705,7 @@ export function createDesktopUI(host: DesktopHost) {
             return;
           }
           approving++;
+          toggle.disabled = true;
           refresh.disabled = true;
           approve.disabled = true;
           reason.disabled = true;
@@ -3723,6 +3731,7 @@ export function createDesktopUI(host: DesktopHost) {
             reason.disabled = false;
           } finally {
             refresh.disabled = --approving > 0;
+            toggle.disabled = refresh.disabled;
           }
         },
       );
@@ -3731,26 +3740,35 @@ export function createDesktopUI(host: DesktopHost) {
     }
     async function load() {
       refresh.disabled = true;
+      toggle.disabled = true;
       body.textContent = "Loading proposals…";
       try {
-        const [memory, skills] = await Promise.all([
-          rpcValue(bridge?.["memory.proposals.list"]?.({})),
-          rpcValue(bridge?.["skills.proposals.list"]?.({})),
+        const results = await Promise.allSettled([
+          rpcValue(bridge?.["memory.proposals.list"]?.({ status })),
+          rpcValue(bridge?.["skills.proposals.list"]?.({ status })),
         ]);
-        const items = [...memory, ...skills].filter(
-          (p) => p.status === "pending" || p.status === "accepted",
-        );
-        items.sort(
-          (a, b) =>
-            Number(b.status === "pending") - Number(a.status === "pending"),
-        );
-        body.replaceChildren(...items.map(card));
-        if (!items.length)
-          body.textContent = "No pending or approved proposals.";
-      } catch (error) {
-        body.textContent = reportError(error);
+        body.replaceChildren();
+        for (const [index, result] of results.entries()) {
+          if (result.status === "fulfilled") {
+            for (const item of result.value) body.append(card(item));
+          } else {
+            body.append(
+              el(
+                "p",
+                { role: "alert" },
+                `${index === 0 ? "Memory" : "Skills"}: ${reportError(result.reason)}`,
+              ),
+            );
+          }
+        }
+        if (!body.childElementCount)
+          body.textContent =
+            status === "pending"
+              ? "No pending proposals."
+              : "No approved proposals.";
       } finally {
         refresh.disabled = false;
+        toggle.disabled = false;
       }
     }
     void load();
