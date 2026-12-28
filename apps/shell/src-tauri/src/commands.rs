@@ -291,21 +291,17 @@ fn service_command(channel: &str, app: &tauri::AppHandle, project: &Project) -> 
         host.resources
             .join("apps/shell/src-tauri/service-bridge.ts")
     };
-    let connection = project.state.join("connection.json");
     let mut command = Command::new(bun);
     #[cfg(windows)]
-    let connection = {
+    {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-
-        // Bun realpath strips verbatim prefixes; the ACL check requires identical paths.
-        dunce::simplified(&connection)
-    };
+    }
     command
         .arg("--no-env-file")
         .arg(service)
         .arg(channel)
-        .arg(connection)
+        .arg(project.state.join("connection.json"))
         .arg(&project.source)
         .arg(host.profile.root())
         .current_dir(&host.resources)
