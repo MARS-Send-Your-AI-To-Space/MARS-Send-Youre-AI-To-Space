@@ -297,6 +297,7 @@ fn service_command(channel: &str, app: &tauri::AppHandle, project: &Project) -> 
     let connection = {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+
         // Bun realpath strips verbatim prefixes; the ACL check requires identical paths.
         dunce::simplified(&connection)
     };
