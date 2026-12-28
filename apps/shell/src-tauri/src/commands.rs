@@ -210,7 +210,7 @@ pub(crate) fn run_service_until(
         return Err(TransportCode::Unavailable.into());
     }
     let data = serde_json::to_vec(&payload).map_err(|_| TransportCode::Internal)?;
-    let response_limit = if channel == "cloud" {
+    let response_limit = if matches!(channel, "cloud" | "cloud-tasks") {
         8_000_000
     } else {
         RESPONSE_LIMIT

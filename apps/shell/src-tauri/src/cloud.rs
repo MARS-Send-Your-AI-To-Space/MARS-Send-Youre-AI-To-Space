@@ -327,7 +327,8 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
         return result("Could not read local tasks. Retry sync.");
     };
     for task in &mut local {
-        task["title"] = json!(task_title(&redact(task["title"].as_str()?, &known)));
+        let title = task["title"].as_str().unwrap_or(task["request"].as_str()?);
+        task["title"] = json!(task_title(&redact(title, &known)));
         task["request"] = json!(redact(task["request"].as_str()?, &known));
     }
     for _ in 0..3 {
