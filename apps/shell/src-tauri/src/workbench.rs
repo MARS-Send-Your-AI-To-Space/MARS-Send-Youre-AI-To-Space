@@ -119,6 +119,13 @@ impl fmt::Debug for WorkbenchSupervisor {
 
 impl WorkbenchSupervisor {
     pub fn start(spec: WorkbenchSpec) -> Result<Self, WorkbenchError> {
+        Self::start_until(spec, || false)
+    }
+
+    pub(crate) fn start_until(
+        spec: WorkbenchSpec,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, WorkbenchError> {
         let child = Command::new(spec.program)
             .args(spec.args)
             .current_dir(spec.cwd)
@@ -134,7 +141,12 @@ impl WorkbenchSupervisor {
             replies: None,
             expired: Arc::default(),
         };
-        let result = supervisor.wait_until_ready(spec.init, spec.ready_marker, spec.ready_timeout);
+        let result = supervisor.wait_until_ready(
+            spec.init,
+            spec.ready_marker,
+            spec.ready_timeout,
+            cancelled,
+        );
         if let Err(error) = result {
             supervisor.kill_and_wait()?;
             return Err(error);
@@ -147,6 +159,7 @@ impl WorkbenchSupervisor {
         init: Option<Value>,
         marker: String,
         timeout: Duration,
+        cancelled: impl Fn() -> bool,
     ) -> Result<(), WorkbenchError> {
         let started = Instant::now();
         let (send, receive) = mpsc::channel();
@@ -182,6 +195,13 @@ impl WorkbenchSupervisor {
         loop {
             if let Some(status) = self.child.try_wait()? {
                 return Err(WorkbenchError::EarlyExit(status));
+            }
+            if cancelled() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Workbench startup cancelled",
+                )
+                .into());
             }
             if ready && initialized {
                 return Ok(());
@@ -326,4 +346,22 @@ fn read_ready(reader: &mut impl BufRead, marker: &[u8]) -> io::Result<bool> {
             reader.skip_until(b'\n')?;
         }
     }
+}
+
+#[test]
+fn closing_during_startup_interrupts_the_readiness_wait() {
+    let mut spec = WorkbenchSpec::bun(std::env::current_dir().unwrap());
+    spec.program = "bun".into();
+    spec.args = ["--no-env-file", "-e", "setInterval(() => {}, 1000)"]
+        .map(Into::into)
+        .to_vec();
+    spec.ready_timeout = Duration::from_secs(2);
+    let polls = std::cell::Cell::new(0);
+    let result = WorkbenchSupervisor::start_until(spec, || {
+        polls.set(polls.get() + 1);
+        polls.get() > 1
+    });
+    assert!(
+        matches!(result, Err(WorkbenchError::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
+    );
 }
