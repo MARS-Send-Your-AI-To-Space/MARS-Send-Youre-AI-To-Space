@@ -686,7 +686,7 @@ export async function createDesktop(
         placeholder: "Paste API key…",
         keyHint: "Paste a valid API key with no spaces.",
         defaultModel: provider.defaultModel,
-        freeRoute: provider.freeAgent === true,
+        freeRoute: provider.freeAgentContextWindow !== undefined,
         custom: true,
         configured: Boolean(providerKeys[provider.id]),
         removable: Boolean(providerKeys[provider.id]),
@@ -947,7 +947,7 @@ export async function createDesktop(
                 baseUrl: provider.baseUrl,
                 apiKeyEnv: provider.apiKeyEnv,
                 defaultModel: provider.defaultModel,
-                freeAgent: provider.freeAgent === true,
+                freeAgentContextWindow: provider.freeAgentContextWindow,
               })),
             }
           : {}),

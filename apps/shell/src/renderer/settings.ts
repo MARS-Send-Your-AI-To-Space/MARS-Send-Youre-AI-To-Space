@@ -45,11 +45,23 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const agentToggle =
+  document.querySelector<HTMLInputElement>("#custom-free-agent");
+const contextInput =
+  document.querySelector<HTMLInputElement>("#custom-context");
+function syncAgentContext() {
+  const group = document.querySelector<HTMLElement>("#agent-context");
+  if (group) group.hidden = !agentToggle?.checked;
+  if (contextInput) contextInput.disabled = !agentToggle?.checked;
+}
+agentToggle?.addEventListener("change", syncAgentContext);
+
 let addingCustom = false;
 
 function showCustomMode(active: boolean) {
   addingCustom = active;
   if (!active) customForm?.reset();
+  syncAgentContext();
   if (providerPanel) providerPanel.hidden = active;
   if (customForm) customForm.hidden = !active;
   addCustomBtn?.setAttribute("aria-pressed", String(active));
@@ -232,9 +244,9 @@ if (settings && form && input && save && clear && status) {
       baseUrl: baseUrlEl.value.trim(),
       defaultModel: modelEl.value.trim(),
       apiKey: apiKeyEl.value.trim(),
-      freeAgent:
-        document.querySelector<HTMLInputElement>("#custom-free-agent")
-          ?.checked === true,
+      ...(agentToggle?.checked && contextInput
+        ? { freeAgentContextWindow: contextInput.valueAsNumber }
+        : {}),
     });
     if (result === "saved" || result === "session") {
       showCustomMode(false);

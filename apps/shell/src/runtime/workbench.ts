@@ -45,7 +45,7 @@ const CustomProviderStartSchema = z
     kind: z.enum(["openai-compatible", "anthropic"]),
     baseUrl: z.string().url().max(256),
     apiKeyEnv: z.string().regex(/^MARS_PROVIDER_[A-Z0-9_]{1,48}_API_KEY$/),
-    freeAgent: z.boolean().optional(),
+    freeAgentContextWindow: z.number().int().positive().safe().optional(),
     defaultModel: z.string().min(1).max(160),
   })
   .strict();
@@ -130,7 +130,7 @@ function desktopRegistry(
   // Only namespace opted-in endpoints that collide (e.g. built-in Ollama).
   const custom = (customProviders ?? [])
     .map((provider) =>
-      provider.freeAgent && baseRegistry.getProvider(provider.id)
+      provider.freeAgentContextWindow && baseRegistry.getProvider(provider.id)
         ? { ...provider, id: `custom:${provider.id}` }
         : provider,
     )
@@ -142,13 +142,13 @@ function desktopRegistry(
       providerId: provider.id,
       model: provider.defaultModel,
       capabilities: {
-        tools: provider.freeAgent === true,
+        tools: provider.freeAgentContextWindow !== undefined,
         vision: false,
-        contextWindow: 128_000,
+        contextWindow: provider.freeAgentContextWindow ?? 128_000,
       },
       pricing: {
         free:
-          provider.freeAgent === true &&
+          provider.freeAgentContextWindow !== undefined &&
           custom.filter((other) => other.apiKeyEnv === provider.apiKeyEnv)
             .length === 1,
       },

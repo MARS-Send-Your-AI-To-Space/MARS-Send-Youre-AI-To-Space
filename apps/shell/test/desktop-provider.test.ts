@@ -172,7 +172,7 @@ for (const freeAgent of [false, true]) {
               label: "Fixture",
               defaultModel: "reader",
               apiKey: chatKey,
-              ...(freeAgent ? { freeAgent } : {}),
+              ...(freeAgent ? { freeAgentContextWindow: 32000 } : {}),
             }),
           ).toBe("session");
           expect(
