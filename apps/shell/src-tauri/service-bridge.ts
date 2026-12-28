@@ -12,7 +12,7 @@ import { openAccounts } from "../src/main/accounts";
 import { createBridge } from "../src/main/bridge";
 import { createIde } from "../src/main/ide";
 import { createPatchHandoff } from "../src/main/patch-handoff";
-import { RendererExportParamsSchema } from "../src/main/protocol";
+import { RendererExportParamsSchema, ResultSchema } from "../src/main/protocol";
 import { createSetupJournal } from "../src/main/setup-journal";
 import { createDesktopTeamChat } from "../src/main/team-chat-connection";
 import { createLoopbackTransport } from "../src/main/transport";
@@ -290,6 +290,24 @@ async function call() {
     connectionScope: connection.connection.scope,
     transport: createLoopbackTransport(connection.connection),
   });
+  if (channel === "cloud-tasks") {
+    const response = await bridge.call("tasks.list", {
+      include_session_metadata: true,
+    });
+    if (!response.ok) return null;
+    return ResultSchema["tasks.list"]
+      .parse(response.result)
+      .filter((t) => t.created_by_kind !== "bot" && !t.provenance)
+      .map((t) => ({
+        id: createHash("sha256").update(t.task_id).digest("hex"),
+        title: Array.from(redactChatText(t.title ?? t.request))
+          .slice(0, 100)
+          .join(""),
+        request: redactChatText(t.request),
+        status: t.status,
+        revision: t.revision,
+      }));
+  }
   if (channel === "patch") {
     return createPatchHandoff(
       () => bridge,
