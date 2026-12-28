@@ -210,5 +210,13 @@ fn workbench_resources() -> io::Result<PathBuf> {
             .join("../../..")
             .canonicalize();
     }
-    Ok(std::env::current_exe()?.with_file_name("workbench"))
+    let executable = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = executable
+        .parent()
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+    {
+        return Ok(dir.with_file_name("Resources").join("workbench"));
+    }
+    Ok(executable.with_file_name("workbench"))
 }
