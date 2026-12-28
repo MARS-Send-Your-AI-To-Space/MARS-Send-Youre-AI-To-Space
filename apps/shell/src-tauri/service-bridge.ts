@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { loadConnectionFile } from "@mars/contracts/connection-file";
 import { createProviderAdapter } from "@mars/providers";
 import { findComponent } from "../src/gen-ui/parser";
-import { redactChatText } from "../src/gen-ui/redaction";
+import { chatDeltaFilter, redactChatText } from "../src/gen-ui/redaction";
 import { acceptsAction } from "../src/gen-ui/registry";
 import { buildGenUISystemPrompt } from "../src/gen-ui/systemPrompt";
 import { actionText } from "../src/gen-ui/useGenUIActions";
@@ -42,7 +42,7 @@ function journal() {
   });
 }
 
-async function complete() {
+async function complete(onDelta: (text: string) => void) {
   const parsed = AssistantRequestSchema.safeParse(request.turn);
   const chat = AssistantSessionSchema.pick({ messages: true }).parse({
     messages: request.messages,
@@ -96,6 +96,7 @@ async function complete() {
     },
   );
   let reply = "";
+  const onChunk = chatDeltaFilter(request.known, onDelta);
   for await (const event of adapter.stream(
     {
       messages: [
@@ -119,10 +120,14 @@ async function complete() {
       pricing: { free: false },
     },
   )) {
-    if (event.type === "text-delta")
-      reply += event.text.slice(0, 32_000 - reply.length);
+    if (event.type === "text-delta") {
+      const chunk = event.text.slice(0, 32_000 - reply.length);
+      reply += chunk;
+      onChunk(chunk);
+    }
     if (reply.length >= 32_000) break;
   }
+  onChunk("", true);
   return { text, reply: redactChatText(reply).slice(0, 32_000) };
 }
 
@@ -260,7 +265,6 @@ async function call() {
       ? { error: result }
       : { name: result.name };
   }
-  if (channel === "assistant-complete") return complete();
   if (channel === "setup") {
     const setup = journal();
     await setup.mark("opened");
@@ -332,4 +336,11 @@ async function call() {
   return bridge.call(request.method, request.params);
 }
 
-process.stdout.write(JSON.stringify(await call()));
+if (channel === "assistant-complete") {
+  const write = (frame: object) =>
+    process.stdout.write(`${JSON.stringify(frame)}\n`);
+  const result = await complete((delta) => write({ delta }));
+  write({ result });
+} else {
+  process.stdout.write(JSON.stringify(await call()));
+}

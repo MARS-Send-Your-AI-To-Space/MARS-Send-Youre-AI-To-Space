@@ -37,6 +37,19 @@ local profile, change themes, and install built-in workspace mods. It cannot run
 agents, store model keys, install agent tools, or fabricate AI responses. Those
 operations require the installed desktop app and its native bridge.
 
+## Assistant cancellation contract
+
+Show Stop only if `typeof marsAssistant.cancel === "function"`. Electron
+omits this optional method. Use a fresh UUID as `turnId` for each send or
+interaction. Tauri's `cancel(turnId): Promise<boolean>` sends
+`{ action: "cancel", turnId }` to `assistant_request`. True means the
+matching turn accepted cancellation; false means there was no matching
+cancellable turn (including one already committing). Wait for the original
+request before starting another. On cancellation it resolves to
+`{ ok: false, error: "Reply stopped." }` after the provider process exits.
+Keep the draft and discard the preview: neither the prompt nor the partial
+reply is committed. Prior completed turns remain unchanged.
+
 ## Working with the app
 
 - **Bots:** create a reusable name, description, instructions, and color. Bot
