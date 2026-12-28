@@ -1,6 +1,6 @@
 use crate::{
     authority::WindowKind,
-    commands::{payload, permits, run_service_until, Busy, DesktopHost},
+    commands::{payload, permits, stream_assistant, DesktopHost},
     events::{self, AssistantDelta},
     history::{
         redact, valid_uuid, valid_workspace, Chat, History, HistoryError, Message, Role,
@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{ipc::Request, Manager, WebviewWindow};
 
 #[derive(Deserialize)]
@@ -23,6 +23,9 @@ use tauri::{ipc::Request, Manager, WebviewWindow};
 enum Input {
     Load,
     Settings,
+    Cancel {
+        turn_id: String,
+    },
     Send {
         workspace: String,
         id: String,
@@ -43,6 +46,54 @@ enum Input {
     },
 }
 
+#[derive(Default)]
+pub(crate) struct ActiveTurn(Mutex<Option<Turn>>);
+
+struct Turn {
+    id: Option<String>,
+    stopped: bool,
+}
+
+struct TurnGuard(Arc<ActiveTurn>);
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        *self.0 .0.lock().unwrap() = None;
+    }
+}
+
+impl ActiveTurn {
+    fn start(self: &Arc<Self>, id: Option<String>) -> Option<TurnGuard> {
+        let mut active = self.0.lock().unwrap();
+        if active.is_some() {
+            return None;
+        }
+        *active = Some(Turn { id, stopped: false });
+        Some(TurnGuard(self.clone()))
+    }
+
+    fn cancel(&self, id: &str) -> bool {
+        let mut active = self.0.lock().unwrap();
+        let Some(turn) = active.as_mut().filter(|t| t.id.as_deref() == Some(id)) else {
+            return false;
+        };
+        turn.stopped = true;
+        true
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(|t| t.stopped)
+    }
+
+    // Serialize Stop with the point after which the reply can be committed.
+    fn seal(&self) -> bool {
+        let mut active = self.0.lock().unwrap();
+        let turn = active.as_mut().expect("registered turn");
+        turn.id = None;
+        turn.stopped
+    }
+}
+
 fn unavailable(message: &str) -> Value {
     json!({ "ok": false, "error": message })
 }
@@ -51,10 +102,7 @@ fn reload(message: &str) -> Value {
     json!({ "ok": false, "error": message, "reloadHistory": true })
 }
 
-fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
-    let Ok(input) = serde_json::from_value::<Input>(value.clone()) else {
-        return unavailable("Invalid Chat request.");
-    };
+fn assistant(window: &WebviewWindow, mut value: Value, input: Input) -> Value {
     let host = window.state::<DesktopHost>();
     let generation = host.model_generation.load(Ordering::Acquire);
     let project = host.current_project();
@@ -91,6 +139,7 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
         response
     };
     let (id, turn_id, provider_id, seen) = match input {
+        Input::Cancel { .. } => unreachable!(),
         Input::Load => return success(sessions),
         Input::Settings => {
             let _ = open_settings(window);
@@ -162,9 +211,6 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
     {
         return unavailable("Invalid Chat request.");
     }
-    let Some(_busy) = Busy::claim(&host.assistant_busy) else {
-        return unavailable("A reply is already in progress. Please wait.");
-    };
     let Some((provider, key)) = selected else {
         return unavailable("Connect a provider API key to start chatting.");
     };
@@ -188,18 +234,32 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
             title: String::new(),
             messages: Vec::new(),
         });
-    let result = run_service_until(
-        "assistant-complete",
+    let cancelled = || {
+        host.assistant_turn.stopped() || generation != host.model_generation.load(Ordering::Acquire)
+    };
+    let result = stream_assistant(
         json!({
             "turn": value, "messages": chat.messages, "provider": provider, "key": key,
+            "known": known,
         }),
         window.app_handle(),
-        Duration::from_secs(60),
-        || generation != host.model_generation.load(Ordering::Acquire),
+        &project,
+        cancelled,
+        |text| {
+            if let Some(delta) = turn_id
+                .as_deref()
+                .and_then(|id| AssistantDelta::new(id, &text, &known))
+            {
+                if !cancelled() {
+                    let _ = events::emit(window, events::ASSISTANT_DELTA, delta);
+                }
+            }
+        },
     );
-    if generation != host.model_generation.load(Ordering::Acquire)
-        || !permits(window, WindowKind::Primary, false, false)
-    {
+    if host.assistant_turn.stopped() {
+        return unavailable("Reply stopped.");
+    }
+    if cancelled() || !permits(window, WindowKind::Primary, false, false) {
         return unavailable("Model settings or project changed. Please retry.");
     }
     let Ok(result) = result else {
@@ -243,15 +303,12 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
         content: reply.into(),
         interaction: None,
     });
+    if host.assistant_turn.seal() {
+        return unavailable("Reply stopped.");
+    }
     match history.commit_turn(chat, seen, &known) {
         Ok(sessions) => {
             record_setup(window, "setup-replied");
-            if let Some(delta) = turn_id
-                .as_deref()
-                .and_then(|id| AssistantDelta::new(id, reply, &known))
-            {
-                let _ = events::emit(window, events::ASSISTANT_DELTA, delta);
-            }
             success(sessions)
         }
         Err(HistoryError::Stale) => {
@@ -280,11 +337,33 @@ pub(crate) async fn assistant_request(
     let Some(value) = payload(&request).cloned() else {
         return Ok(unavailable("Invalid Chat request."));
     };
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || assistant(&window, value))
-            .await
-            .unwrap_or_else(|_| unavailable("Chat is unavailable.")),
-    )
+    let Ok(input) = serde_json::from_value::<Input>(value.clone()) else {
+        return Ok(unavailable("Invalid Chat request."));
+    };
+    let host = window.state::<DesktopHost>();
+    let guard = match &input {
+        Input::Cancel { turn_id } => {
+            return Ok(json!(
+                valid_uuid(turn_id) && host.assistant_turn.cancel(turn_id)
+            ))
+        }
+        Input::Send { turn_id, .. } | Input::Interact { turn_id, .. } => {
+            let Some(guard) = host.assistant_turn.start(turn_id.clone()) else {
+                return Ok(unavailable("A reply is already in progress. Please wait."));
+            };
+            Some(guard)
+        }
+        _ => None,
+    };
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let result = assistant(&window, value, input);
+        if guard.is_some() && window.state::<DesktopHost>().assistant_turn.seal() {
+            return unavailable("Reply stopped.");
+        }
+        result
+    })
+    .await
+    .unwrap_or_else(|_| unavailable("Chat is unavailable.")))
 }
 
 #[tauri::command]
@@ -300,4 +379,26 @@ pub(crate) async fn assistant_setup(window: WebviewWindow) -> Option<Value> {
     .await
     .ok()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_targets_only_the_matching_uncommitted_turn() {
+        let active = Arc::new(ActiveTurn::default());
+        let first = active.start(Some("first".into())).unwrap();
+        assert!(!active.cancel("other"));
+        assert!(!active.stopped());
+        assert!(active.cancel("first"));
+        assert!(active.stopped());
+        assert!(active.seal());
+        drop(first);
+        let _next = active.start(Some("next".into())).unwrap();
+        assert!(!active.cancel("first"));
+        assert!(!active.seal());
+        assert!(!active.cancel("next"));
+        assert!(active.start(None).is_none());
+    }
 }

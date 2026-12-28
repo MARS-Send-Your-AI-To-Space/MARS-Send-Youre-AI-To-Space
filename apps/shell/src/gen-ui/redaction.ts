@@ -42,8 +42,10 @@ export function redactChatText(text: string, known: readonly string[] = []) {
 
 function canStream(text: string) {
   return (
-    !/["\\]|<gen-ui\s/i.test(text) &&
-    !hasCredentialContext(text.replaceAll("'", ""))
+    !/[\\]|<gen-ui\s/i.test(text) &&
+    text.split('"').length % 2 === 1 &&
+    !hasCredentialContext(text.replaceAll("'", "")) &&
+    !hasCredentialContext(text.replace(/['"]/g, ""))
   );
 }
 
