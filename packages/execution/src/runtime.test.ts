@@ -27,6 +27,7 @@ import type { EditFormat } from "./edit-format";
 import {
   type BudgetLedger,
   createModelBridge,
+  NoEligibleModelError,
   selectExecutionModel,
   toChatRequest,
   WORKSPACE_PLACEHOLDER,
@@ -1153,6 +1154,9 @@ test("execution chooses free models automatically and rejects unpriced paid mode
     ).toThrow("No eligible");
     expect(() => selectExecutionModel(f.registry, "fixture/unknown")).toThrow(
       "No eligible",
+    );
+    expect(() => selectExecutionModel(f.registry, "fixture/unknown")).toThrow(
+      NoEligibleModelError,
     );
   } finally {
     await f.cleanup();

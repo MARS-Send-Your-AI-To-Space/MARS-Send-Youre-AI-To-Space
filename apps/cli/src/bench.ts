@@ -76,6 +76,7 @@ export async function runBench(
   io: {
     env?: Record<string, string | undefined>;
     fetch?: (input: string, init?: RequestInit) => Promise<Response>;
+    err?: (line: string) => void;
   } = {},
 ): Promise<void> {
   if (args[0] === "learning") return runLearningBench(args.slice(1), out, io);
@@ -287,6 +288,10 @@ export async function runBench(
     const fake = createScriptedEditModel({ tasks: suite.tasks, profile });
     model = { ...scripted, fetch: fake.fetch, requests: fake.requests };
   }
+  const err = io.err ?? ((line: string) => console.error(line));
+  let completed = 0;
+  if (!live)
+    err(`Offline benchmark: ${trials} scripted trials (provider requests: 0).`);
   const run = await runEditBenchmark({
     ...plan,
     registry: model.registry,
@@ -296,6 +301,17 @@ export async function runBench(
     repository: values.repository ?? basename(process.cwd()),
     outDir,
     simulated: !live,
+    ...(!live
+      ? {
+          onTrial: () => {
+            completed++;
+            if (completed === 1 || completed % 25 === 0 || completed === trials)
+              err(
+                `Offline benchmark: ${completed}/${trials} trials completed.`,
+              );
+          },
+        }
+      : {}),
     lineages,
     ...(signer ? { signer } : {}),
     ...(values["seed-salt"] !== undefined
@@ -307,6 +323,7 @@ export async function runBench(
     exploratory: boolean;
     summary: string;
   };
+  const modelRequests = model.requests?.() ?? null;
   out(
     JSON.stringify(
       {
@@ -317,7 +334,9 @@ export async function runBench(
         report_sha256: run.report.report_sha256,
         signed: run.report.attestation !== undefined,
         trials: run.trials.length,
-        model_requests: model.requests ? model.requests() : null,
+        model_requests: modelRequests,
+        scripted_model_requests: modelRequests ?? 0,
+        provider_requests: live ? null : 0,
         bar_met: verdict.met,
         exploratory: verdict.exploratory,
         verdict: verdict.summary,

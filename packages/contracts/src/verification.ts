@@ -224,12 +224,30 @@ export interface VerificationPresentation {
   reasons: string[];
 }
 
+// The schema permits more fractional digits than Date.parse preserves.
+function fraction(timestamp: string): string {
+  return /\.(\d*[1-9])/.exec(timestamp)?.[1] ?? "";
+}
+
 function latest(
   records: readonly VerificationEvidenceRecord[],
 ): VerificationEvidenceRecord | null {
   let chosen: VerificationEvidenceRecord | null = null;
-  for (const record of records)
-    if (!chosen || record.recorded_at >= chosen.recorded_at) chosen = record;
+  let chosenTime = Number.NEGATIVE_INFINITY;
+  for (const record of records) {
+    const time = Date.parse(record.recorded_at);
+    const newer =
+      !chosen ||
+      (Number.isFinite(time) && Number.isFinite(chosenTime)
+        ? time > chosenTime ||
+          (time === chosenTime &&
+            fraction(record.recorded_at) >= fraction(chosen.recorded_at))
+        : record.recorded_at >= chosen.recorded_at);
+    if (newer) {
+      chosen = record;
+      chosenTime = time;
+    }
+  }
   return chosen;
 }
 

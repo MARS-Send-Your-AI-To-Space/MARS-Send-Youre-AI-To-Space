@@ -14,6 +14,7 @@ export {
   executionFallbacks,
   type ModelFailureCode,
   maxOutputTokens,
+  NoEligibleModelError,
   type SharedBudget,
   selectExecutionModel,
   WORKSPACE_PLACEHOLDER,
