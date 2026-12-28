@@ -212,7 +212,7 @@ const stopWords = new Set(
     " ",
   ),
 );
-const stem = (word: string): string => {
+export const stem = (word: string): string => {
   if (word.length <= 4) return word;
   if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
   if (word.endsWith("ing") || word.endsWith("ed"))

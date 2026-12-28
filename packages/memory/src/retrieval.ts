@@ -1,6 +1,6 @@
 import type { MemoryEntry } from "@mars/contracts";
 import { z } from "zod";
-import { cosineSimilarity } from "./embeddings";
+import { cosineSimilarity, stem } from "./embeddings";
 
 export type RetrievalMode = "hybrid" | "semantic" | "bm25";
 
@@ -73,6 +73,27 @@ const MATCH_SIMILARITY = 0.2;
 const DAY_MS = 86_400_000;
 const encoder = new TextEncoder();
 
+// Related facts often have near-identical vectors. Allow elaborations, not
+// substitutions, reordered subjects, or changes to quantities and polarity.
+function isElaboration(a: string, b: string): boolean {
+  const tokens = (text: string) =>
+    (text.toLowerCase().match(/[\p{L}\p{N}_]+|[^\s]/gu) ?? []).map(stem);
+  const left = tokens(a);
+  const right = tokens(b);
+  const [short, long] =
+    left.length <= right.length ? [left, right] : [right, left];
+  let i = 0;
+  for (const token of long) {
+    if (token === short[i]) i++;
+    else if (
+      !/^\p{L}+$/u.test(token) ||
+      /^(no|not|never|without|except|only|unless|cannot)$/.test(token)
+    )
+      return false;
+  }
+  return i === short.length;
+}
+
 export function rankRetrieval(
   candidates: RetrievalCandidate[],
   query: Float32Array | undefined,
@@ -139,7 +160,8 @@ export function rankRetrieval(
           other.fact === hit.entry.fact ||
           (vector &&
             other.vector &&
-            cosineSimilarity(vector, other.vector) >= options.dedupeThreshold),
+            cosineSimilarity(vector, other.vector) >= options.dedupeThreshold &&
+            isElaboration(hit.entry.fact, other.fact)),
       )
     ) {
       result.deduplicatedCount++;

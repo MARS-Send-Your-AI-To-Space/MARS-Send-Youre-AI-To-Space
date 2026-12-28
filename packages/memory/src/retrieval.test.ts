@@ -366,6 +366,28 @@ test("confidence and half-life rerank equally relevant evidence; semantically du
   ).toBeCloseTo(0.25);
 });
 
+test("similar embeddings do not hide distinct rules or negation", async () => {
+  const { store } = open();
+  await add(
+    store,
+    main,
+    entry(
+      "invoice",
+      "Invoice cursor pagination defaults to a page size of 25 rows.",
+    ),
+    entry(
+      "payment",
+      "Payment cursor pagination defaults to a page size of 50 rows.",
+    ),
+    entry(
+      "disabled",
+      "Invoice cursor pagination does not default to a page size of 25 rows.",
+    ),
+  );
+  const result = await store.retrieve(main, "cursor pagination");
+  expect(result.hits).toHaveLength(3);
+});
+
 test("context budgets count Unicode and separators without truncating facts", async () => {
   const { store } = open();
   await add(
