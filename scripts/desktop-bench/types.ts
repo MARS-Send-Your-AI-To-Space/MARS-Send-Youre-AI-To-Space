@@ -8,7 +8,7 @@ export interface ProcessRecord {
 
 export interface AppIdentity {
   bundlePath: string;
-  bundleId: string;
+  bundleId?: string;
 }
 
 export type Category = "main" | "webkit" | "workbench" | "child";
@@ -22,14 +22,18 @@ export interface AttributedProcess extends ProcessRecord {
 export interface MemoryTotals {
   physicalBytes: number;
   rssBytes: number;
+  pssBytes?: number | undefined;
+  privateBytes?: number | undefined;
 }
+
+export type MemorySample = Omit<MemoryTotals, "rssBytes"> & {
+  rssBytes?: number;
+  source: "footprint" | "vmmap" | "top" | "smaps_rollup" | "proc_status";
+};
 
 export interface MemorySnapshot extends MemoryTotals {
   categories: Record<Category, MemoryTotals>;
-  processes: (AttributedProcess & {
-    physicalBytes: number;
-    source: "footprint" | "vmmap" | "top";
-  })[];
+  processes: (AttributedProcess & MemorySample)[];
   excluded: ProcessRecord[];
 }
 
@@ -40,6 +44,7 @@ export interface RunResult {
   app: App;
   phase: Phase;
   startupMs: number;
+  cacheDropSucceeded?: boolean | undefined;
   idle: MemoryTotals;
   chat: MemoryTotals;
 }

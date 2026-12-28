@@ -23,8 +23,10 @@ export const measures = {
   warm: (run: RunResult) => (run.phase === "warm" ? run.startupMs : undefined),
   idlePhysical: (run: RunResult) => run.idle.physicalBytes,
   idleRss: (run: RunResult) => run.idle.rssBytes,
+  idlePss: (run: RunResult) => run.idle.pssBytes,
   chatPhysical: (run: RunResult) => run.chat.physicalBytes,
   chatRss: (run: RunResult) => run.chat.rssBytes,
+  chatPss: (run: RunResult) => run.chat.pssBytes,
 };
 
 type Measure = keyof typeof measures;
@@ -42,8 +44,10 @@ function appStats(
     warm: metric("warm"),
     idlePhysical: metric("idlePhysical"),
     idleRss: metric("idleRss"),
+    idlePss: metric("idlePss"),
     chatPhysical: metric("chatPhysical"),
     chatRss: metric("chatRss"),
+    chatPss: metric("chatPss"),
   };
 }
 
