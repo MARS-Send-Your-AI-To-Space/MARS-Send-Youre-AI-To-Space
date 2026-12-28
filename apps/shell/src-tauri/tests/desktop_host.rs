@@ -21,6 +21,27 @@ use tempfile::tempdir;
 use uuid::Uuid;
 
 #[test]
+fn only_the_settings_webview_has_the_settings_close_permission() {
+    for (capability, allowed) in [
+        (include_str!("../capabilities/settings.json"), true),
+        (include_str!("../capabilities/primary.json"), false),
+        (include_str!("../capabilities/login.json"), false),
+    ] {
+        let capability: serde_json::Value = serde_json::from_str(capability).unwrap();
+        let permissions = capability["permissions"].as_array().unwrap();
+        assert_eq!(
+            permissions
+                .iter()
+                .any(|permission| permission == "allow-model-settings-close"),
+            allowed
+        );
+        if allowed {
+            assert_eq!(capability["webviews"], json!(["settings"]));
+        }
+    }
+}
+
+#[test]
 fn capabilities_separate_settings_and_pending_login_from_primary() {
     for (kind, path) in [
         (WindowKind::Primary, "index.html"),

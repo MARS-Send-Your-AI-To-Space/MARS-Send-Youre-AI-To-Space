@@ -11,12 +11,13 @@ pub mod history;
 mod ide;
 pub mod keychain;
 pub mod profile;
+mod project;
 mod settings;
+mod verification;
 mod windows;
 pub mod workbench;
 
 use profile::TauriProfileConfig;
-use serde::Serialize;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -26,12 +27,6 @@ use tauri::{webview::NewWindowResponse, Manager, RunEvent, WebviewWindowBuilder,
 use workbench::{WorkbenchSpec, WorkbenchSupervisor};
 
 type ManagedWorkbench = Mutex<Option<WorkbenchSupervisor>>;
-
-#[derive(Serialize)]
-struct WorkbenchInit {
-    source: PathBuf,
-    state: PathBuf,
-}
 
 pub fn run() {
     tauri::Builder::default()
@@ -53,6 +48,7 @@ pub fn run() {
             windows::welcome_present,
             windows::welcome_finish,
             windows::menu_act,
+            settings::model_settings_close,
             settings::model_settings_has_key,
             settings::model_settings_set_key,
             settings::model_settings_open_key_page,
@@ -66,31 +62,20 @@ pub fn run() {
             let profile = TauriProfileConfig::from_env(&config_dir, None).create()?;
             windows::prepare_intro(profile.root());
             let webview_data = profile.private_subdir(Path::new("webview"))?;
-            let source = profile.private_subdir(Path::new("demo-project"))?;
-            let state = profile.workbench_dir()?;
+            let project = project::Project::initial(&profile)?;
             let resources = workbench_resources()?;
-            let help = windows::help_menu(app)?;
+            let help = windows::desktop_menu(app)?;
             app.set_menu(help)?;
-            let mut spec = WorkbenchSpec::bun(resources.clone());
-            spec.init = Some(serde_json::to_value(WorkbenchInit {
-                source: source.clone(),
-                state: state.clone(),
-            })?);
-            let workbench = WorkbenchSupervisor::start(spec)?;
-            let handle = app.handle().clone();
-            workbench.on_extension_expired(move || {
-                let app = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    if let Some(main) =
-                        app.get_webview_window(authority::WindowKind::Primary.label())
-                    {
-                        let _ = events::emit(&main, events::EXTENSIONS_CHANGED, ());
-                    }
-                });
-            });
             app.manage(commands::DesktopHost::new(
-                profile, resources, source, state,
+                profile,
+                resources,
+                project.clone(),
             ));
+            let workbench = project::start(app.handle(), &project)
+                .map_err(|_| io::Error::other("Could not start the MARS Workbench"))?;
+            *app.state::<ManagedWorkbench>()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(workbench);
 
             let main = app
                 .config()
@@ -105,6 +90,9 @@ pub fn run() {
                 .state::<commands::DesktopHost>()
                 .account
                 .permits_primary();
+            let welcome = (!needs_login)
+                .then(|| windows::begin_startup(app.handle()))
+                .flatten();
             let dev_url = app.config().build.dev_url.clone();
             let window = WebviewWindowBuilder::from_config(app, main)?;
             #[cfg(not(target_os = "macos"))]
@@ -122,7 +110,7 @@ pub fn run() {
                 .into());
             };
             let primary = window
-                .visible(!needs_login)
+                .visible(!needs_login && welcome.is_none())
                 .initialization_script(windows::ADAPTER)
                 .devtools(false)
                 .on_navigation(move |url| {
@@ -136,15 +124,14 @@ pub fn run() {
                 .build()?;
             if needs_login {
                 let _ = account::open_login(&primary, false)?;
+            } else if let Some(ticket) = welcome {
+                windows::startup_watchdog(&primary, ticket);
             }
-            *app.state::<ManagedWorkbench>()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(workbench);
             Ok(())
         })
         .on_menu_event(|app, event| {
             if let Some(main) = app.get_webview_window(authority::WindowKind::Primary.label()) {
-                windows::help_action(&main, event.id().as_ref());
+                windows::native_action(&main, event.id().as_ref());
             }
         })
         .on_window_event(|window, event| {
@@ -154,9 +141,10 @@ pub fn run() {
                     WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 )
             {
-                window
-                    .state::<commands::DesktopHost>()
-                    .model_generation
+                let host = window.state::<commands::DesktopHost>();
+                host.closing
+                    .store(true, std::sync::atomic::Ordering::Release);
+                host.model_generation
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 stop_workbench(window.app_handle());
             }
