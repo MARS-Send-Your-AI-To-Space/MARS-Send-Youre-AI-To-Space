@@ -335,6 +335,14 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
     };
     let failure = || result("Could not sync. Local history is unchanged by cloud removal.");
     if matches!(action, Action::OAuth { .. } | Action::Verify { .. }) {
+        let Some(current) = call(
+            json!({"action":"generation","token":account.access_token}),
+            15,
+        )
+        .and_then(|value| value.as_u64()) else {
+            cloud.status.lock().ok()?.pending = None;
+            return result("Could not check cloud history. Sign in again to retry.");
+        };
         let binding = cloud.bind(&host.profile, &workspace, &account);
         if !matches!(binding, Ok(true)) {
             cloud.status.lock().ok()?.pending = None;
@@ -343,13 +351,6 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
                 _ => "Could not open the cloud account binding. Local history was not uploaded.",
             });
         }
-        let Some(current) = call(
-            json!({"action":"generation","token":account.access_token}),
-            15,
-        )
-        .and_then(|value| value.as_u64()) else {
-            return failure();
-        };
         // Reauthorization does not imply consent to republish after deletion.
         account.generation = (current == 0).then_some(current);
         let mut state = cloud.status.lock().ok()?;
