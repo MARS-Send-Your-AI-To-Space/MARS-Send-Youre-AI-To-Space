@@ -60,7 +60,9 @@
             <input id="custom-model" type="text" maxlength="160" placeholder="mistral-large-latest" autocomplete="off" spellcheck="false" required />
             <label for="custom-api-key">API key</label>
             <input id="custom-api-key" type="password" maxlength="512" placeholder="Paste API key…" autocomplete="off" spellcheck="false" required />
+            <label><input id="custom-free-agent" type="checkbox" aria-describedby="custom-agent-help" /> Use for Agent tasks — I confirm this model is free and supports tool calls.</label>
           </div>
+          <p id="custom-agent-help">Agent may send project files to this endpoint when earlier models are unavailable. MARS counts this model as $0 and cannot prevent provider charges. Leave unchecked for Chat only.</p>
           <div class="model-actions">
             <button id="save-custom" type="submit">Save custom provider</button>
             <button id="cancel-custom" type="button">Cancel</button>

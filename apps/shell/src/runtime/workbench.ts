@@ -45,6 +45,7 @@ const CustomProviderStartSchema = z
     kind: z.enum(["openai-compatible", "anthropic"]),
     baseUrl: z.string().url().max(256),
     apiKeyEnv: z.string().regex(/^MARS_PROVIDER_[A-Z0-9_]{1,48}_API_KEY$/),
+    freeAgent: z.boolean().optional(),
     defaultModel: z.string().min(1).max(160),
   })
   .strict();
@@ -113,6 +114,67 @@ export function desktopDelegation(setting: string | undefined) {
     : {};
 }
 
+function desktopRegistry(
+  baseRegistry: Awaited<ReturnType<typeof loadModelRegistry>>,
+  {
+    providerKeys,
+    customProviders,
+  }: Pick<z.infer<typeof StartSchema>, "providerKeys" | "customProviders">,
+) {
+  const configuredDesktopProviders = DESKTOP_EXTRA_PROVIDERS.filter(
+    (provider) =>
+      Boolean(providerKeys?.[provider.apiKeyEnv]) &&
+      !baseRegistry.getProvider(provider.id),
+  );
+  // Namespace desktop endpoints so names like Ollama cannot shadow built-ins.
+  const custom = (customProviders ?? [])
+    .map((provider) => ({ ...provider, id: `custom:${provider.id}` }))
+    .filter(
+      (provider) =>
+        !baseRegistry.getProvider(provider.id) &&
+        !baseRegistry.getModel(`${provider.id}/${provider.defaultModel}`),
+    );
+  if (!custom.length && !configuredDesktopProviders.length) return baseRegistry;
+  const models = custom.map((provider) => ({
+    id: `${provider.id}/${provider.defaultModel}`,
+    providerId: provider.id,
+    model: provider.defaultModel,
+    capabilities: {
+      tools: provider.freeAgent === true,
+      vision: false,
+      contextWindow: 128_000,
+    },
+    pricing: {
+      free:
+        provider.freeAgent === true &&
+        custom.filter((other) => other.apiKeyEnv === provider.apiKeyEnv)
+          .length === 1,
+    },
+  }));
+  return baseRegistry.extend({
+    providers: [
+      ...configuredDesktopProviders,
+      ...custom.map(({ id, kind, baseUrl, apiKeyEnv }) => ({
+        id,
+        kind,
+        baseUrl,
+        apiKeyEnv,
+      })),
+    ],
+    models,
+    routes: {
+      default: [
+        ...new Set([
+          ...(baseRegistry.routes.default ?? []),
+          ...models
+            .filter((model) => model.pricing.free)
+            .map((model) => model.id),
+        ]),
+      ],
+    },
+  });
+}
+
 async function serve(): Promise<void> {
   const input = createInterface({ input: process.stdin, terminal: false });
   let stop: () => void = () => {};
@@ -157,40 +219,10 @@ async function serve(): Promise<void> {
         ...(openRouterKey ? { OPENROUTER_API_KEY: openRouterKey } : {}),
       },
     });
-    const configuredDesktopProviders = DESKTOP_EXTRA_PROVIDERS.filter(
-      (provider) =>
-        Boolean(providerKeys?.[provider.apiKeyEnv]) &&
-        !baseRegistry.getProvider(provider.id),
-    );
-    const newCustomProviders = (customProviders ?? []).filter(
-      (provider) => !baseRegistry.getProvider(provider.id),
-    );
-    const extraProviders = [
-      ...configuredDesktopProviders,
-      ...newCustomProviders.map((provider) => ({
-        id: provider.id,
-        kind: provider.kind,
-        baseUrl: provider.baseUrl,
-        apiKeyEnv: provider.apiKeyEnv,
-      })),
-    ];
-    const registry =
-      extraProviders.length > 0
-        ? baseRegistry.extend({
-            providers: extraProviders,
-            models: newCustomProviders.map((provider) => ({
-              id: `${provider.id}/${provider.defaultModel}`,
-              providerId: provider.id,
-              model: provider.defaultModel,
-              capabilities: {
-                tools: true,
-                vision: false,
-                contextWindow: 128_000,
-              },
-              pricing: { free: false },
-            })),
-          })
-        : baseRegistry;
+    const registry = desktopRegistry(baseRegistry, {
+      providerKeys,
+      customProviders,
+    });
     const sandboxDockerPath = dockerPath ?? Bun.which("docker");
     const service = await createWorkbenchService({
       ...desktopDelegation(process.env.MARS_DESKTOP_DELEGATION),

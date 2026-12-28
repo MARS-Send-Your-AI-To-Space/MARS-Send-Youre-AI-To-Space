@@ -49,6 +49,7 @@ let addingCustom = false;
 
 function showCustomMode(active: boolean) {
   addingCustom = active;
+  if (!active) customForm?.reset();
   if (providerPanel) providerPanel.hidden = active;
   if (customForm) customForm.hidden = !active;
   addCustomBtn?.setAttribute("aria-pressed", String(active));
@@ -81,7 +82,7 @@ function updateProviderDetail(
   if (helpCopy) {
     helpCopy.textContent = "";
     if (provider?.custom) {
-      helpCopy.textContent = `${provider.baseUrl} · default model: ${provider.defaultModel} · env: ${provider.envVar}`;
+      helpCopy.textContent = `${provider.baseUrl} · default model: ${provider.defaultModel} · env: ${provider.envVar}. ${provider.freeRoute ? "Enabled for free Agent tasks with a connected key." : "Chat only. Agent requires a free model with tool calls. To enable it, delete and re-add this provider with Use for Agent tasks checked."}`;
     } else {
       const strong = document.createElement("strong");
       strong.textContent = host;
@@ -231,9 +232,11 @@ if (settings && form && input && save && clear && status) {
       baseUrl: baseUrlEl.value.trim(),
       defaultModel: modelEl.value.trim(),
       apiKey: apiKeyEl.value.trim(),
+      freeAgent:
+        document.querySelector<HTMLInputElement>("#custom-free-agent")
+          ?.checked === true,
     });
     if (result === "saved" || result === "session") {
-      customForm.reset();
       showCustomMode(false);
       const currentState = actions.state();
       if (currentState) {

@@ -27,6 +27,7 @@ import {
 } from "./project-verification";
 
 type WorkbenchCustomProvider = {
+  freeAgent: boolean;
   id: string;
   kind: "openai-compatible" | "anthropic";
   baseUrl: string;
