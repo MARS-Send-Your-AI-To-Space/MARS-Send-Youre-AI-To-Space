@@ -185,6 +185,7 @@ export const SkillProposalViewSchema = z
   .object({
     proposal_id: z.string().min(1).max(256),
     source: z.string().min(1),
+    task_id: z.string().min(1).max(1024).optional(),
     review_id: z.string().min(1).max(256).nullable(),
     rationale: z.string(),
     status: z.enum(["pending", "accepted", "rejected"]),

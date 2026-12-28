@@ -1,5 +1,7 @@
 # HANDOFF
 
+Background review now links both memory and skill proposals to their originating task. A verified task and a follow-up after restart exercise review, approval and reuse over loopback HTTP in `packages/workbench/src/learning-integration.test.ts`; the model responses are scripted, not from an external provider.
+
 Failed protected host checks now record compact, scrubbed diagnostic feedback separately from verdicts and review log tails. Write-approved runs can repair and recheck the candidate under the original budget; repeated diagnostics or three repair turns stop the loop. Repository maps prioritize explicit paths and code identifiers, and stale replace/patch errors include bounded excerpts to guide a retry without changing the atomic match rules. `bun scripts/measure-agent-context.ts` exercises ranking, recovery, and the existing budget-aware compaction offline.
 
 A reviewed restart replays the frozen launch instruction only if the bound journal has no user turn. Tasks interrupted before binding remain cancel-only, and recovery still safeguards uncertain actions and queued steering after dispatch.

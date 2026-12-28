@@ -47,6 +47,7 @@ export type Operation = { name: string } & (
 export interface Proposal {
   id: string;
   source: string;
+  task_id?: string;
   ops: Operation[];
   rationale: string;
   expectedRevision: string;
@@ -147,10 +148,17 @@ const OperationSchema = z.union([
     })
     .passthrough(),
 ]) satisfies z.ZodType<Operation>;
+const TaskLinkSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine((id) => id === id.trim())
+  .optional();
 const ProposalSchema = z
   .object({
     id: z.string(),
     source: z.string(),
+    task_id: TaskLinkSchema,
     ops: z.array(OperationSchema),
     rationale: z.string(),
     expectedRevision: z.string(),
@@ -168,8 +176,9 @@ const ProposalSchema = z
   })
   .passthrough()
   .transform(
-    ({ reason, targets, ...proposal }): Proposal => ({
+    ({ reason, targets, task_id, ...proposal }): Proposal => ({
       ...proposal,
+      ...(task_id === undefined ? {} : { task_id }),
       ...(targets === undefined ? {} : { targets }),
       ...(reason === undefined ? {} : { reason }),
     }),
@@ -919,7 +928,12 @@ export class SkillStore implements SkillLifecycleService {
   }
 
   submitProposal(
-    input: { source: string; ops: Operation[]; rationale: string },
+    input: {
+      source: string;
+      ops: Operation[];
+      rationale: string;
+      task_id?: string;
+    },
     options?: MutationOptions,
   ) {
     const data = structuredClone(input);
@@ -928,6 +942,11 @@ export class SkillStore implements SkillLifecycleService {
       this.check(state, metadata);
       if (!data.source?.trim() || !data.rationale?.trim() || !data.ops?.length)
         fail("invalid", "source, rationale and ops are required");
+      if (!TaskLinkSchema.safeParse(data.task_id).success)
+        fail(
+          "invalid",
+          "task_id must be a non-empty trimmed string up to 1024 characters",
+        );
       const preview = structuredClone(state);
       for (const op of data.ops) this.perform(preview, op, metadata);
       const proposal: Proposal = {

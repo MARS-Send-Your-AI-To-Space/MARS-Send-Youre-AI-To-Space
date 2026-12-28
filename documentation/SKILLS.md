@@ -354,9 +354,11 @@ content version; `versions` reports how many there were.
 
 ## Not implemented or not verified
 
-- **No live-model evidence.** The review runner has only run with an injected
-  fake gateway. Whether a free model produces useful, schema-valid proposals
-  is unknown.
+- **No external model evidence.** The review runner's registry gateway is
+  tested against a loopback OpenAI-compatible HTTP fixture. It covers
+  automatic review after a verified task and approval, restart, and reuse of
+  both kinds of proposal. Whether an external free model produces useful,
+  schema-valid proposals is unknown.
 - **Lexical, not embedding, retrieval.** Selection uses BM25 plus outcome
   evidence; there is no embedding index. The pre-existing `SkillService`
   contract (`discover`/`read`/`propose`/`evaluate`) remains unimplemented;
@@ -493,8 +495,9 @@ store and outcome ledger:
   its verified-outcome evidence (loads, verified, no-skill baseline,
   helpfulness lower bound, quarantine).
 - `skills.proposals.list` (optional `status` filter): proposals with their
-  operations, full proposed content, review id and gate state (`required`,
-  `cleared`, the `describeGate` summary and the latest verdict).
+  operations, full proposed content, optional originating task id, review id
+  and gate state (`required`, `cleared`, the `describeGate` summary and the
+  latest verdict).
 - `skills.proposals.accept`: goes through `acceptWithGate`. Without a
   policy-strict passing verdict it answers `conflict` unless
   `without_gate_reason` is given, which is recorded with the caller.

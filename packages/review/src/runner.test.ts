@@ -729,11 +729,14 @@ test("the registry gateway maps an exhausted 429 route to ReviewRateLimit", asyn
   expect(runner.pendingSessions).toEqual(["session-a"]);
 });
 
-test("memory proposals are linked to the host task the reviewed turn came from", async () => {
+test("memory and skill proposals are linked to the host task the reviewed turn came from", async () => {
   const model = fakeModel(() =>
-    output([memoryProposal("Run bun test before pushing.")]),
+    output([
+      memoryProposal("Run bun test before pushing."),
+      skillProposal("run-tests"),
+    ]),
   );
-  const { memory, runner } = setup(model);
+  const { memory, skills, runner } = setup(model);
   expect((await runner.reviewNow({ ...turn(), taskId: "task 7" })).status).toBe(
     "completed",
   );
@@ -743,5 +746,27 @@ test("memory proposals are linked to the host task the reviewed turn came from",
   expect(linked?.task_id).toBe("task 7");
   expect(linked?.status).toBe("pending");
   expect((await memory.snapshot(context)).entries).toEqual([]);
+  expect(await skills.listProposals()).toEqual([
+    expect.objectContaining({ task_id: "task 7", status: "pending" }),
+  ]);
   expect(runner.modelRequests).toBe(1);
+});
+
+test("an overlong task id is omitted from both proposal types", async () => {
+  const { memory, skills, runner } = setup(
+    fakeModel(() =>
+      output([memoryProposal("Run tests."), skillProposal("run-tests")]),
+    ),
+  );
+  const result = await runner.reviewNow({
+    ...turn(),
+    taskId: "x".repeat(1025),
+  });
+  expect(result.status).toBe("completed");
+  const [memoryProposalResult] = await memory.listProposals(context, "pending");
+  const [skillProposalResult] = await skills.listProposals();
+  expect(memoryProposalResult?.status).toBe("pending");
+  expect(memoryProposalResult).not.toHaveProperty("task_id");
+  expect(skillProposalResult?.status).toBe("pending");
+  expect(skillProposalResult).not.toHaveProperty("task_id");
 });

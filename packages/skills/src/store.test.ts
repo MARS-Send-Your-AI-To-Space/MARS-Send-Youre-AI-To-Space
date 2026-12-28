@@ -357,6 +357,30 @@ describe("skill lifecycle owner", () => {
     });
   });
 
+  it("persists an optional task link and rejects invalid task ids", async () => {
+    const input = {
+      source: "review",
+      rationale: "Useful skill",
+      ops: [{ op: "create" as const, name: "test", content: content("test") }],
+    };
+    for (const task_id of ["", " ", " task", "task\n", "x".repeat(1025)])
+      await expect(
+        store.submitProposal({ ...input, task_id }),
+      ).rejects.toMatchObject({
+        code: "invalid",
+      });
+    expect(await store.listProposals()).toEqual([]);
+    const unlinked = await store.submitProposal(input);
+    const task_id = "x".repeat(1024);
+    const linked = await store.submitProposal({ ...input, task_id });
+    expect(unlinked).not.toHaveProperty("task_id");
+    expect(linked.task_id).toBe(task_id);
+    expect(await new SkillStore(root).listProposals()).toEqual([
+      unlinked,
+      linked,
+    ]);
+  });
+
   it("a proposal goes stale only when a skill it targets changes, and stays pending", async () => {
     const proposal = await store.submitProposal({
       source: "review",

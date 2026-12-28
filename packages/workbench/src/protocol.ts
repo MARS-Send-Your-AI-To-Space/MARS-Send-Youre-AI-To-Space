@@ -424,6 +424,7 @@ export const SkillProposalViewSchema = z
   .object({
     proposal_id: id,
     source: opaque,
+    task_id: z.string().min(1).max(1024).optional(),
     /** Background review that produced it; `skills.reviews.undo` takes this id. */
     review_id: id.nullable(),
     rationale: z.string(),
