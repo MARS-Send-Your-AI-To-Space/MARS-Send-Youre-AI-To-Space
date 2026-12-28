@@ -58,10 +58,23 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+const agentToggle =
+  document.querySelector<HTMLInputElement>("#custom-free-agent");
+const contextInput =
+  document.querySelector<HTMLInputElement>("#custom-context");
+function syncAgentContext() {
+  const group = document.querySelector<HTMLElement>("#agent-context");
+  if (group) group.hidden = !agentToggle?.checked;
+  if (contextInput) contextInput.disabled = !agentToggle?.checked;
+}
+agentToggle?.addEventListener("change", syncAgentContext);
+
 let addingCustom = false;
 
 function showCustomMode(active: boolean) {
   addingCustom = active;
+  if (!active) customForm?.reset();
+  syncAgentContext();
   if (providerPanel) providerPanel.hidden = active;
   if (customForm) customForm.hidden = !active;
   addCustomBtn?.setAttribute("aria-pressed", String(active));
@@ -94,7 +107,7 @@ function updateProviderDetail(
   if (helpCopy) {
     helpCopy.textContent = "";
     if (provider?.custom) {
-      helpCopy.textContent = `${provider.baseUrl} · default model: ${provider.defaultModel} · env: ${provider.envVar}`;
+      helpCopy.textContent = `${provider.baseUrl} · default model: ${provider.defaultModel} · env: ${provider.envVar}. ${provider.freeRoute ? "Enabled for free Agent tasks with a connected key." : "Chat only. Agent requires a free model with tool calls. To enable it, delete and re-add this provider with Use for Agent tasks checked."}`;
     } else {
       const strong = document.createElement("strong");
       strong.textContent = host;
@@ -238,9 +251,11 @@ if (settings && form && input && save && clear && status) {
       baseUrl: baseUrlEl.value.trim(),
       defaultModel: modelEl.value.trim(),
       apiKey: apiKeyEl.value.trim(),
+      ...(agentToggle?.checked && contextInput
+        ? { freeAgentContextWindow: contextInput.valueAsNumber }
+        : {}),
     });
     if (result === "saved" || result === "session") {
-      customForm.reset();
       showCustomMode(false);
       const currentState = actions.state();
       if (currentState) {

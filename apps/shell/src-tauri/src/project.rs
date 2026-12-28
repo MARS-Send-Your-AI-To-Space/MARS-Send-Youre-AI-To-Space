@@ -268,10 +268,12 @@ pub(crate) fn start(app: &AppHandle, project: &Project) -> Result<WorkbenchSuper
         })
         .collect();
     init.insert("providerKeys".into(), json!(provider_keys));
-    init.insert("customProviders".into(), json!(providers.iter().filter(|p| p.env_var.starts_with("MARS_PROVIDER_")).map(|p| {
-        let serialized = json!(p);
-        json!({"id":p.id,"kind":serialized["kind"],"baseUrl":p.base_url,"apiKeyEnv":p.env_var,"defaultModel":p.default_model})
-    }).collect::<Vec<_>>()));
+    let custom: Vec<_> = providers
+        .iter()
+        .filter(|p| p.env_var.starts_with("MARS_PROVIDER_"))
+        .map(|p| p.workbench_config())
+        .collect();
+    init.insert("customProviders".into(), Value::Array(custom));
     spec.init = Some(Value::Object(init));
     let running = WorkbenchSupervisor::start(spec).map_err(|_| ())?;
     let handle = app.clone();

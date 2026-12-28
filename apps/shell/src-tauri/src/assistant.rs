@@ -139,7 +139,7 @@ fn assistant(window: &WebviewWindow, mut value: Value, input: Input) -> Value {
             "configuredProviders": providers.iter().map(|(provider, _)| json!({ "id": provider.id, "label": provider.label })).collect::<Vec<_>>(),
         });
         if let Some((provider, _)) = selected {
-            response["activeProvider"] = json!({ "id": provider.id, "label": provider.label, "model": provider.default_model, "free": false });
+            response["activeProvider"] = json!({ "id": provider.id, "label": provider.label, "model": provider.default_model, "free": provider.free_agent_context_window.is_some() });
         }
         response
     };
