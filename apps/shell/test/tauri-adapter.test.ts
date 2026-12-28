@@ -135,6 +135,16 @@ test("reply validation follows the command and method, not just ok", async () =>
     window.marsAssistant?.request({ action: "load" }),
   ).rejects.toMatchObject(invalid);
   const settings = webview("/settings.html");
+  const fallback = {
+    providers: [],
+    activeChatProvider: "test",
+    preferredChatProvider: "saved",
+    secureStorageAvailable: true,
+  };
+  settings.respond(fallback);
+  expect(await settings.window.marsModelSettings?.listProviders()).toEqual(
+    fallback,
+  );
   settings.respond({
     providers: [{}],
     activeChatProvider: "test",

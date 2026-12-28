@@ -238,6 +238,7 @@ const settings = {
   model_settings_remove_custom_provider: result,
   model_settings_list_providers: object({
     activeChatProvider: str,
+    preferredChatProvider: str.optional(),
     secureStorageAvailable: bool,
     providers: provider
       .extend({

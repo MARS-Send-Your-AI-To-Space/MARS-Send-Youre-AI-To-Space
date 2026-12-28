@@ -89,7 +89,7 @@ impl<B: KeychainBackend> Credentials<B> {
     }
 
     pub fn has_key(&self, provider: &str) -> bool {
-        self.get(provider).is_some()
+        self.get(provider).is_some_and(|key| !key.is_empty())
     }
 
     pub(crate) fn get(&self, provider: &str) -> Option<String> {
