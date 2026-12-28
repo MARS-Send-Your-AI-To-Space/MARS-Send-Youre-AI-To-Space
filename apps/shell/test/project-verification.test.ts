@@ -653,7 +653,7 @@ test("stages pnpm members with dependencies when the root has none", async () =>
   const proposal = await detectProjectDependencies(source);
   expect(proposal?.dependencies.count).toBe(2);
   expect(
-    JSON.parse(proposal?.packageJson.toString() ?? "{}").workspaces,
+    JSON.parse(proposal?.packageJson.toString() ?? "{}").workspaces.sort(),
   ).toEqual(["packages/app", "packages/app/apps/ui"]);
 });
 
