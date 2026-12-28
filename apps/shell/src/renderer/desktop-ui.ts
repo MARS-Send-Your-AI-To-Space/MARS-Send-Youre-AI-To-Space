@@ -54,6 +54,7 @@ import {
 } from "./artifact-view";
 import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
+import { desktopPolling, POLL_MS, sameData } from "./desktop-refresh";
 import {
   type Bot,
   botDashboard,
@@ -697,8 +698,7 @@ export function createDesktopUI(host: DesktopHost) {
     activeProvider = r.activeProvider;
     if (
       doc.querySelector("dialog.chat-comparison[open]") &&
-      (chatWorkspace !== r.workspace ||
-        JSON.stringify(chats) !== JSON.stringify(r.sessions))
+      (chatWorkspace !== r.workspace || !sameData(chats, r.sessions))
     ) {
       closeComparison();
       chatConsent = false;
@@ -730,21 +730,28 @@ export function createDesktopUI(host: DesktopHost) {
     dialog.close();
     openSession(id);
   }
+  function refreshState() {
+    return [
+      description,
+      tasks,
+      folders,
+      foldersReady,
+      notice,
+      configured,
+      configuredProviders,
+      activeProvider,
+      chatWorkspace,
+      chats,
+    ];
+  }
   async function refresh() {
     if (refreshing || disposed) return;
     refreshing = true;
     const generation = workspaceGeneration;
     const wasAvailable = workbenchAvailable;
     const hadTasks = tasks.length > 0;
-    const before = JSON.stringify([
-      description,
-      tasks,
-      chats,
-      configured,
-      notice,
-      folders,
-      foldersReady,
-    ]);
+    const before = refreshState();
+    let failed = false;
     try {
       const bridge = host.marsWorkbench;
       if (bridge) {
@@ -803,11 +810,12 @@ export function createDesktopUI(host: DesktopHost) {
           const previous = task();
           tasks = t.result;
           const current = task();
-          // Load against the refreshed revision, including the final poll after completion.
+          // A short run can start and finish between polls or while hidden.
           if (
             current &&
             (current.status === "running" ||
-              current.revision !== previous?.revision)
+              previous?.status !== current.status ||
+              previous.revision !== current.revision)
           )
             detailsNeedRefresh = true;
         }
@@ -826,9 +834,13 @@ export function createDesktopUI(host: DesktopHost) {
         )
           return;
         if (r.ok) applyChatHistory(r);
-        else if (initialLoad) notice = r.error;
+        else {
+          failed = true;
+          if (initialLoad) notice = r.error;
+        }
       }
     } catch {
+      failed = true;
       if (generation === workspaceGeneration) workbenchAvailable = false;
       if (initialLoad)
         notice =
@@ -859,16 +871,14 @@ export function createDesktopUI(host: DesktopHost) {
         }
         const changed =
           wasAvailable !== workbenchAvailable ||
-          before !==
-            JSON.stringify([
-              description,
-              tasks,
-              chats,
-              configured,
-              notice,
-              folders,
-              foldersReady,
-            ]);
+          !sameData(before, refreshState());
+        polling.finished(
+          initialLoad ||
+            changed ||
+            failed ||
+            !workbenchAvailable ||
+            tasks.some((t) => t.status === "running"),
+        );
         const wasInitial = initialLoad;
         initialLoad = false;
         if (
@@ -1356,7 +1366,7 @@ export function createDesktopUI(host: DesktopHost) {
           if (!r.ok) throw new Error(r.error.message);
           resetActivity();
           s.taskId = r.result.task_id;
-          tasks.unshift(r.result);
+          tasks = [r.result, ...tasks];
           s.draft = "";
           draft = "";
           save();
@@ -5363,10 +5373,14 @@ export function createDesktopUI(host: DesktopHost) {
       if (!disposed) render();
     } catch {}
   }
+  const polling = desktopPolling(doc, () => {
+    if (!busy && !doc.querySelector(".modal-overlay")) void refresh();
+  });
   const timer = setInterval(() => {
     if (!busy && !doc.querySelector(".modal-overlay")) {
-      void refresh();
-      if (doc.querySelector("dialog.chat-comparison[open]")) return;
+      const comparing = !!doc.querySelector("dialog.chat-comparison[open]");
+      if (polling.tick(comparing || modelChoice === "paid")) void refresh();
+      if (comparing) return;
       if (
         cloud?.phase === "connected" &&
         Date.now() - lastSync >= 30000 &&
@@ -5374,12 +5388,13 @@ export function createDesktopUI(host: DesktopHost) {
       )
         void cloudAction({ action: "sync" }, true);
     }
-  }, 5000);
+  }, POLL_MS);
   const dispose = () => {
     closeComparison();
     disposed = true;
     scheme?.removeEventListener("change", applyTheme);
     clearInterval(timer);
+    polling.dispose();
     stopExtensions?.();
     stopChatDeltas?.();
     clearPendingChat();
