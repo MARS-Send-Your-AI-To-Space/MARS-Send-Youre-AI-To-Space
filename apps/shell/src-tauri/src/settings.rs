@@ -344,13 +344,14 @@ impl Settings {
 }
 
 pub(crate) fn resolve_chat_provider<'a>(
-    configured: &'a [(Provider, String)],
+    mut configured: impl Iterator<Item = &'a str>,
     preferred: &str,
-) -> Option<&'a (Provider, String)> {
-    configured
-        .iter()
-        .find(|(provider, _)| provider.id == preferred)
-        .or_else(|| configured.first())
+) -> Option<&'a str> {
+    let first = configured.next()?;
+    if first == preferred {
+        return Some(first);
+    }
+    Some(configured.find(|id| *id == preferred).unwrap_or(first))
 }
 
 #[cfg(test)]
@@ -359,19 +360,16 @@ mod tests {
 
     #[test]
     fn chat_prefers_the_saved_provider_then_uses_configured_order() {
-        let configured = [
-            (BUILTINS[1].spec(), "first".into()),
-            (BUILTINS[2].spec(), "second".into()),
-        ];
+        let configured = ["first", "second"];
         assert_eq!(
-            resolve_chat_provider(&configured, &configured[1].0.id).map(|(_, key)| key.as_str()),
+            resolve_chat_provider(configured.into_iter(), "second"),
             Some("second")
         );
         assert_eq!(
-            resolve_chat_provider(&configured, &BUILTINS[0].spec().id).map(|(_, key)| key.as_str()),
+            resolve_chat_provider(configured.into_iter(), "missing"),
             Some("first")
         );
-        assert!(resolve_chat_provider(&[], DEFAULT_PROVIDER).is_none());
+        assert!(resolve_chat_provider(std::iter::empty(), DEFAULT_PROVIDER).is_none());
     }
 }
 
@@ -509,12 +507,16 @@ pub(crate) async fn model_settings_list_providers(window: WebviewWindow) -> Valu
         return json!({ "providers": [], "activeChatProvider": DEFAULT_PROVIDER, "secureStorageAvailable": false });
     }
     let host = window.state::<DesktopHost>();
+    let mut configured_ids = Vec::new();
     let providers: Vec<_> = host
         .settings
         .providers()
         .into_iter()
         .map(|provider| {
             let configured = host.credentials.has_key(&provider.id);
+            if configured {
+                configured_ids.push(provider.id.clone());
+            }
             let built = builtin(&provider.id);
             let mut summary = json!(provider);
             summary["configured"] = json!(configured);
@@ -530,7 +532,10 @@ pub(crate) async fn model_settings_list_providers(window: WebviewWindow) -> Valu
             summary
         })
         .collect();
-    json!({ "providers": providers, "activeChatProvider": host.settings.active(), "secureStorageAvailable": host.credentials.secure_storage_available() })
+    let preferred = host.settings.active();
+    let active = resolve_chat_provider(configured_ids.iter().map(String::as_str), &preferred)
+        .unwrap_or(&preferred);
+    json!({ "providers": providers, "activeChatProvider": active, "secureStorageAvailable": host.credentials.secure_storage_available() })
 }
 
 #[tauri::command]

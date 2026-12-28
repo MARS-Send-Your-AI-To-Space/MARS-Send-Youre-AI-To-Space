@@ -125,7 +125,11 @@ fn assistant(window: &WebviewWindow, mut value: Value, input: Input) -> Value {
     let mut known: Vec<_> = providers.iter().map(|(_, key)| key.clone()).collect();
     known.push(project.source.to_string_lossy().into_owned());
     known.push(host.profile.root().to_string_lossy().into_owned());
-    let selected = crate::settings::resolve_chat_provider(&providers, &active);
+    let selected = crate::settings::resolve_chat_provider(
+        providers.iter().map(|(provider, _)| provider.id.as_str()),
+        &active,
+    )
+    .and_then(|id| providers.iter().find(|(provider, _)| provider.id == id));
     let Ok(mut sessions) = history.list(&known) else {
         return unavailable("Chat history could not be read. It has not been overwritten.");
     };
