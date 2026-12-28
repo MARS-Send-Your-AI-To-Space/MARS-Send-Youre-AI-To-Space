@@ -4,8 +4,8 @@ import { MAX_RUNTIME_INSTRUCTION_LENGTH } from "@mars/execution/preflight";
 import {
   rankSkills,
   type SkillOutcome,
+  type SkillOutcomeFilter,
   type SkillOutcomeStats,
-  type SkillStatsFilter,
 } from "@mars/skills";
 import { z } from "zod";
 import { serializedBytes } from "./memory-context";
@@ -56,8 +56,13 @@ export const FrozenSkillsSchema = z
   .strict();
 
 export interface WorkbenchSkillOutcomes {
+  bindScopeHistory?(context: {
+    scope_key: string;
+    repository: string;
+    workspace: string;
+  }): void;
   stats(
-    filter?: SkillStatsFilter,
+    filter?: SkillOutcomeFilter,
   ):
     | ReadonlyMap<string, SkillOutcomeStats>
     | Promise<ReadonlyMap<string, SkillOutcomeStats>>;

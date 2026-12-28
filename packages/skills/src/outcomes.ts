@@ -25,11 +25,6 @@ export interface SkillOutcomeFilter {
   evidence_source?: SkillEvidenceSource;
 }
 
-export interface SkillStatsFilter extends SkillOutcomeFilter {
-  /** Include pre-migration rows only within this exact host scope. */
-  include_scope_history?: boolean;
-}
-
 export interface SkillOutcome extends SkillOutcomeFilter {
   task_id: string;
   skills: readonly LoadedSkill[];
@@ -267,6 +262,19 @@ export class SkillOutcomeLedger {
     })();
   }
 
+  /** Older hosts knew only the scope. Bind its rows once, never to every later checkout. */
+  bindScopeHistory(context: {
+    scope_key: string;
+    repository: string;
+    workspace: string;
+  }): void {
+    this.db
+      .query(`UPDATE skill_outcomes SET repository = $repository, workspace = $workspace
+      WHERE scope_key = $scope_key AND repository IS NULL AND workspace IS NULL
+      AND evidence_source = 'observational'`)
+      .run(context);
+  }
+
   record(outcome: SkillOutcome): void {
     if (
       outcome.cost_usd != null &&
@@ -474,25 +482,11 @@ export class SkillOutcomeLedger {
   }
 
   /** A single evidence source per query; ranking defaults to host observations. */
-  stats(filter: SkillStatsFilter = {}): Map<string, SkillOutcomeView> {
+  stats(filter: SkillOutcomeFilter = {}): Map<string, SkillOutcomeView> {
     const rows = this.outcomes({
       ...filter,
       evidence_source: filter.evidence_source ?? "observational",
     });
-    if (
-      filter.include_scope_history &&
-      filter.scope_key &&
-      filter.repository != null &&
-      filter.workspace != null
-    ) {
-      for (const row of this.outcomes({
-        ...filter,
-        repository: null,
-        workspace: null,
-        evidence_source: filter.evidence_source ?? "observational",
-      }))
-        rows.push(row);
-    }
     const total = { loads: 0, verified: 0 };
     const noSkills = { loads: 0, verified: 0 };
     const perSkill = new Map<

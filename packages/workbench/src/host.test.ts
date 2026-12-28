@@ -48,7 +48,7 @@ import { ReviewRunner, type Turn } from "@mars/review";
 import {
   CommandError,
   type SkillOutcome,
-  type SkillStatsFilter,
+  type SkillOutcomeFilter,
   SkillStore,
 } from "@mars/skills";
 import {
@@ -5541,7 +5541,7 @@ test("a completed foreground task is recorded for review exactly once, bracketed
 test("host verdicts credit the exact skill versions a task loaded, ranked by relevance to the task", async () => {
   const f = await fixture();
   const recorded: SkillOutcome[] = [];
-  const queries: (SkillStatsFilter | undefined)[] = [];
+  const queries: (SkillOutcomeFilter | undefined)[] = [];
   const dimensions = {
     scope_key: JSON.stringify([
       scope.owner_id,
@@ -5634,8 +5634,7 @@ test("host verdicts credit the exact skill versions a task loaded, ranked by rel
     ["task-2", false],
   ]);
   expect(recorded.map((row) => row.cost_usd)).toEqual([0.75, null]);
-  const filter = { ...dimensions, include_scope_history: true };
-  expect(queries).toEqual([filter, filter]);
+  expect(queries).toEqual([dimensions, dimensions]);
   for (const row of recorded)
     expect(row).toMatchObject({ ...dimensions, model: "fixture/free" });
   expect(recorded[0]?.skills.map((s) => s.name)).toEqual([

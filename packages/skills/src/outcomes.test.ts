@@ -312,8 +312,11 @@ test("scope history retains quarantine only for the same project and version", (
       ...scope,
       repository: "repo",
       workspace: "checkout",
-      include_scope_history: true,
     };
+    ledger.bindScopeHistory(here);
+    const elsewhere = { ...here, repository: "other", workspace: "other" };
+    ledger.bindScopeHistory(elsewhere);
+    expect(ledger.stats(elsewhere).size).toBe(0);
     const stats = ledger.stats(here);
     expect(rankSkills([rankable], "build", stats).quarantined).toEqual([
       "build",
@@ -324,7 +327,4 @@ test("scope history retains quarantine only for the same project and version", (
     expect(
       ledger.stats({ ...here, scope_key: '["owner","other",null]' }).size,
     ).toBe(0);
-    expect(ledger.stats({ ...here, include_scope_history: false }).size).toBe(
-      0,
-    );
   }));

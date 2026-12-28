@@ -11,8 +11,8 @@ import {
   reviewIdFromSource,
   SkillError,
   type SkillGateResult,
+  type SkillOutcomeFilter,
   type SkillOutcomeLedger,
-  type SkillStatsFilter,
   type SkillStore,
   skillVersionStats,
 } from "@mars/skills";
@@ -109,7 +109,7 @@ export function skillOperatorApi(
   ) => { actor: string; source: string },
   repository: readonly SkillRecord[] = [],
   listOperator: () => WorkbenchSkillOperator | undefined = operator,
-  outcomeFilter?: SkillStatsFilter,
+  outcomeFilter?: SkillOutcomeFilter,
 ) {
   const find = async (id: string) => {
     const { store, ledger } = operator();
