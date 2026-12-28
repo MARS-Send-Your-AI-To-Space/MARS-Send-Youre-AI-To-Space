@@ -541,6 +541,7 @@ async function fixture(
           usage: Partial<RuntimeOutcome["usage"]> = {},
         ) =>
           outcome.resolve({
+            ...(options.sessionFile ? { output_model_id: null } : {}),
             status,
             content: "fixture result",
             usage: {
@@ -5536,6 +5537,52 @@ test("a completed foreground task is recorded for review exactly once, bracketed
   expect(calls.at(-1)).toEqual({ kind: "end", sessionId: "upstream" });
   await api.close();
   expect(calls.filter((call) => call.kind === "record")).toHaveLength(1);
+});
+
+test("legacy answers cannot inherit a primary model after saved alternatives leave the route", async () => {
+  const f = await fixture();
+  const registry = (await f.routedRegistry(true)).extend({
+    routes: { default: ["fixture/free", "fixture/specialist"] },
+  });
+  const recorded: SkillOutcome[] = [];
+  const make = (models: typeof registry) =>
+    f.makeHost(models, undefined, undefined, undefined, undefined, undefined, {
+      skills: {
+        getRevision: async () => "skills-1",
+        list: async () => [skillRecord({ name: "greet", content: "Hello" })],
+      },
+      skillOutcomes: {
+        stats: () => new Map(),
+        record: (row) => {
+          recorded.push(row);
+        },
+      },
+    });
+  const host = await make(registry);
+  await host.create(context(), task());
+  await host.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+    required_checks: [
+      { kind: "file_content", path: "missing.txt", content: "ok" },
+    ],
+  });
+  const first = required(f.sessions[0]);
+  expect(first.options.fallbackModelIds).toEqual(["fixture/specialist"]);
+  first.finish("paused");
+  await first.disposed;
+  const paused = await host.inspect(context(), "task");
+  const replacement = await make(
+    registry.extend({ routes: { default: ["fixture/free"] } }),
+  );
+  await replacement.resume(context(), "task", paused.revision);
+  const second = required(f.sessions[1]);
+  expect(second.options.fallbackModelIds).toEqual([]);
+  second.finish("completed");
+  await second.disposed;
+  expect(recorded).toMatchObject([{ task_id: "task", model: null }]);
+  await replacement.close();
 });
 
 test("host verdicts credit the exact skill versions a task loaded, ranked by relevance to the task", async () => {

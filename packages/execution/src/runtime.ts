@@ -1615,12 +1615,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
             ...restored,
             output_model_id:
               restored.status === "completed"
-                ? (restored.output_model_id ??
-                  (options.modelId &&
-                  !options.fallbackModelIds?.length &&
-                  !options.rebindFromModelIds?.length
-                    ? options.modelId
-                    : null))
+                ? (restored.output_model_id ?? null)
                 : null,
             usage: { ...ledger },
           };

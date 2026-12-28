@@ -1475,7 +1475,10 @@ export async function createWorkbenchHost(
       const usage = await options.store
         .eventUsage(internalContext(options.scope), task.task_id)
         .catch(() => null);
-      const model = outputModel === undefined ? launch.model_id : outputModel;
+      // Only the frozen launch knows which alternatives existed before recovery.
+      const pinned =
+        !launch.fallback_model_ids?.length && !launch.model_rebinds?.length;
+      const model = outputModel ?? (pinned ? launch.model_id : null);
       await options.skillOutcomes.record({
         ...skillOutcomeContext,
         model,
