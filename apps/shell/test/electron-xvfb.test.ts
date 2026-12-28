@@ -767,6 +767,24 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       const fixture = JSON.parse(
         await readFile(fixtureUrl, "utf8"),
       ) as FixtureData;
+      const question = fixture.tasks.find(
+        (task) => task.task_id === "fixture-completed-unverified",
+      );
+      if (!question) throw new Error("Missing answer-only fixture");
+      question.request = "Which planet is known as the Red Planet?";
+      const answer = Buffer.from(
+        "    Mars <strong>is</strong>\n    the Red Planet.\n",
+      );
+      question.artifacts.push({
+        artifact_id: "answer-only",
+        sha256: sha256Hex(answer),
+        media_type: "text/plain",
+        byte_length: answer.byteLength,
+      });
+      fixture.artifact_data["answer-only"] = {
+        media_type: "text/plain",
+        data_base64: answer.toString("base64"),
+      };
       const verifiedId = "fixture-completed-verified";
       const detail = fixture.details[verifiedId];
       const record = detail?.verification.record;
@@ -1054,6 +1072,11 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "!!document.querySelector('.diff-file')",
         "verified README diff",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("Completed");
       await click("Checks");
       await waitForCondition(
         cdp,
@@ -1113,6 +1136,16 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.querySelector('.verification-state')?.textContent === 'unverified'",
         "unverified host verdict",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("Finished · No file changes");
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.message.assistant .message-text')?.textContent",
+        ),
+      ).toBe(answer.toString());
       expect(
         await cdp.evaluate(
           "document.body.textContent.includes('Save verified patch')",
@@ -1608,9 +1641,22 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("window.marsUITest.eventCursors.slice(-4)"),
       ).toEqual([null, "paged-event-0", "paged-event-1", "paged-event-2"]);
+      const desktop = cdp;
+      const eventFetchCounts = () =>
+        desktop.evaluate(
+          "[0, 1, 2].map(i => window.marsUITest.artifactCalls['paged-payload-' + i])",
+        );
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
       expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+        await cdp.evaluate(
+          "window.marsUITest.artifactCalls['artifact-invalid-utf8']",
+        ),
+      ).toBe(1);
+      expect(
+        await cdp.evaluate(
+          "!!document.querySelector('.message.assistant .message-text')",
+        ),
+      ).toBe(false);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
       );
@@ -1627,9 +1673,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "window.marsUITest.eventCursors.length >= 6",
         "unchanged detail refresh",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
 
       await cdp.evaluate("window.marsUITest.changeProject('second-project')");
       await waitForCondition(
@@ -1637,9 +1681,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.body.textContent.includes('Paged activity 2')",
         "completed task activity after reconnect",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([2, 2, 2]);
+      expect(await eventFetchCounts()).toEqual([2, 2, 2]);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Changes').click()",
       );

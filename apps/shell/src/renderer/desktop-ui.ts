@@ -75,7 +75,11 @@ import type { ExtensionItem, ExtensionsApi } from "./extensions-view";
 import { folderIcon } from "./folder-icons";
 import { createIdeController } from "./ide-controller";
 import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
-import { type PatchReview, reviewPatch } from "./patch-review";
+import {
+  completionSummary,
+  type PatchReview,
+  reviewPatch,
+} from "./patch-review";
 import { renderPatchReview } from "./patch-review-view";
 import { renderPilotDiagnostics } from "./pilot-diagnostics-view";
 import { renderProjectProgress } from "./project-progress-view";
@@ -284,7 +288,7 @@ export function createDesktopUI(host: DesktopHost) {
   let inspectorOpen = false;
   let selectedCheckIds: string[] = [];
   let detailTab: "overview" | "changes" | "checks" = "overview";
-  let review: PatchReview | null | undefined;
+  let review: (PatchReview & { answer: string | null }) | null | undefined;
   let detailError = "";
   let taskArtifacts: ArtifactView[] = [];
   let workbenchAvailable = false;
@@ -798,7 +802,8 @@ export function createDesktopUI(host: DesktopHost) {
           // Load against the refreshed revision, including the final poll after completion.
           if (
             current &&
-            (current.status === "running" || previous?.status === "running")
+            (current.status === "running" ||
+              current.revision !== previous?.revision)
           )
             detailsNeedRefresh = true;
         }
@@ -877,6 +882,27 @@ export function createDesktopUI(host: DesktopHost) {
       }
     }
   }
+  async function finalAnswer(t: Task, bridge: ShellBridge) {
+    if (t.status !== "completed") return null;
+    const artifact = t.artifacts.findLast(
+      (ref) => ref.media_type === "text/plain",
+    );
+    if (!artifact || artifact.byte_length > 512 * 1024) return null;
+    const data = await bridge["tasks.artifact"]({
+      task_id: t.task_id,
+      artifact,
+    });
+    if (
+      !data.ok ||
+      !(await verifyArtifact(artifact, data.result, globalThis.crypto.subtle))
+    )
+      return null;
+    const bytes = Uint8Array.from(atob(data.result.data_base64), (c) =>
+      c.charCodeAt(0),
+    );
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return text.trim() ? text : null;
+  }
   async function loadDetails() {
     const t = task();
     const generation = ++detailGeneration;
@@ -889,7 +915,8 @@ export function createDesktopUI(host: DesktopHost) {
       const bridge = host.marsWorkbench;
       if (inspectorOpen && detailTab === "overview")
         void loadVisibleTaskArtifacts();
-      const [v, d] = await Promise.all([
+      const [answer, v, d] = await Promise.all([
+        finalAnswer(t, bridge).catch(() => null),
         bridge["tasks.verification"]({ task_id: id, include_check_logs: true }),
         bridge["tasks.diff"]({ task_id: id }),
       ]);
@@ -902,7 +929,7 @@ export function createDesktopUI(host: DesktopHost) {
       );
       if (disposed || generation !== detailGeneration || task()?.task_id !== id)
         return;
-      review = next;
+      review = { ...next, answer };
       detailError = !v.ok ? v.error.message : !d.ok ? d.error.message : "";
       const rows = events.map((row) => row.event);
       const seen = new Set(rows.map((event) => event.event_id));
@@ -2616,6 +2643,10 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function taskView(t: Task) {
     const status = t.status;
+    const evidence = currentReview();
+    const completion =
+      status === "completed" ? completionSummary(evidence) : undefined;
+    const answer = completion && evidence?.answer;
     const review = t.recovery === "review_required";
     const resume =
       status === "paused" && t.recovery !== "no_session"
@@ -2666,9 +2697,9 @@ export function createDesktopUI(host: DesktopHost) {
           { class: "task-title" },
           el(
             "span",
-            { class: `status-pill ${status}` },
+            { class: `status-pill ${status}`, role: "status" },
             el("span", { class: `status-dot ${status}` }),
-            status,
+            completion?.label ?? status,
           ),
           el(
             "h1",
@@ -2702,25 +2733,33 @@ export function createDesktopUI(host: DesktopHost) {
               "div",
               { class: "message-copy" },
               el("strong", {}, activeBot().name),
-              el(
-                "p",
-                {},
-                status === "pending"
-                  ? "This session is saved and ready to start. Review the permissions below, then start when you’re ready."
-                  : status === "running"
-                    ? "Working in your local workspace. Session status updates automatically."
-                    : status === "completed"
-                      ? "The agent has finished. Review the changes and host verification before using the result."
-                      : status === "paused"
-                        ? t.recovery === "no_session"
-                          ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
-                          : review
-                            ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
-                            : "This session is paused and needs your attention."
-                        : status === "failed"
-                          ? "The session stopped with an error. Check your model connection and the session details."
-                          : "This session was cancelled.",
-              ),
+              answer ? el("div", { class: "message-text" }, answer) : null,
+              answer && completion && evidence?.diff?.files.length === 0
+                ? el(
+                    "details",
+                    { class: "muted" },
+                    el("summary", {}, "Expected file changes?"),
+                    el("p", {}, completion.message),
+                  )
+                : el(
+                    "p",
+                    answer ? { class: "muted" } : {},
+                    status === "pending"
+                      ? "This session is saved. If you want the agent to change files, enable Edit files below before starting."
+                      : status === "running"
+                        ? "Working in your local workspace. Session status updates automatically."
+                        : completion
+                          ? completion.message
+                          : status === "paused"
+                            ? t.recovery === "no_session"
+                              ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
+                              : review
+                                ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
+                                : "This session is paused and needs your attention."
+                            : status === "failed"
+                              ? "The session stopped with an error. Check your model connection and the session details."
+                              : "This session was cancelled.",
+                  ),
               review && resume
                 ? checkbox(
                     "I reviewed the interrupted work and it’s safe to continue.",
@@ -3009,7 +3048,13 @@ export function createDesktopUI(host: DesktopHost) {
                 el("h3", {}, "Workspace"),
                 el("p", {}, description?.workspaceLabel ?? "Local workspace"),
                 el("h3", {}, "Session status"),
-                el("p", {}, t.status),
+                el(
+                  "p",
+                  {},
+                  t.status === "completed"
+                    ? completionSummary(evidence).label
+                    : t.status,
+                ),
                 el("h3", {}, "Acceptance criteria"),
                 el(
                   "ul",
