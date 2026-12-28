@@ -1535,9 +1535,22 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("window.marsUITest.eventCursors.slice(-4)"),
       ).toEqual([null, "paged-event-0", "paged-event-1", "paged-event-2"]);
+      const desktop = cdp;
+      const eventFetchCounts = () =>
+        desktop.evaluate(
+          "[0, 1, 2].map(i => window.marsUITest.artifactCalls['paged-payload-' + i])",
+        );
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
       expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+        await cdp.evaluate(
+          "window.marsUITest.artifactCalls['artifact-invalid-utf8']",
+        ),
+      ).toBe(1);
+      expect(
+        await cdp.evaluate(
+          "!!document.querySelector('.message.assistant .message-text')",
+        ),
+      ).toBe(false);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent.includes('Review changes')).click()",
       );
@@ -1554,9 +1567,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "window.marsUITest.eventCursors.length >= 6",
         "unchanged detail refresh",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([1, 1, 1]);
+      expect(await eventFetchCounts()).toEqual([1, 1, 1]);
 
       await cdp.evaluate("window.marsUITest.changeProject('second-project')");
       await waitForCondition(
@@ -1564,9 +1575,7 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.body.textContent.includes('Paged activity 2')",
         "completed task activity after reconnect",
       );
-      expect(
-        await cdp.evaluate("Object.values(window.marsUITest.artifactCalls)"),
-      ).toEqual([2, 2, 2]);
+      expect(await eventFetchCounts()).toEqual([2, 2, 2]);
       await cdp.evaluate(
         "Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Changes').click()",
       );
