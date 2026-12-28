@@ -30,7 +30,11 @@ use workbench::{WorkbenchSpec, WorkbenchSupervisor};
 type ManagedWorkbench = Mutex<Option<WorkbenchSupervisor>>;
 
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    if windows::has_native_menu(std::env::consts::OS) {
+        builder = builder.menu(windows::desktop_menu);
+    }
+    let app = builder
         .plugin(tauri_plugin_dialog::init())
         .manage(ManagedWorkbench::default())
         .invoke_handler(tauri::generate_handler![
@@ -61,26 +65,9 @@ pub fn run() {
             migration::profile_import_electron,
         ])
         .setup(|app| {
-            let config_dir = app.path().config_dir()?;
-            let profile = TauriProfileConfig::from_env(&config_dir, None).create()?;
-            windows::prepare_intro(profile.root());
-            let webview_data = profile.private_subdir(Path::new("webview"))?;
-            let project = project::Project::initial(&profile)?;
-            let resources = workbench_resources()?;
-            if windows::has_native_menu(std::env::consts::OS) {
-                app.set_menu(windows::desktop_menu(app)?)?;
-            }
-            app.manage(commands::DesktopHost::new(
-                profile,
-                resources,
-                project.clone(),
-            ));
-            let workbench = project::start(app.handle(), &project)
-                .map_err(|_| io::Error::other("Could not start the MARS Workbench"))?;
-            *app.state::<ManagedWorkbench>()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(workbench);
-
+            #[cfg(not(target_os = "macos"))]
+            initialize_host(app)?;
+            let webview_data = app.state::<WebviewData>().0.clone();
             let main = app
                 .config()
                 .app
@@ -120,7 +107,11 @@ pub fn run() {
                 .into());
             };
             let primary = window
-                .visible(!needs_login && welcome.is_none())
+                .visible(windows::primary_visible_at_start(
+                    needs_login,
+                    welcome.is_some(),
+                    std::env::consts::OS,
+                ))
                 .initialization_script(windows::ADAPTER)
                 .devtools(false)
                 .on_navigation(move |url| {
@@ -155,12 +146,68 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("could not build the MARS Tauri shell")
-        .run(|app, event| {
-            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-                shutdown(app);
+        .expect("could not build the MARS Tauri shell");
+    // Overlap workbench startup with AppKit launch, but create windows only in setup.
+    #[cfg(target_os = "macos")]
+    initialize_host(&app).expect("could not initialize the MARS desktop host");
+    app.run(|app, event| {
+        if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+            shutdown(app);
+        }
+    });
+}
+
+struct WebviewData(PathBuf);
+
+fn initialize_host(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config_dir = app.path().config_dir()?;
+    let profile = TauriProfileConfig::from_env(&config_dir, None).create()?;
+    windows::prepare_intro(profile.root());
+    let webview_data = profile.private_subdir(Path::new("webview"))?;
+    let project = project::Project::initial(&profile)?;
+    let resources = workbench_resources()?;
+    app.manage(commands::DesktopHost::new(
+        profile,
+        resources,
+        project.clone(),
+    ));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let handle = app.handle().clone();
+        let startup =
+            tauri::async_runtime::spawn_blocking(move || start_workbench(&handle, &project));
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let result = startup.await.unwrap_or(Err(()));
+            let host = handle.state::<commands::DesktopHost>();
+            let _ = host.initial_workbench.set(result);
+            if result.is_err() && !host.closing.load(std::sync::atomic::Ordering::Acquire) {
+                eprintln!("Could not start the MARS Workbench");
+                handle.exit(1);
             }
         });
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        start_workbench(app.handle(), &project)
+            .map_err(|_| io::Error::other("Could not start the MARS Workbench"))?;
+        let _ = app
+            .state::<commands::DesktopHost>()
+            .initial_workbench
+            .set(Ok(()));
+    }
+
+    app.manage(WebviewData(webview_data));
+    Ok(())
+}
+
+fn start_workbench(app: &tauri::AppHandle, project: &project::Project) -> Result<(), ()> {
+    // Keychain prompts must not hold the lock needed by shutdown.
+    let spec = project::prepare(app, project)?;
+    let slot = app.state::<ManagedWorkbench>();
+    let mut slot = slot.lock().map_err(|_| ())?;
+    *slot = Some(project::start_prepared(app, project, spec)?);
+    Ok(())
 }
 
 fn shutdown(app: &tauri::AppHandle) {
@@ -219,5 +266,13 @@ fn workbench_resources() -> io::Result<PathBuf> {
             .join("../../..")
             .canonicalize();
     }
-    Ok(std::env::current_exe()?.with_file_name("workbench"))
+    let executable = std::env::current_exe()?;
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = executable
+        .parent()
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+    {
+        return Ok(dir.with_file_name("Resources").join("workbench"));
+    }
+    Ok(executable.with_file_name("workbench"))
 }
