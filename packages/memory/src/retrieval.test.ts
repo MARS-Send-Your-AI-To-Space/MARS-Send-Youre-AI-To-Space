@@ -440,6 +440,20 @@ test("edits, removals, hard forget and scoped deletion remove stored vectors", a
   }
 });
 
+test("retrieval drops evidence forgotten while the provider is running", async () => {
+  const pending = Promise.withResolvers<Float32Array[]>();
+  const { store } = open({
+    modelId: "deferred",
+    dimensions: 1,
+    embed: () => pending.promise,
+  });
+  await add(store, main, entry("forget", "Transient evidence"));
+  const result = store.retrieve(main, "evidence");
+  await store.forgetEntry(main, "forget");
+  pending.resolve([Float32Array.of(1), Float32Array.of(1)]);
+  expect((await result).hits).toEqual([]);
+});
+
 test("sync cannot resurrect a forgotten entry while an embedding request is in flight", async () => {
   const pending = Promise.withResolvers<Float32Array[]>();
   const { store, file } = open({
@@ -460,6 +474,16 @@ test("sync cannot resurrect a forgotten entry while an embedding request is in f
   } finally {
     db.close();
   }
+});
+
+test("sparse provider batches cannot silently omit query vectors", async () => {
+  const { store } = open({
+    modelId: "sparse",
+    dimensions: 1,
+    embed: async (texts) => new Array<Float32Array>(texts.length),
+  });
+  await add(store, main, entry("quick", "Ready to build"));
+  await expect(store.retrieve(main, "build")).rejects.toThrow("invalid batch");
 });
 
 test("invalid provider batches do not populate the index", async () => {

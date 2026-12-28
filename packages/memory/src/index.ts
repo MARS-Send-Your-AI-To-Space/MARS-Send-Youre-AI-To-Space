@@ -817,7 +817,7 @@ export class DurableMemoryStore
     const vectors = await this.embedder.embed(texts);
     if (
       vectors.length !== texts.length ||
-      vectors.some(
+      Array.from(vectors).some(
         (vector) =>
           !(vector instanceof Float32Array) ||
           vector.length !== this.embedder.dimensions ||
@@ -909,14 +909,15 @@ export class DurableMemoryStore
     query: string,
     options?: RetrievalOptions,
   ): Promise<RetrievalResult> {
-    this.context(ctx);
+    ctx = this.context(ctx);
     validate(z.string(), query);
     const settings = validate(retrievalOptionsSchema, options ?? {});
     const now = settings.now ?? this.options.now?.() ?? new Date();
     if (!settings.limit || !/[\p{L}\p{N}_]/u.test(query))
       return rankRetrieval([], undefined, settings, now);
     const useVectors = settings.mode !== "bm25";
-    const candidates = this.transaction(() => {
+    const { revision, candidates } = this.transaction(() => {
+      const revision = this.revision(ctx);
       const scores =
         settings.mode === "semantic"
           ? new Map<string, number>()
@@ -925,7 +926,7 @@ export class DurableMemoryStore
               [...new Set(searchTerms(query))].map((term) => `"${term}"`),
               settings.includeProfile,
             );
-      return this.view(ctx, this.revision(ctx)).entries.flatMap((entry) => {
+      const candidates = this.view(ctx, revision).entries.flatMap((entry) => {
         const bm25 = scores.get(entry.entry_id) ?? 0;
         if (
           (!settings.includeProfile && entry.target === "profile") ||
@@ -942,19 +943,28 @@ export class DurableMemoryStore
           },
         ];
       });
+      return { revision, candidates };
     });
-    let queryVector: Float32Array | undefined;
     if (useVectors && candidates.length) {
       const missing = candidates.filter(({ vector }) => !vector);
       const [embeddedQuery, ...vectors] = await this.embed([
         query,
         ...missing.map(({ entry }) => entry.fact),
       ]);
-      queryVector = embeddedQuery;
       for (const [i, candidate] of missing.entries())
         candidate.vector = vectors[i];
+      this.context(ctx);
+      const live = this.transaction(() =>
+        this.revision(ctx) === revision
+          ? candidates
+          : candidates.filter(
+              ({ entry }) =>
+                this.latest(entry.entry_id)?.revision === entry.revision,
+            ),
+      );
+      return rankRetrieval(live, embeddedQuery, settings, now);
     }
-    return rankRetrieval(candidates, queryVector, settings, now);
+    return rankRetrieval(candidates, undefined, settings, now);
   }
   async provenance(
     ctx: RequestContext,
