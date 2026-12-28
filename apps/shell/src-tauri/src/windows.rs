@@ -14,7 +14,7 @@ use std::{
 };
 use tauri::{
     ipc::Request,
-    menu::{Menu, MenuItem, Submenu},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     webview::NewWindowResponse,
     Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
 };
@@ -48,6 +48,10 @@ pub(crate) fn prepare_intro(root: &Path) {
             .write(true)
             .open(root.join("welcome-intro.pending"));
     }
+}
+
+pub(crate) fn has_native_menu(os: &str) -> bool {
+    os == "macos"
 }
 
 pub(crate) fn desktop_menu(app: &tauri::App) -> tauri::Result<Menu<Wry>> {
@@ -91,22 +95,31 @@ pub(crate) fn desktop_menu(app: &tauri::App) -> tauri::Result<Menu<Wry>> {
         None::<&str>,
     )?;
     let help = Submenu::with_items(app, "Help", true, &[&replay, &sample, &add, &remove])?;
-    #[cfg(target_os = "macos")]
-    {
-        let items = NATIVE_EDIT
-            .map(|(id, label, shortcut)| MenuItem::with_id(app, id, label, true, Some(shortcut)));
-        let [undo, redo] = items;
-        let edit = Submenu::with_items(app, "Edit", true, &[&undo?, &redo?])?;
-        Menu::with_items(app, &[&project, &edit, &help])
-    }
-    #[cfg(not(target_os = "macos"))]
-    Menu::with_items(app, &[&project, &help])
+    let [undo, redo] = NATIVE_EDIT
+        .map(|(id, label, shortcut)| MenuItem::with_id(app, id, label, true, Some(shortcut)));
+    let [cut, copy, paste, select_all] =
+        NATIVE_CLIPBOARD.map(|(label, item)| item(app, Some(label)));
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[&undo?, &redo?, &cut?, &copy?, &paste?, &select_all?],
+    )?;
+    Menu::with_items(app, &[&project, &edit, &help])
 }
 
-#[cfg(any(target_os = "macos", test))]
 const NATIVE_EDIT: [(&str, &str, &str); 2] = [
     ("undo", "Undo", "CmdOrCtrl+Z"),
     ("redo", "Redo", "CmdOrCtrl+Shift+Z"),
+];
+
+type NativeEditRole = fn(&tauri::App, Option<&str>) -> tauri::Result<PredefinedMenuItem<Wry>>;
+
+const NATIVE_CLIPBOARD: [(&str, NativeEditRole); 4] = [
+    ("Cut", PredefinedMenuItem::cut),
+    ("Copy", PredefinedMenuItem::copy),
+    ("Paste", PredefinedMenuItem::paste),
+    ("Select All", PredefinedMenuItem::select_all),
 ];
 
 fn edit_event(action: &str) -> Option<&'static str> {
@@ -412,7 +425,14 @@ pub(crate) fn menu_act(
 
 #[cfg(test)]
 mod tests {
-    use super::{edit_event, Welcome, NATIVE_EDIT};
+    use super::{edit_event, has_native_menu, Welcome, NATIVE_CLIPBOARD, NATIVE_EDIT};
+
+    #[test]
+    fn native_menu_is_only_installed_on_macos() {
+        assert!(has_native_menu("macos"));
+        assert!(!has_native_menu("linux"));
+        assert!(!has_native_menu("windows"));
+    }
 
     #[test]
     fn mac_edit_menu_routes_undo_and_redo_to_the_ide() {
@@ -427,6 +447,14 @@ mod tests {
             assert_eq!(edit_event(id), Some(id));
         }
         assert_eq!(edit_event("redo-all"), None);
+    }
+
+    #[test]
+    fn mac_edit_menu_includes_native_clipboard_items() {
+        assert_eq!(
+            NATIVE_CLIPBOARD.map(|(label, _)| label),
+            ["Cut", "Copy", "Paste", "Select All"]
+        );
     }
 
     #[test]

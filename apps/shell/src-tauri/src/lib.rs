@@ -64,8 +64,9 @@ pub fn run() {
             let webview_data = profile.private_subdir(Path::new("webview"))?;
             let project = project::Project::initial(&profile)?;
             let resources = workbench_resources()?;
-            let help = windows::desktop_menu(app)?;
-            app.set_menu(help)?;
+            if windows::has_native_menu(std::env::consts::OS) {
+                app.set_menu(windows::desktop_menu(app)?)?;
+            }
             app.manage(commands::DesktopHost::new(
                 profile,
                 resources,
