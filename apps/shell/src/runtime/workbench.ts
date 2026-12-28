@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
-import { loadModelRegistry } from "@mars/providers";
+import { createProviderAdapter, loadModelRegistry } from "@mars/providers";
 import { createWorkbenchService } from "@mars/workbench";
 import { z } from "zod";
 import { isLocalDockerHost } from "../../../../packages/workspaces/src/docker-host";
@@ -159,7 +159,22 @@ function desktopRegistry(
         : model,
     )
     .filter((model) => !baseRegistry.getModel(model.id));
+  const factory = baseRegistry.adapterFactory ?? createProviderAdapter;
   return baseRegistry.extend({
+    adapterFactory(provider, options) {
+      if (
+        !custom.some(
+          (item) => item.id === provider.id && item.freeAgentContextWindow,
+        )
+      )
+        return factory(provider, options);
+      // Agent consent covers only the endpoint entered in Settings.
+      const send = options?.fetch ?? fetch;
+      return factory(provider, {
+        ...options,
+        fetch: (url, init) => send(url, { ...init, redirect: "error" }),
+      });
+    },
     providers: [
       ...configuredDesktopProviders,
       ...custom.map(({ id, kind, baseUrl, apiKeyEnv }) => ({

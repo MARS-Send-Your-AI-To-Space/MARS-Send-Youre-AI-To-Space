@@ -36,10 +36,15 @@ function loopbackModel(freeAgent: boolean, model: string) {
     tools?: { function: { name: string } }[];
     messages: { role: string; tool_call_id?: string; content: string }[];
   }[] = [];
+  const redirects: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      if (new URL(request.url).pathname === "/other") {
+        redirects.push(request.method);
+        return new Response(null, { status: 400 });
+      }
       const body = (await request.json()) as (typeof requests)[number] & {
         model: string;
         stream: boolean;
@@ -54,6 +59,8 @@ function loopbackModel(freeAgent: boolean, model: string) {
         return new Response(null, { status: 400 });
       requests.push(body);
       if (!body.tools?.length) return stream({ content: "Chat connected" });
+      if (model === "redirect")
+        return Response.redirect(new URL("/other", request.url), 307);
       if (!body.messages.some((message) => message.role === "tool"))
         return stream(
           {
@@ -74,7 +81,7 @@ function loopbackModel(freeAgent: boolean, model: string) {
       return stream({ content: "Read the note." });
     },
   });
-  return { server, requests };
+  return { server, requests, redirects };
 }
 
 // Stub Electron, not the settings handlers or the Bun workbench process.
@@ -143,6 +150,12 @@ async function desktopFixture(directory: string, source: string) {
 
 for (const { freeAgent, id, model, modelId } of [
   {
+    freeAgent: true,
+    id: "gateway",
+    model: "redirect",
+    modelId: "gateway/redirect",
+  },
+  {
     freeAgent: false,
     id: "fixture",
     model: "reader",
@@ -162,12 +175,14 @@ for (const { freeAgent, id, model, modelId } of [
   },
 ]) {
   test.skipIf(process.platform === "win32")(
-    freeAgent
-      ? `Other provider enables Chat and a default Agent task with one key (${id})`
-      : "Chat-only provider needs a separate host route for Agent tasks",
+    model === "redirect"
+      ? "Agent never follows redirects from a custom provider"
+      : freeAgent
+        ? `Other provider enables Chat and a default Agent task with one key (${id})`
+        : "Chat-only provider needs a separate host route for Agent tasks",
     async () => {
       const directory = await mkdtemp(join(tmpdir(), "mars-desktop-provider-"));
-      const { server, requests } = loopbackModel(freeAgent, model);
+      const { server, requests, redirects } = loopbackModel(freeAgent, model);
       try {
         const source = join(directory, "project");
         await mkdir(source);
@@ -295,6 +310,12 @@ for (const { freeAgent, id, model, modelId } of [
           while (result.status === "running" && Date.now() < deadline) {
             await Bun.sleep(25);
             result = await call("tasks.inspect", { task_id: task.task_id });
+          }
+          if (model === "redirect") {
+            expect(requests[1]?.tools?.length).toBeGreaterThan(0);
+            expect(redirects).toEqual([]);
+            expect(result.status).toBe("failed");
+            return;
           }
           expect(result.status).toBe("completed");
           expect(requests).toHaveLength(3);
