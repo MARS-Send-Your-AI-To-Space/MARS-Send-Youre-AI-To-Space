@@ -4,8 +4,8 @@ import type {
   ProviderKeySummary,
   ProviderKind,
 } from "../shared/desktop-model";
+import { settingsReply } from "../shared/tauri-replies";
 import { settingsActions } from "./settings-actions";
-import { settingsReply } from "./tauri-replies";
 
 window.__MARS_BIND__?.(settingsReply);
 

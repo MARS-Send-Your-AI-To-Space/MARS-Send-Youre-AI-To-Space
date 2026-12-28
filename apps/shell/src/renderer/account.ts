@@ -1,5 +1,5 @@
 import type { DesktopHostLoginApi } from "../shared/desktop-host";
-import { loginReply } from "./tauri-replies";
+import { loginReply } from "../shared/tauri-replies";
 
 window.__MARS_BIND__?.(loginReply);
 

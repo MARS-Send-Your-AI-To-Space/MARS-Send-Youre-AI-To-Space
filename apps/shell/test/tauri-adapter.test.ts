@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { BRIDGE_METHODS } from "../src/shared/methods";
 import {
   loginReply,
   primaryReply,
   settingsReply,
-} from "../src/renderer/tauri-replies";
-import { BRIDGE_METHODS } from "../src/shared/methods";
+} from "../src/shared/tauri-replies";
 import { TEAM_CHAT_METHODS } from "../src/shared/team-chat";
 
 const source = readFileSync(

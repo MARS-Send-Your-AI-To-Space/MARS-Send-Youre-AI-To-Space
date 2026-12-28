@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { ResultSchema } from "../main/protocol";
-import { AssistantSessionSchema } from "../shared/assistant";
-import { providers } from "../shared/cloud";
-import { BRIDGE_ERROR_MESSAGES, isBridgeMethod } from "../shared/methods";
-import { PROVIDER_ISSUES, SETUP_MILESTONES } from "../shared/setup";
-import { isTeamChatMethod } from "../shared/team-chat";
+import { AssistantSessionSchema } from "./assistant";
+import { providers } from "./cloud";
+import { BRIDGE_ERROR_MESSAGES, isBridgeMethod } from "./methods";
+import { PROVIDER_ISSUES, SETUP_MILESTONES } from "./setup";
+import { isTeamChatMethod } from "./team-chat";
 import { teamReplies } from "./team-replies";
 
 type CheckReply = (

@@ -1,6 +1,6 @@
 import type { DesktopHost } from "../shared/desktop-host";
+import { primaryReply } from "../shared/tauri-replies";
 import { createDesktopUI } from "./desktop-ui";
-import { primaryReply } from "./tauri-replies";
 
 // Both preloads expose the same scoped globals. Browser previews have none.
 export type PrimaryGlobals = {

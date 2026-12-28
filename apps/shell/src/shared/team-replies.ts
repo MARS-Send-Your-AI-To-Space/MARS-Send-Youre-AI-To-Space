@@ -9,7 +9,7 @@ import {
   ReferenceKindSchema,
   TeamErrorCodeSchema,
 } from "../../../../packages/team-chat/src/schemas";
-import type { TeamChatMethod } from "../shared/team-chat";
+import type { TeamChatMethod } from "./team-chat";
 
 const str = z.string();
 const number = z.number().int().nonnegative();

@@ -39,7 +39,6 @@ import type {
   ShellBridge,
 } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
-
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
 import { showChangePicker } from "./change-picker";
