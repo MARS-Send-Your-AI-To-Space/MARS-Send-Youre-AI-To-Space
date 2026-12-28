@@ -363,6 +363,8 @@ impl Preferences {
                     .iter()
                     .any(|p| p.id == provider.id || p.env_var == provider.env_var)
             {
+                // No keys transfer. A durable save clears this marker before writing.
+                self.session_only.push(provider.id.clone());
                 self.custom.push(provider);
             }
         }

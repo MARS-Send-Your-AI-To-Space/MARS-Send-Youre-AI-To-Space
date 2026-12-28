@@ -227,7 +227,7 @@ fn imports_history_and_allowlisted_preferences_without_touching_electron_or_carr
             .unwrap()
             .unwrap(),
         json!({
-            "activeChatProvider": "sample", "sessionOnly": [], "custom": [{
+            "activeChatProvider": "sample", "sessionOnly": ["sample"], "custom": [{
                 "id": "sample", "label": "Sample", "kind": "openai-compatible",
                 "baseUrl": "http://127.0.0.1:9090/v1", "defaultModel": "example/model",
                 "envVar": "MARS_PROVIDER_SAMPLE_API_KEY",
