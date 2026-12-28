@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import {
   chmodSync,
   lstatSync,
@@ -1194,53 +1194,59 @@ describe("@mars/research durable control plane", () => {
   });
 
   test("reschedules capped deadline timers until the stored deadline", async () => {
-    let resolveStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      resolveStarted = resolve;
-    });
+    let now = Date.now();
+    const started = Promise.withResolvers<AbortSignal>();
     const worker: ResearchWorker = {
       id: "capped-deadline-worker",
       version: "1",
-      async run(_input, workerContext) {
-        resolveStarted();
-        await new Promise<void>((_resolve, reject) => {
-          const onAbort = () => reject(new Error("deadline reached"));
-          if (workerContext.signal.aborted) {
-            onAbort();
-          } else {
-            workerContext.signal.addEventListener("abort", onAbort, {
-              once: true,
-            });
-          }
-        });
+      async run(_input, { signal }) {
+        started.resolve(signal);
+        await new Promise<void>((_, reject) =>
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("deadline reached")),
+            { once: true },
+          ),
+        );
       },
     };
     const env = await setup({
       worker,
+      now: () => now,
       service: {
         autoStart: false,
         maxAttempts: 1,
+        // Keep the first heartbeat beyond the deadline so only the timer can expire it.
+        leaseMs: 1200,
         __maxTimerMs: 10,
       },
     });
     const id = await request(env.service, env.now, "capped-deadline", {
-      deadline: new Date(env.now() + 300).toISOString(),
+      deadline: new Date(now + 300).toISOString(),
     });
-    await env.service.pump();
-    await started;
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    const beforeDeadline = await env.service.inspect(context(), id);
-    expect(beforeDeadline.status).toBe("running");
-    expect(Date.now()).toBeLessThan(Date.parse(beforeDeadline.deadline));
+    jest.useFakeTimers();
+    try {
+      await env.service.pump();
+      const signal = await started.promise;
+      const advance = (ms: number) => {
+        now += ms;
+        jest.advanceTimersByTime(ms);
+      };
+      for (let elapsed = 0; elapsed < 290; elapsed += 10) advance(10);
+      advance(9);
+      const beforeDeadline = await env.service.inspect(context(), id);
+      expect(beforeDeadline.status).toBe("running");
+      expect(Date.parse(beforeDeadline.deadline)).toBe(now + 1);
+      expect(signal.aborted).toBe(false);
 
-    await waitFor(
-      async () =>
-        (await env.service.inspect(context(), id)).status === "expired",
-      1000,
-    );
-    expect((await env.service.inspect(context(), id)).error_code).toBe(
-      "deadline_exceeded",
-    );
+      advance(1);
+      const expired = await env.service.inspect(context(), id);
+      expect(expired.status).toBe("expired");
+      expect(expired.error_code).toBe("deadline_exceeded");
+      expect(signal.reason).toBe("deadline_exceeded");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("expires deadlines across queued work and reports persisted late-write codes", async () => {

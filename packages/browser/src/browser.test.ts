@@ -551,23 +551,28 @@ test("stale revisions and terminal tasks cancel active jobs", async () => {
 });
 
 test("a run interrupted by shutdown is requeued and finished by the next process", async () => {
+  const now = Date.now();
+  const started = Promise.withResolvers<AbortSignal>();
   const { service, root, tasks } = await setup({
-    run: async (_input, context) =>
-      new Promise((_, reject) =>
-        context.signal.addEventListener("abort", () =>
-          reject(new Error("closed")),
-        ),
-      ),
+    service: { now: () => now },
+    run: async (_input, { signal }) => {
+      started.resolve(signal);
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("closed"))),
+      );
+    },
   });
   const job = await service.submit(ctx(), request());
-  await Bun.sleep(50);
+  const signal = await started.promise;
   await service.close({ drainMs: 100 });
+  expect(signal.reason).toBe("closed");
   services.splice(services.indexOf(service), 1);
   const next = await createBrowserService({
     rootDir: path.join(root, "browser"),
     tasks,
     artifacts: tasks.artifacts,
     worker: worker(completing),
+    now: () => now,
     leaseMs: 300,
     pollMs: 10,
   });
@@ -733,16 +738,20 @@ test("a retry may cite evidence identical to what an earlier attempt captured", 
 });
 
 test("jobs sharing a session key run one at a time; jobs without a key stay concurrent", async () => {
+  const now = Date.now();
+  const sharedGate = Promise.withResolvers<void>();
+  const unsharedGate = Promise.withResolvers<void>();
   let active = 0;
   let peakShared = 0;
   let peakUnshared = 0;
   let sessionText = "";
   const { service } = await setup({
+    service: { autoStart: false, now: () => now },
     run: async (input, context) => {
       active += 1;
       if (input.session_key) peakShared = Math.max(peakShared, active);
       else peakUnshared = Math.max(peakUnshared, active);
-      await Bun.sleep(60);
+      await (input.session_key ? sharedGate : unsharedGate).promise;
       if (input.session_key) {
         const before = await context.loadSession();
         const text = before ? new TextDecoder().decode(before) : "";
@@ -760,21 +769,32 @@ test("jobs sharing a session key run one at a time; jobs without a key stay conc
       service.submit(ctx(goal), request({ goal, session_key: "login" })),
     ),
   );
-  for (const [index, job] of shared.entries())
-    expect(
-      (await settled(service, job.request_id, ctx(["a", "b"][index]))).status,
-    ).toBe("completed");
+  // Let the scheduler admit every eligible job before any worker can finish.
+  await service.pump();
+  expect(active).toBe(1);
+  sharedGate.resolve();
+  const results = shared.map((job, index) =>
+    settled(service, job.request_id, ctx(["a", "b"][index])),
+  );
+  await Promise.race(results);
+  await service.pump();
+  for (const result of await Promise.all(results))
+    expect(result.status).toBe("completed");
   expect(peakShared).toBe(1);
   // The second job loaded the first one's save, so neither save is lost.
   const reader = await service.submit(
     ctx("c"),
     request({ goal: "c", session_key: "login" }),
   );
+  await service.pump();
   await settled(service, reader.request_id, ctx("c"));
   expect(["a;b;c;", "b;a;c;"]).toContain(sessionText);
   const unshared = await Promise.all(
     ["x", "y"].map((goal) => service.submit(ctx(goal), request({ goal }))),
   );
+  await service.pump();
+  expect(active).toBe(2);
+  unsharedGate.resolve();
   for (const [index, job] of unshared.entries())
     await settled(service, job.request_id, ctx(["x", "y"][index]));
   expect(peakUnshared).toBe(2);
