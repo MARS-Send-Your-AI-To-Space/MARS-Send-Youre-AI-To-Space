@@ -535,7 +535,7 @@ pub(crate) async fn model_settings_list_providers(window: WebviewWindow) -> Valu
     let preferred = host.settings.active();
     let active = resolve_chat_provider(configured_ids.iter().map(String::as_str), &preferred)
         .unwrap_or(&preferred);
-    json!({ "providers": providers, "activeChatProvider": active, "secureStorageAvailable": host.credentials.secure_storage_available() })
+    json!({ "providers": providers, "activeChatProvider": active, "preferredChatProvider": preferred, "secureStorageAvailable": host.credentials.secure_storage_available() })
 }
 
 #[tauri::command]
