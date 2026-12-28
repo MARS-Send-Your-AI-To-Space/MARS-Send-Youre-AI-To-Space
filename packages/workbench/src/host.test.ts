@@ -8188,6 +8188,18 @@ test("Git handoff requires the verified revision, exact patch, round trip, and m
     (await api.describe({ include_git_handoff: true })).capabilities
       .git_handoff,
   ).toBe(true);
+  expect(
+    (await api.describe({ include_git_handoff: true })).capabilities
+      .git_attribution,
+  ).toBeUndefined();
+  expect(
+    (
+      await api.describe({
+        include_git_handoff: true,
+        include_git_attribution: true,
+      })
+    ).capabilities.git_attribution,
+  ).toBe(true);
   await expect(
     api.gitHandoff(context(), { ...params, expected_revision: "old" }),
   ).rejects.toMatchObject({ code: "conflict" });

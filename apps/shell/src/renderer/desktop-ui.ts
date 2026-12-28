@@ -760,8 +760,15 @@ export function createDesktopUI(host: DesktopHost) {
             include_paid_models: true,
             include_git_handoff: true,
             include_combine: true,
+            include_git_attribution: true,
           }).then(async (result) => {
             if (result.ok) return result;
+            const combine = await bridge["workbench.describe"]({
+              include_paid_models: true,
+              include_git_handoff: true,
+              include_combine: true,
+            });
+            if (combine.ok) return combine;
             const handoff = await bridge["workbench.describe"]({
               include_paid_models: true,
               include_git_handoff: true,
@@ -2961,7 +2968,9 @@ export function createDesktopUI(host: DesktopHost) {
       const response = await handoff({
         ...patch,
         action,
-        attribution: data.gitAttribution,
+        ...(description.capabilities.git_attribution
+          ? { attribution: data.gitAttribution }
+          : {}),
       });
       if (generation !== workspaceGeneration) return;
       if (!response.ok) throw new Error(response.error.message);
@@ -2993,9 +3002,23 @@ export function createDesktopUI(host: DesktopHost) {
       !currentReview()?.handoff
     )
       return null;
+    const legacy = !description.capabilities.git_attribution;
+    if (legacy && data.gitAttribution === "mars_only")
+      return el(
+        "p",
+        { class: "muted" },
+        "Update the workbench or change Git attribution in Settings. This workbench only supports commits as the user.",
+      );
     return el(
       "div",
       { class: "stack" },
+      legacy && data.gitAttribution === "user_and_mars"
+        ? el(
+            "p",
+            { class: "muted" },
+            "This workbench commits as the user only. Update it to include MARS as co-author.",
+          )
+        : null,
       button(
         "Commit to Git branch",
         () => void gitHandoff("branch"),

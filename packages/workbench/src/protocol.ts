@@ -71,6 +71,7 @@ export const DescribeResultSchema = z
         execute: z.boolean(),
         checkpoint: z.boolean(),
         git_handoff: z.literal(true).optional(),
+        git_attribution: z.literal(true).optional(),
         combine: z.literal(true).optional(),
       })
       .strict(),
@@ -81,6 +82,7 @@ export const DescribeOptionsSchema = z
   .object({
     include_paid_models: z.literal(true).optional(),
     include_git_handoff: z.literal(true).optional(),
+    include_git_attribution: z.literal(true).optional(),
     include_combine: z.literal(true).optional(),
   })
   .strict();

@@ -3440,7 +3440,12 @@ export async function createWorkbenchHost(
             ? { combine: true as const }
             : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
-            ? { git_handoff: true as const }
+            ? {
+                git_handoff: true as const,
+                ...(describeOptions.include_git_attribution
+                  ? { git_attribution: true as const }
+                  : {}),
+              }
             : {}),
         },
         ...(options.checks?.length
