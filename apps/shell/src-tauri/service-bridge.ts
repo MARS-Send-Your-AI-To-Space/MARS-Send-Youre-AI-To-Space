@@ -269,9 +269,15 @@ async function call() {
           return { ok: false, code: "invalid" };
       }
     }
-    return createDesktopTeamChat(process.env, () =>
+    const team = createDesktopTeamChat(process.env, () =>
       workspaceRoot ? [workspaceRoot] : [],
-    ).call(request.method, request.params);
+    );
+    // Each request runs in a fresh process; only bootstrap sets the server viewer.
+    if (request.method !== "team.state") {
+      const state = await team.call("team.state", {});
+      if (!state.ok) return state;
+    }
+    return team.call(request.method, request.params);
   }
   if (channel === "patch-validate")
     return RendererExportParamsSchema.safeParse(request).success;
