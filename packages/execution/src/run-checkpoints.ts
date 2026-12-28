@@ -77,6 +77,7 @@ export function runCheckpoints(
   const steering = new Set<string>();
   const missing = new Map<string, Step>();
   let final: { content: string; id: string } | undefined;
+  let outputModel: string | undefined;
   let finished: string | undefined;
   let pendingRepair = false;
   for (const entry of start < 0 ? [] : branch.slice(start)) {
@@ -109,9 +110,13 @@ export function runCheckpoints(
       case "mars.run":
       case "mars.continue":
         final = undefined;
+        outputModel = undefined;
         finished = undefined;
         for (const id of z.array(z.string()).parse(entry.data))
           steering.add(id);
+        break;
+      case "mars.output_model":
+        if (typeof entry.data === "string") outputModel = entry.data;
         break;
       case "mars.run_end":
         finished = entry.id;
@@ -199,6 +204,7 @@ export function runCheckpoints(
       return {
         status: "completed" as const,
         content: lifecycle.redactOutput(final.content),
+        output_model_id: outputModel,
         checkpoint_id: finished ?? final.id,
       };
   }

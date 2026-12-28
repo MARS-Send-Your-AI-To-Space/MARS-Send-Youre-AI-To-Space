@@ -926,7 +926,7 @@ export function resolveSystemPrompt(override: string | undefined): string {
 export type RuntimeFailureCode = ModelFailureCode | "sdk_error" | "no_response";
 
 export interface RuntimeOutcome {
-  /** Last model to emit output, not the SDK binding. Unknown on replay. */
+  /** Last model to emit output, not the SDK binding. Null for ambiguous legacy replays. */
   output_model_id?: string | null;
   /** Durable run boundary, reused if the host died while publishing the result. */
   checkpoint_id?: string;
@@ -1161,7 +1161,10 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
       options.fallbackModelIds ??
       (options.modelId ? [] : executionFallbacks(options.registry, selected)),
     onOutputModel(id) {
-      if (activeRun) activeRun.outputModel = id;
+      if (activeRun && activeRun.outputModel !== id) {
+        manager.appendCustomEntry("mars.output_model", id);
+        activeRun.outputModel = id;
+      }
     },
     ...(options.onFallbackUsed
       ? { onFallbackUsed: options.onFallbackUsed }
@@ -1608,7 +1611,19 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         repairPending = repair;
         const restored = checkpoints.begin(repair);
         if (restored)
-          return { ...restored, output_model_id: null, usage: { ...ledger } };
+          return {
+            ...restored,
+            output_model_id:
+              restored.status === "completed"
+                ? (restored.output_model_id ??
+                  (options.modelId &&
+                  !options.fallbackModelIds?.length &&
+                  !options.rebindFromModelIds?.length
+                    ? options.modelId
+                    : null))
+                : null,
+            usage: { ...ledger },
+          };
         if (!session) throw new Error("Execution runtime is unavailable.");
         await session.prompt(instruction);
         await observations;

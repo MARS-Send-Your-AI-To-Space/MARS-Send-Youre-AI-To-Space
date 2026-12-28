@@ -891,6 +891,20 @@ test("a larger fallback can take an instruction that cannot fit the primary", as
     expect(await runtime.run(instruction)).toMatchObject({
       status: "completed",
     });
+    await runtime.dispose();
+    const recovered = await f.open({
+      registry: fallbackRegistry(f, { backupWindow: 32_768 }),
+      sessionFile: runtime.journalPath,
+      resume: { steeringIds: [], reviewedInterruption: true },
+      fetch: async () => {
+        throw new Error("unexpected redispatch");
+      },
+    });
+    expect(await recovered.run("Resume")).toMatchObject({
+      status: "completed",
+      output_model_id: "backup/free",
+    });
+    await recovered.dispose();
     expect(attempts).toEqual(["backup/free"]);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ model: "second", max_tokens: 512 });
