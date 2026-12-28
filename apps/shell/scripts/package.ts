@@ -359,10 +359,16 @@ try {
     const destination = resolve(process.argv[3], "workbench");
     await stageWorkbench(stage, stage);
     const runtime = join(stage, "workbench");
-    if (process.platform !== "win32")
-      await stagePackagedNativeAddons(runtime, stage);
+    if (process.platform === "win32") await prepareWindowsPayload(runtime);
+    else await stagePackagedNativeAddons(runtime, stage);
     await rm(destination, { recursive: true, force: true });
     await cp(runtime, destination, { recursive: true, verbatimSymlinks: true });
+    if (process.platform === "win32")
+      run(
+        process.execPath,
+        ["--no-env-file", "windows-junctions.ts"],
+        destination,
+      );
   } else {
     await (process.platform === "darwin"
       ? packageMac(stage)
