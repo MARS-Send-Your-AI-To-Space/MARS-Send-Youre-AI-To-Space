@@ -145,6 +145,7 @@ pub fn run() {
                 let host = window.state::<commands::DesktopHost>();
                 host.closing
                     .store(true, std::sync::atomic::Ordering::Release);
+                ide::stop_running(&host);
                 host.model_generation
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 stop_workbench(window.app_handle());

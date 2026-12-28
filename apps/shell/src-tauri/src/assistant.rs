@@ -1,6 +1,6 @@
 use crate::{
     authority::WindowKind,
-    commands::{payload, permits, run_service_until, Busy, DesktopHost},
+    commands::{payload, permits, stream_assistant, Busy, DesktopHost},
     events::{self, AssistantDelta},
     history::{
         redact, valid_uuid, valid_workspace, Chat, History, HistoryError, Message, Role,
@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::sync::atomic::Ordering;
 use tauri::{ipc::Request, Manager, WebviewWindow};
 
 #[derive(Deserialize)]
@@ -188,18 +188,27 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
             title: String::new(),
             messages: Vec::new(),
         });
-    let result = run_service_until(
-        "assistant-complete",
+    let cancelled = || generation != host.model_generation.load(Ordering::Acquire);
+    let result = stream_assistant(
         json!({
             "turn": value, "messages": chat.messages, "provider": provider, "key": key,
+            "known": known,
         }),
         window.app_handle(),
-        Duration::from_secs(60),
-        || generation != host.model_generation.load(Ordering::Acquire),
+        &project,
+        cancelled,
+        |text| {
+            if let Some(delta) = turn_id
+                .as_deref()
+                .and_then(|id| AssistantDelta::new(id, &text, &known))
+            {
+                if !cancelled() {
+                    let _ = events::emit(window, events::ASSISTANT_DELTA, delta);
+                }
+            }
+        },
     );
-    if generation != host.model_generation.load(Ordering::Acquire)
-        || !permits(window, WindowKind::Primary, false, false)
-    {
+    if cancelled() || !permits(window, WindowKind::Primary, false, false) {
         return unavailable("Model settings or project changed. Please retry.");
     }
     let Ok(result) = result else {
@@ -246,12 +255,6 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
     match history.commit_turn(chat, seen, &known) {
         Ok(sessions) => {
             record_setup(window, "setup-replied");
-            if let Some(delta) = turn_id
-                .as_deref()
-                .and_then(|id| AssistantDelta::new(id, reply, &known))
-            {
-                let _ = events::emit(window, events::ASSISTANT_DELTA, delta);
-            }
             success(sessions)
         }
         Err(HistoryError::Stale) => {

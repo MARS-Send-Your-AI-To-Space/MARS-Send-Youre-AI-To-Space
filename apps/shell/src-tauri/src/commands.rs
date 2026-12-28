@@ -6,13 +6,15 @@ use crate::{
     project::Project,
     settings::Settings,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{sync_channel, RecvTimeoutError},
         Mutex, RwLock,
     },
     thread,
@@ -184,7 +186,6 @@ pub(crate) fn run_service(
     app: &tauri::AppHandle,
 ) -> Result<Value, DesktopHostTransportError> {
     let seconds = match channel {
-        "assistant-complete" => 60,
         "patch" => 55,
         "workbench"
             if matches!(
@@ -230,32 +231,7 @@ pub(crate) fn run_project_service(
     } else {
         RESPONSE_LIMIT
     };
-    let host = app.state::<DesktopHost>();
-    let name = if cfg!(windows) { "bun.exe" } else { "bun" };
-    let bundled = host.resources.join(name);
-    let bun = if bundled.is_file() {
-        bundled
-    } else {
-        PathBuf::from(name)
-    };
-    let staged = host.resources.join("desktop-service.js");
-    let service = if staged.is_file() {
-        staged
-    } else {
-        host.resources
-            .join("apps/shell/src-tauri/service-bridge.ts")
-    };
-    let mut child = Command::new(bun)
-        .arg("--no-env-file")
-        .arg(service)
-        .arg(channel)
-        .arg(project.state.join("connection.json"))
-        .arg(&project.source)
-        .arg(host.profile.root())
-        .current_dir(&host.resources)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+    let mut child = service_command(channel, app, project)
         .spawn()
         .map_err(|_| TransportCode::Unavailable)?;
     let mut stdin = child.stdin.take().expect("piped stdin");
@@ -299,6 +275,148 @@ pub(crate) fn run_project_service(
     reply.map_err(Into::into)
 }
 
+fn service_command(channel: &str, app: &tauri::AppHandle, project: &Project) -> Command {
+    let host = app.state::<DesktopHost>();
+    let name = if cfg!(windows) { "bun.exe" } else { "bun" };
+    let bundled = host.resources.join(name);
+    let bun = if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from(name)
+    };
+    let staged = host.resources.join("desktop-service.js");
+    let service = if staged.is_file() {
+        staged
+    } else {
+        host.resources
+            .join("apps/shell/src-tauri/service-bridge.ts")
+    };
+    let mut command = Command::new(bun);
+    command
+        .arg("--no-env-file")
+        .arg(service)
+        .arg(channel)
+        .arg(project.state.join("connection.json"))
+        .arg(&project.source)
+        .arg(host.profile.root())
+        .current_dir(&host.resources)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+pub(crate) fn stream_assistant(
+    payload: Value,
+    app: &tauri::AppHandle,
+    project: &Project,
+    cancelled: impl Fn() -> bool,
+    on_delta: impl FnMut(String),
+) -> Result<Value, DesktopHostTransportError> {
+    run_assistant_stream(
+        service_command("assistant-complete", app, project),
+        payload,
+        Duration::from_secs(60),
+        cancelled,
+        on_delta,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AssistantFrame {
+    Delta(String),
+    Result(Value),
+}
+
+fn run_assistant_stream(
+    mut command: Command,
+    payload: Value,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+    mut on_delta: impl FnMut(String),
+) -> Result<Value, DesktopHostTransportError> {
+    let started = Instant::now();
+    let stopped = || cancelled() || started.elapsed() >= timeout;
+    if stopped() {
+        return Err(TransportCode::Unavailable.into());
+    }
+    let data = serde_json::to_vec(&payload).map_err(|_| TransportCode::Internal)?;
+    let mut child = command.spawn().map_err(|_| TransportCode::Unavailable)?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let reply = thread::scope(|scope| {
+        let input = scope.spawn(move || stdin.write_all(&data));
+        let (send, receive) = sync_channel(16);
+        scope.spawn(move || {
+            let mut reader = BufReader::new(stdout.take(RESPONSE_LIMIT as u64 + 1));
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let frame = match reader.read_until(b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(_) if reader.get_ref().limit() != 0 && line.ends_with(b"\n") => {
+                        serde_json::from_slice(&line).map_err(|_| TransportCode::InvalidResponse)
+                    }
+                    Ok(_) => Err(TransportCode::InvalidResponse),
+                    Err(_) => Err(TransportCode::Unavailable),
+                };
+                let failed = frame.is_err();
+                if send.send(frame).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let result = (|| {
+            let mut result = None;
+            let poll = Duration::from_millis(10);
+            loop {
+                if stopped() {
+                    return Err(TransportCode::Unavailable);
+                }
+                let frame = match receive.recv_timeout(poll) {
+                    Ok(frame) => frame?,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                if stopped() {
+                    return Err(TransportCode::Unavailable);
+                }
+                if result.is_some() {
+                    return Err(TransportCode::InvalidResponse);
+                }
+                match frame {
+                    AssistantFrame::Delta(text) => on_delta(text),
+                    AssistantFrame::Result(value) => result = Some(value),
+                }
+            }
+            loop {
+                if stopped() {
+                    return Err(TransportCode::Unavailable);
+                }
+                match child.try_wait().map_err(|_| TransportCode::Unavailable)? {
+                    Some(status) if status.success() => break,
+                    Some(_) => return Err(TransportCode::Unavailable),
+                    None => thread::sleep(poll),
+                }
+            }
+            result.ok_or(TransportCode::InvalidResponse)
+        })();
+        drop(receive);
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let sent = input.join().map_err(|_| TransportCode::Internal)?;
+        let result = result?;
+        if sent.is_err() || stopped() {
+            return Err(TransportCode::Unavailable);
+        }
+        Ok(result)
+    });
+    reply.map_err(Into::into)
+}
+
 async fn service(
     channel: &'static str,
     value: Value,
@@ -307,6 +425,164 @@ async fn service(
     tauri::async_runtime::spawn_blocking(move || run_service(channel, value, &app))
         .await
         .map_err(|_| TransportCode::Internal)?
+}
+
+#[cfg(test)]
+mod assistant_stream_tests {
+    use super::*;
+    use std::{
+        cell::{Cell, RefCell},
+        net::TcpListener,
+    };
+
+    fn request(url: String) -> Value {
+        json!({
+            "turn": {
+                "action": "send", "workspace": "a".repeat(64),
+                "id": uuid::Uuid::new_v4(), "seenMessages": 0, "consent": true,
+                "text": "Say hello"
+            },
+            "messages": [],
+            "provider": {"id":"fixture", "kind":"openai-compatible",
+                         "baseUrl": url, "defaultModel":"fixture"},
+            "key": "fixture-key",
+            "known": ["fixture-key"]
+        })
+    }
+
+    fn fixture_command(args: &[&str]) -> Command {
+        let mut command = Command::new(if cfg!(windows) { "bun.exe" } else { "bun" });
+        command
+            .arg("--no-env-file")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        command
+    }
+
+    fn provider_stream(
+        cancel_on_first: bool,
+    ) -> (Result<Value, DesktopHostTransportError>, Vec<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (advance, next) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            let mut headers = BufReader::new(&mut socket);
+            let mut content_length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(headers.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_length = length.trim().parse().unwrap();
+                }
+            }
+            headers.read_exact(&mut vec![0; content_length]).unwrap();
+            let socket = headers.into_inner();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut send = |content| {
+                writeln!(
+                    socket,
+                    "data: {}\n",
+                    json!({"choices":[{"delta":{"content":content}}]})
+                )
+                .unwrap();
+            };
+            send("Hello ");
+            next.recv_timeout(Duration::from_secs(8)).unwrap();
+            if cancel_on_first {
+                assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                return;
+            }
+            send("fixture-");
+            send("key world ");
+            next.recv_timeout(Duration::from_secs(8)).unwrap();
+            write!(socket, "data: [DONE]\n\n").unwrap();
+        });
+        let mut deltas = Vec::new();
+        let cancelled = Cell::new(false);
+        let result = run_assistant_stream(
+            fixture_command(&["service-bridge.ts", "assistant-complete"]),
+            request(url),
+            Duration::from_secs(10),
+            || cancelled.get(),
+            |delta| {
+                deltas.push(delta);
+                cancelled.set(cancel_on_first);
+                advance.send(()).unwrap();
+            },
+        );
+        server.join().unwrap();
+        (result, deltas)
+    }
+
+    #[test]
+    fn assistant_stream_delivers_provider_sse_before_eof_in_fifo_order() {
+        let (result, deltas) = provider_stream(false);
+        assert_eq!(deltas, ["Hello ", "[redacted] world "]);
+        assert_eq!(result.unwrap()["reply"], "Hello fixture-key world ");
+    }
+
+    #[test]
+    fn assistant_stream_cancellation_closes_the_pending_provider_response() {
+        let (result, deltas) = provider_stream(true);
+        assert_eq!(deltas, ["Hello "]);
+        assert_eq!(
+            serde_json::to_value(result.unwrap_err()).unwrap()["code"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn assistant_stream_discards_queued_deltas_on_cancel_and_rejects_deltas_after_result() {
+        let run = |cancel_on_first| {
+            let command = fixture_command(&[
+                "-e",
+                r#"process.stdout.write('{"delta":"first"}\n{"delta":"second"}\n{"result":{}}\n{"delta":"late"}\n')"#,
+            ]);
+            let deltas = RefCell::new(Vec::new());
+            let result = run_assistant_stream(
+                command,
+                Value::Null,
+                Duration::from_secs(5),
+                || cancel_on_first && !deltas.borrow().is_empty(),
+                |delta| deltas.borrow_mut().push(delta),
+            );
+            let deltas = deltas.into_inner();
+            if cancel_on_first {
+                assert_eq!(deltas, ["first"]);
+            } else {
+                assert_eq!(deltas, ["first", "second"]);
+            }
+            serde_json::to_value(result.unwrap_err()).unwrap()["code"].clone()
+        };
+        assert_eq!(run(true), "unavailable");
+        assert_eq!(run(false), "invalid_response");
+    }
 }
 
 fn renderer_export(params: &Value) -> bool {
