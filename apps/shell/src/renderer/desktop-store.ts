@@ -29,6 +29,7 @@ export type DesktopData = {
   profile: { name: string; role: string };
   appearance: "light" | "dark" | "mars" | "system";
   mods: string[];
+  electronThemeImported?: boolean;
 };
 export const DESKTOP_STORAGE = "mars.desktop.v1";
 export const DARK_SCHEME = "(prefers-color-scheme: dark)";
@@ -143,6 +144,7 @@ export function parseDesktopData(raw: string | null): DesktopData {
       data.appearance === "system"
     )
       base.appearance = data.appearance;
+    if (data.electronThemeImported === true) base.electronThemeImported = true;
     if (Array.isArray(data.mods)) {
       const mods = data.mods;
       base.mods = LOCAL_MODS.filter((id) => mods.includes(id));

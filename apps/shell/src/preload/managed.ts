@@ -76,7 +76,9 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     current: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "current"),
     enroll: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "enroll"),
-    signOut: () => ipcRenderer.invoke(ACCOUNT_CHANNEL, "signOut"),
+    async signOut() {
+      await ipcRenderer.invoke(ACCOUNT_CHANNEL, "signOut");
+    },
   } satisfies AccountApi),
 );
 

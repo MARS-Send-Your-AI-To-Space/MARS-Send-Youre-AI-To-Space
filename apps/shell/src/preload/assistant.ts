@@ -34,7 +34,9 @@ export function createAssistantPreloadApi(ipc: {
       };
     },
     onWorkbenchChanged: (refresh: () => void) => {
-      ipc.on(WORKBENCH_CHANGED, () => refresh());
+      const notify = () => refresh();
+      ipc.on(WORKBENCH_CHANGED, notify);
+      return () => ipc.removeListener(WORKBENCH_CHANGED, notify);
     },
     request: (payload: AssistantRequest) =>
       ipc.invoke(ASSISTANT_CHANNEL, payload) as Promise<AssistantResult>,

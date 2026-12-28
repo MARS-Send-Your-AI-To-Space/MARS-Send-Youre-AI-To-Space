@@ -11,6 +11,7 @@ import type {
   PilotDiagnosticsRequest,
   PilotDiagnosticsState,
 } from "./pilot-diagnostics";
+import type { ElectronImportApi } from "./tauri-replies";
 import type { TeamChatBridgeApi } from "./team-chat";
 import type { WelcomeApi } from "./welcome";
 
@@ -26,9 +27,13 @@ export type DesktopHostTransportError = {
 
 export interface DesktopHostBaseApis {
   readonly workbench: Required<ShellBridge>;
-  readonly assistant: Omit<Required<AssistantApi>, "onWorkbenchChanged"> & {
-    onWorkbenchChanged(refresh: () => void): DesktopHostUnsubscribe;
-  };
+  readonly assistant: Omit<
+    Required<AssistantApi>,
+    "onWorkbenchChanged" | "cancel"
+  > &
+    Pick<AssistantApi, "cancel"> & {
+      onWorkbenchChanged(refresh: () => void): DesktopHostUnsubscribe;
+    };
   readonly teamChat: TeamChatBridgeApi;
   readonly patchHandoff: PatchHandoffApi;
   readonly ide: IdeApi;
@@ -43,6 +48,7 @@ export interface DesktopHostBaseApis {
 }
 
 export interface DesktopHostManagedApis {
+  readonly electronImport?: ElectronImportApi;
   readonly welcome: WelcomeApi;
   readonly menu: {
     act(action: MenuAction): Promise<void>;

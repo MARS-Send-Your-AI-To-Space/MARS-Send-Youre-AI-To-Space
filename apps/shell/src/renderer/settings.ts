@@ -1,5 +1,5 @@
+import type { DesktopHostSettingsApi } from "../shared/desktop-host";
 import type {
-  DesktopModelSettings,
   ModelSettingsState,
   ProviderKeySummary,
   ProviderKind,
@@ -10,6 +10,7 @@ import {
   desktopTheme,
   parseDesktopData,
 } from "./desktop-store";
+import { settingsReply } from "../shared/tauri-replies";
 import { settingsActions } from "./settings-actions";
 
 const scheme = window.matchMedia(DARK_SCHEME);
@@ -30,12 +31,16 @@ scheme.addEventListener("change", applyTheme);
 window.addEventListener("storage", (event) => {
   if (event.key === DESKTOP_STORAGE || event.key === null) applyTheme();
 });
+window.__MARS_BIND__?.(settingsReply);
 
-const settings = (
-  globalThis as typeof globalThis & {
-    marsModelSettings?: DesktopModelSettings;
+declare global {
+  interface Window {
+    readonly marsModelSettings?: DesktopHostSettingsApi & {
+      close?(): Promise<void>;
+    };
   }
-).marsModelSettings;
+}
+const settings = window.marsModelSettings;
 const form = document.querySelector<HTMLFormElement>("#key-form");
 const input = document.querySelector<HTMLInputElement>("#model-key");
 const save = document.querySelector<HTMLButtonElement>(
@@ -58,7 +63,14 @@ const cancelCustomBtn =
   document.querySelector<HTMLButtonElement>("#cancel-custom");
 const getKeyBtn = document.querySelector<HTMLButtonElement>("#get-key");
 
-const closeSettings = () => window.close();
+function closeSettings() {
+  if (!settings?.close) return window.close();
+  void settings.close().catch(() => {
+    if (status)
+      status.textContent =
+        "Could not close settings. Use the window’s close button.";
+  });
+}
 document
   .querySelector("#close-settings")
   ?.addEventListener("click", closeSettings);

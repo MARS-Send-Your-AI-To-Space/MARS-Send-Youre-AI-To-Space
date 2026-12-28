@@ -4,7 +4,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const ELECTRON_PROFILE_NAMES: &[&str] = &["MARS", "mars", "Electron", "electron", "@mars/shell"];
+pub(crate) const ELECTRON_PROFILE_NAMES: &[&str] =
+    &["MARS", "mars", "Electron", "electron", "@mars/shell"];
 
 pub struct TauriProfileConfig {
     root: PathBuf,
@@ -17,11 +18,20 @@ pub struct TauriProfilePaths {
 
 impl TauriProfileConfig {
     pub fn from_env(config_dir: &Path, electron_profile_dir: Option<&Path>) -> Self {
-        Self::new(
+        let mut config = Self::new(
             config_dir,
             env::var_os("MARS_TAURI_PROFILE_DIR").map(PathBuf::from),
             electron_profile_dir,
-        )
+        );
+        if let Some(home) = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+            let mars = PathBuf::from(home).join(".mars");
+            config.electron_profiles.extend(
+                ["shell", "accounts", "desktop-workbench"]
+                    .iter()
+                    .map(|relative| mars.join(relative)),
+            );
+        }
+        config
     }
 
     pub fn new(
@@ -181,7 +191,7 @@ fn normalize(path: &Path) -> io::Result<PathBuf> {
     Ok(normalized)
 }
 
-fn contains(ancestor: &Path, descendant: &Path) -> bool {
+pub(crate) fn contains(ancestor: &Path, descendant: &Path) -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     return descendant.starts_with(ancestor);
 
