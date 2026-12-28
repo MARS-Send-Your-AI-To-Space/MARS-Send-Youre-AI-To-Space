@@ -75,6 +75,7 @@ const combinations: ParamsFor<"tasks.combine">[] = [];
 
 const sent: AssistantRequest[] = [];
 let delta: ((value: AssistantDelta) => void) | undefined;
+let cancelTurn: ((id: string) => boolean) | undefined;
 let finishTurn: (() => void) | undefined;
 let holdNextLoad = false;
 let releaseLoad: (() => void) | undefined;
@@ -155,9 +156,18 @@ const assistant: AssistantApi = {
           turnId,
           text: `Continued the existing conversation\n\n${streamedCard.split("\n")[0]}\n`,
         });
+        let stopped = false;
         await new Promise<void>((resolve) => {
           finishTurn = resolve;
+          cancelTurn = (id) => {
+            if (turnId !== id) return false;
+            stopped = true;
+            resolve();
+            return true;
+          };
         });
+        cancelTurn = undefined;
+        if (stopped) return { ok: false, error: "Reply stopped." };
       }
       chat.messages.push(
         { role: "user", content: request.text },
@@ -405,6 +415,7 @@ declare global {
     marsUITest: {
       ready: Promise<void> | undefined;
       sent: AssistantRequest[];
+      enableCancel(): void;
       finishTurn(): void;
       artifactCalls: typeof artifactCalls;
       eventCursors: typeof eventCursors;
@@ -430,6 +441,9 @@ declare global {
 window.marsUITest = {
   ready: ui?.ready,
   sent,
+  enableCancel() {
+    assistant.cancel = async (id) => cancelTurn?.(id) ?? false;
+  },
   finishTurn() {
     finishTurn?.();
     finishTurn = undefined;

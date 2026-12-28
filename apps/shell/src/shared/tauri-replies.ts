@@ -129,7 +129,6 @@ const extensions = {
   remove: z.enum(["removed", "cancelled", "unavailable"]),
 };
 const primary = {
-  assistant_request: assistant,
   assistant_setup: setup.nullable(),
   cloud_request: object({
     phase: z.enum([
@@ -192,6 +191,10 @@ function matches(
 
 export const primaryReply: CheckReply = (command, operation, reply) => {
   switch (command) {
+    case "assistant_request":
+      return operation === "cancel"
+        ? typeof reply === "boolean"
+        : assistant.safeParse(reply).success;
     case "workbench_rpc":
       return (
         isBridgeMethod(operation) &&

@@ -292,6 +292,7 @@ export function createDesktopUI(host: DesktopHost) {
         prompt: string;
         view: StreamRenderer;
         buffered: string;
+        stopping?: boolean;
       }
     | undefined;
   let chatFrame: number | undefined;
@@ -1114,6 +1115,11 @@ export function createDesktopUI(host: DesktopHost) {
         consent: true,
       });
       if (disposed || generation !== workspaceGeneration) return;
+      if (!result.ok && result.error === "Reply stopped.") {
+        notice = "Reply stopped.";
+        chatConsent = false;
+        return;
+      }
       if (!result.ok) throw new Error(result.error);
       chats = result.sessions;
       configured = result.configured;
@@ -1187,6 +1193,11 @@ export function createDesktopUI(host: DesktopHost) {
           consent: true,
         });
         if (disposed || generation !== workspaceGeneration) return;
+        if (!r.ok && r.error === "Reply stopped.") {
+          notice = "Reply stopped.";
+          chatConsent = false;
+          return;
+        }
         if (!r.ok) throw new Error(r.error);
         chats = r.sessions;
         configured = r.configured;
@@ -2241,7 +2252,24 @@ export function createDesktopUI(host: DesktopHost) {
     }
     return controls;
   }
+  async function stopReply(pending: NonNullable<typeof pendingChat>) {
+    const assistant = host.marsAssistant;
+    if (pendingChat !== pending || pending.stopping || !assistant?.cancel)
+      return;
+    pending.stopping = true;
+    render();
+    try {
+      if (await assistant.cancel(pending.turnId)) return;
+    } catch {
+      if (pendingChat === pending && !disposed)
+        notice = "Could not stop the reply. Try again.";
+    }
+    if (pendingChat !== pending || disposed) return;
+    pending.stopping = false;
+    render();
+  }
   function composer() {
+    const pending = pendingChat?.id === sessionId ? pendingChat : undefined;
     const input = el("textarea", {
       class: "composer-input",
       rows: "3",
@@ -2321,7 +2349,15 @@ export function createDesktopUI(host: DesktopHost) {
             "div",
             { class: "composer-submit" },
             button("Save draft", saveDraft, "text-button"),
-            submit,
+            pending && typeof host.marsAssistant?.cancel === "function"
+              ? button(
+                  pending.stopping ? "Stopping…" : "Stop",
+                  () => void stopReply(pending),
+                  "button",
+                  undefined,
+                  pending.stopping,
+                )
+              : submit,
           ),
         ),
       ),

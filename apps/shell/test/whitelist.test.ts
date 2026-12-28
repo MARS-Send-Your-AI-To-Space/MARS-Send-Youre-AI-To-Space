@@ -105,6 +105,7 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
   expect(Object.isFrozen(teamApi)).toBe(true);
   const assistant = exposed[1]?.[1] as AssistantApi;
   let refreshed = false;
+  expect(assistant.cancel).toBeUndefined();
   const stop = assistant.onWorkbenchChanged?.(() => {
     refreshed = true;
   });

@@ -166,3 +166,42 @@ test("unsubscribing before registration resolves and pagehide both release JS ca
   expect(handlers.size).toBe(0);
   expect(events.size).toBe(0);
 });
+
+test("Stop targets only the active turn and validates the cancel acknowledgement", async () => {
+  const { window, calls, respond } = webview();
+  const assistant = window.marsAssistant;
+  if (!assistant?.cancel) throw new Error("Missing Tauri cancellation");
+  const turnId = crypto.randomUUID();
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise<unknown>((done) => {
+    resolve = done;
+  });
+  respond(promise);
+  const result = assistant.request({
+    action: "send",
+    turnId,
+    id: crypto.randomUUID(),
+    workspace: "a".repeat(64),
+    text: "keep my draft",
+    seenMessages: 0,
+    consent: true,
+  });
+  expect(await assistant.cancel?.("wrong")).toBe(false);
+  expect(calls).toHaveLength(1);
+  respond({ ok: false, error: "invalid" });
+  await expect(assistant.cancel?.(turnId)).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+  respond(false);
+  expect(await assistant.cancel?.(turnId)).toBe(false);
+  respond(true);
+  expect(await assistant.cancel?.(turnId)).toBe(true);
+  expect(calls.at(-1)).toEqual([
+    "assistant_request",
+    { payload: { action: "cancel", turnId } },
+  ]);
+  const stopped = { ok: false, error: "Reply stopped." } as const;
+  resolve(stopped);
+  expect(await result).toEqual(stopped);
+  expect(await assistant.cancel?.(turnId)).toBe(false);
+});

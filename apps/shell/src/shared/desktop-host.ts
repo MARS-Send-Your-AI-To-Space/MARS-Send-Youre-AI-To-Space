@@ -26,9 +26,13 @@ export type DesktopHostTransportError = {
 
 export interface DesktopHostBaseApis {
   readonly workbench: Required<ShellBridge>;
-  readonly assistant: Omit<Required<AssistantApi>, "onWorkbenchChanged"> & {
-    onWorkbenchChanged(refresh: () => void): DesktopHostUnsubscribe;
-  };
+  readonly assistant: Omit<
+    Required<AssistantApi>,
+    "onWorkbenchChanged" | "cancel"
+  > &
+    Pick<AssistantApi, "cancel"> & {
+      onWorkbenchChanged(refresh: () => void): DesktopHostUnsubscribe;
+    };
   readonly teamChat: TeamChatBridgeApi;
   readonly patchHandoff: PatchHandoffApi;
   readonly ide: IdeApi;
