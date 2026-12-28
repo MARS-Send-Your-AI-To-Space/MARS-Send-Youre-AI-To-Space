@@ -30,6 +30,18 @@ export type DesktopData = {
   appearance: "light" | "dark" | "mars" | "system";
   mods: string[];
 };
+export const DESKTOP_STORAGE = "mars.desktop.v1";
+export const DARK_SCHEME = "(prefers-color-scheme: dark)";
+
+export function desktopTheme(
+  data: Pick<DesktopData, "appearance" | "mods">,
+  systemDark = false,
+) {
+  if (data.mods.includes("midnight")) return "dark";
+  if (data.appearance === "system") return systemDark ? "dark" : "light";
+  return data.appearance;
+}
+
 export const LOCAL_MODS = ["compact", "focus", "midnight"] as const;
 export const DEFAULT_BOT: Bot = {
   id: "mars",

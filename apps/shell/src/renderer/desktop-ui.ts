@@ -49,8 +49,11 @@ import {
   botDashboard,
   botOwner,
   containsModelKey,
+  DARK_SCHEME,
+  DESKTOP_STORAGE,
   type DesktopData,
   defaultDesktopData,
+  desktopTheme,
   type LocalSession,
   parseDesktopData,
   scopedTasks,
@@ -111,7 +114,6 @@ export type DesktopHost = {
   ): void;
 };
 type Child = Node | string | null | undefined | false;
-const STORAGE = "mars.desktop.v1";
 const MAX_EVENT_PAGES = 100;
 const MAX_EVENT_PAYLOADS = 300;
 const paths: Record<string, string> = {
@@ -144,11 +146,20 @@ export function createDesktopUI(host: DesktopHost) {
   let data: DesktopData;
   let storageAvailable = true;
   try {
-    data = parseDesktopData(host.localStorage?.getItem(STORAGE) ?? null);
+    data = parseDesktopData(
+      host.localStorage?.getItem(DESKTOP_STORAGE) ?? null,
+    );
   } catch {
     data = defaultDesktopData();
     storageAvailable = false;
   }
+  const scheme = host.matchMedia?.(DARK_SCHEME);
+  const applyTheme = () =>
+    doc.documentElement.setAttribute(
+      "data-theme",
+      desktopTheme(data, scheme?.matches),
+    );
+  scheme?.addEventListener("change", applyTheme);
   let page: Page = "home";
   let pilotDiagnostics: ShellElement | undefined;
   let botId = "mars";
@@ -434,7 +445,7 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function save() {
     try {
-      host.localStorage?.setItem(STORAGE, serializeDesktopData(data));
+      host.localStorage?.setItem(DESKTOP_STORAGE, serializeDesktopData(data));
     } catch {
       storageAvailable = false;
     }
@@ -4902,15 +4913,7 @@ export function createDesktopUI(host: DesktopHost) {
     const scroll = Array.from(
       root?.querySelectorAll<HTMLElement>(scrollSelector) ?? [],
     ).map((node) => ({ className: node.className, top: node.scrollTop }));
-    const dark =
-      data.appearance === "dark" ||
-      data.mods.includes("midnight") ||
-      (data.appearance === "system" &&
-        host.matchMedia?.("(prefers-color-scheme: dark)").matches);
-    doc.documentElement.setAttribute(
-      "data-theme",
-      dark ? "dark" : data.appearance === "mars" ? "mars" : "light",
-    );
+    applyTheme();
     root?.setAttribute(
       "class",
       `${data.mods.includes("compact") ? "compact" : ""} ${sidebarOpen ? "" : "sidebar-hidden"} ${host.marsMenu ? "with-menubar" : ""}`,
@@ -5135,6 +5138,7 @@ export function createDesktopUI(host: DesktopHost) {
   const dispose = () => {
     closeComparison();
     disposed = true;
+    scheme?.removeEventListener("change", applyTheme);
     clearInterval(timer);
     stopExtensions?.();
     stopChatDeltas?.();
