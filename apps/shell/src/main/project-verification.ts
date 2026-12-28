@@ -235,26 +235,27 @@ export async function detectProjectVerification(
         if (lint) add("lint", ["bun", "run", lint], lint);
         if (build) add("build", ["bun", "run", build], build);
       }
-      const lockfiles = [
-        ["bun.lock", "bun", "Bun"],
-        ["bun.lockb", "bun", "Bun"],
-        ["pnpm-lock.yaml", "pnpm", "pnpm"],
-        ["yarn.lock", "yarn", "Yarn"],
-      ] as const;
-      for (const [name, runtime, label] of lockfiles) {
-        if (await read(name, lockfileLimit))
-          return proposal(
-            { runtime, label, sandboxSupported: true },
-            { path: "package.json", bytes: packageJson },
-          );
+      if (commands.length) {
+        const lockfiles = [
+          ["bun.lock", "bun", "Bun"],
+          ["bun.lockb", "bun", "Bun"],
+          ["pnpm-lock.yaml", "pnpm", "pnpm"],
+          ["yarn.lock", "yarn", "Yarn"],
+        ] as const;
+        for (const [name, runtime, label] of lockfiles) {
+          if (await read(name, lockfileLimit))
+            return proposal(
+              { runtime, label, sandboxSupported: true },
+              { path: "package.json", bytes: packageJson },
+            );
+        }
+        return proposal(
+          { runtime: "node", label: "Node.js", sandboxSupported: true },
+          { path: "package.json", bytes: packageJson },
+        );
       }
-      return proposal(
-        { runtime: "node", label: "Node.js", sandboxSupported: true },
-        { path: "package.json", bytes: packageJson },
-      );
     }
   }
-
   const pyproject = await read("pyproject.toml");
   if (
     pyproject ||

@@ -167,7 +167,12 @@ test("uses only nonempty own script strings and falls back for Node projects", a
     (await detectProjectVerification(source))?.commands[0]?.sourceScript,
   ).toBe("check");
   await writeFile(path, '{"__proto__":{"scripts":{"test":"unsafe"}}}');
-  expect((await detectProjectVerification(source))?.checks).toEqual([]);
+  expect(await detectProjectVerification(source)).toBeNull();
+  await writeFile(join(source, "pytest.ini"), "[pytest]");
+  expect((await detectProjectVerification(source))?.environment.runtime).toBe(
+    "python",
+  );
+  await rm(join(source, "pytest.ini"));
   await writeFile(path, "{");
   expect(await detectProjectVerification(source)).toBeNull();
 });
