@@ -243,7 +243,7 @@ test("primes without cache drop or sampling and cleans up after window or memory
   }
 });
 
-test("waits for a viewable window at confirmed outer dimensions and times out if none appears", async () => {
+test("resizes a small restored window to confirmed outer dimensions and times out if none appears", async () => {
   let now = 0;
   const events: string[][] = [];
   const command = async (args: string[]) => {
@@ -254,7 +254,7 @@ test("waits for a viewable window at confirmed outer dimensions and times out if
       case "xprop":
         return "_NET_FRAME_EXTENTS(CARDINAL) = 5, 5, 20, 5\n_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL";
       default:
-        return `Width: ${now >= 40 ? 1270 : 1200}\nHeight: ${now >= 40 ? 775 : 780}\nMap State: ${now ? "IsViewable" : "IsUnMapped"}`;
+        return `Width: ${now >= 40 ? 1270 : 800}\nHeight: ${now >= 40 ? 775 : 550}\nMap State: ${now ? "IsViewable" : "IsUnMapped"}`;
     }
   };
   const runtime = {

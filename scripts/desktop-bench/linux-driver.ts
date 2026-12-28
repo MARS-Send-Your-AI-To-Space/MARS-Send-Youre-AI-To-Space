@@ -158,8 +158,6 @@ export async function waitForX11Window(
       )
         return;
       if (
-        outerWidth >= width * 0.75 &&
-        outerHeight >= height * 0.75 &&
         width > frameWidth &&
         height > frameHeight &&
         runtime.now() >= resizeAfter
