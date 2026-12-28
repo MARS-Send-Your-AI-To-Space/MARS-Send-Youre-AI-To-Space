@@ -621,6 +621,18 @@ test("skips symlinked lockfiles and falls back to non-frozen lockfile detection"
   expect(depProposal?.dependencies.lockfile?.frozenLockfile).toBe(false);
 });
 
+test("unsupported workspace YAML preserves root dependencies", async () => {
+  await writeFile(
+    join(source, "package.json"),
+    '{"dependencies":{"zod":"3.25.76"}}',
+  );
+  await writeFile(join(source, "pnpm-lock.yaml"), "");
+  await writeFile(join(source, "pnpm-workspace.yaml"), "packages: *missing");
+  const proposal = await detectProjectDependencies(source);
+  expect(proposal?.dependencies.count).toBe(1);
+  expect(proposal?.dependencies.lockfile?.name).toBe("pnpm-lock.yaml");
+});
+
 test("stages pnpm members with dependencies when the root has none", async () => {
   await writeFile(
     join(source, "package.json"),

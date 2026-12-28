@@ -523,7 +523,7 @@ export async function detectProjectDependencies(
     if (yaml) {
       try {
         const config: unknown = parseYaml(yaml.toString("utf8"), {
-          maxAliasCount: 0,
+          maxAliasCount: 32,
         });
         const patterns = readWorkspacePatterns({ workspaces: config });
         const excluded = patterns
@@ -549,7 +549,7 @@ export async function detectProjectDependencies(
             }),
           );
       } catch {
-        return undefined;
+        // Unsupported workspace YAML must not discard root dependencies.
       }
     }
   }
