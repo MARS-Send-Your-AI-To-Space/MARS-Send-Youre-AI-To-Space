@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     error::Error,
@@ -7,13 +7,15 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, ExitStatus, Stdio},
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
 const READY_MARKER: &str = "MARS_WORKBENCH_READY";
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const EXTENSION_REPLY: &[u8] = b"MARS_EXTENSIONS ";
+const EXTENSION_EXPIRED: &[u8] = b"MARS_EXTENSION_EXPIRED ";
 
 pub struct WorkbenchSpec {
     pub program: PathBuf,
@@ -98,11 +100,21 @@ enum StartupEvent {
     Init(io::Result<ChildStdin>),
 }
 
-#[derive(Debug)]
 pub struct WorkbenchSupervisor {
     child: Child,
     shutdown_timeout: Duration,
     stopped: bool,
+    replies: Option<mpsc::Receiver<Value>>,
+    expired: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
+}
+
+impl fmt::Debug for WorkbenchSupervisor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkbenchSupervisor")
+            .field("pid", &self.pid())
+            .field("stopped", &self.stopped)
+            .finish()
+    }
 }
 
 impl WorkbenchSupervisor {
@@ -119,6 +131,8 @@ impl WorkbenchSupervisor {
             child,
             shutdown_timeout: spec.shutdown_timeout,
             stopped: false,
+            replies: None,
+            expired: Arc::default(),
         };
         let result = supervisor.wait_until_ready(spec.init, spec.ready_marker, spec.ready_timeout);
         if let Err(error) = result {
@@ -139,11 +153,14 @@ impl WorkbenchSupervisor {
         let stdout = self.child.stdout.take().expect("piped stdout");
         let stderr = self.child.stderr.take().expect("piped stderr");
         let output = send.clone();
+        let (extension_tx, extension_rx) = mpsc::sync_channel(8);
+        self.replies = Some(extension_rx);
+        let expired = Arc::clone(&self.expired);
         thread::Builder::new().spawn(move || {
             let mut stdout = BufReader::new(stdout);
             if matches!(read_ready(&mut stdout, marker.as_bytes()), Ok(true)) {
                 let _ = output.send(StartupEvent::Ready);
-                let _ = io::copy(&mut stdout, &mut io::sink());
+                let _ = read_extension_events(&mut stdout, extension_tx, expired);
             }
         })?;
         thread::Builder::new().spawn(move || {
@@ -189,6 +206,36 @@ impl WorkbenchSupervisor {
         self.child.id()
     }
 
+    pub(crate) fn on_extension_expired(&self, callback: impl Fn() + Send + 'static) {
+        if let Ok(mut expired) = self.expired.lock() {
+            *expired = Some(Box::new(callback));
+        }
+    }
+
+    pub(crate) fn extension(&mut self, request: Value) -> Option<Value> {
+        if !self.is_healthy() {
+            return None;
+        }
+        let token = uuid::Uuid::new_v4().to_string();
+        let stdin = self.child.stdin.as_mut()?;
+        serde_json::to_writer(&mut *stdin, &json!({ "token": token, "request": request })).ok()?;
+        stdin.write_all(b"\n").ok()?;
+        stdin.flush().ok()?;
+        let started = Instant::now();
+        let replies = self.replies.as_ref()?;
+        while let Ok(reply) =
+            replies.recv_timeout(Duration::from_secs(15).saturating_sub(started.elapsed()))
+        {
+            if reply["token"] == token {
+                return reply
+                    .get("status")
+                    .filter(|status| status.is_object())
+                    .cloned();
+            }
+        }
+        None
+    }
+
     pub fn is_healthy(&mut self) -> bool {
         !self.stopped && matches!(self.child.try_wait(), Ok(None))
     }
@@ -224,6 +271,34 @@ impl WorkbenchSupervisor {
         self.child.wait()?;
         self.stopped = true;
         Ok(StopOutcome::ForcedKill)
+    }
+}
+
+fn read_extension_events(
+    stdout: &mut impl BufRead,
+    replies: mpsc::SyncSender<Value>,
+    expired: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
+) -> io::Result<()> {
+    const LIMIT: u64 = 64 * 1024;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if stdout.take(LIMIT).read_until(b'\n', &mut line)? == 0 {
+            return Ok(());
+        }
+        if !line.ends_with(b"\n") && line.len() == LIMIT as usize {
+            stdout.skip_until(b'\n')?;
+        } else if let Some(data) = line.strip_prefix(EXTENSION_REPLY) {
+            if let Ok(reply) = serde_json::from_slice::<Value>(data) {
+                let _ = replies.try_send(reply);
+            }
+        } else if line.starts_with(EXTENSION_EXPIRED) {
+            if let Ok(callback) = expired.lock() {
+                if let Some(callback) = callback.as_ref() {
+                    callback();
+                }
+            }
+        }
     }
 }
 
