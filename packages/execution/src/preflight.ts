@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { ModelConfig } from "@mars/contracts";
 import type { ModelProviderRegistry } from "@mars/providers";
 import { VERSION } from "@oh-my-pi/pi-utils/dirs";
@@ -84,9 +85,18 @@ export function createExecutionRuntimeLoader<T>(load: () => Promise<T>) {
   };
 }
 
-export const loadExecutionRuntime = createExecutionRuntimeLoader(
-  () => import("./runtime"),
-);
+export const loadExecutionRuntime = createExecutionRuntimeLoader(async () => {
+  try {
+    return await import("./runtime");
+  } catch (cause) {
+    // Bun caches failed module evaluations independently of the pending promise.
+    if (typeof Bun !== "undefined") {
+      const path = join(import.meta.dir, "runtime.ts");
+      delete require.cache[path];
+    }
+    throw cause;
+  }
+});
 
 export async function openRuntimeSession(options: RuntimeSessionOptions) {
   return (await loadExecutionRuntime()).openRuntimeSession(options);

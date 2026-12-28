@@ -24,3 +24,31 @@ test("lazy execution load reports a contextual failure and retries", async () =>
   expect(load()).toBe(retry);
   expect(attempts).toBe(2);
 });
+
+test("a failed Bun module evaluation does not poison later task starts", () => {
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "--no-env-file",
+      "-e",
+      `
+      Bun.plugin({
+        name: "fail-first-runtime",
+        setup(build) {
+          build.onLoad({ filter: /execution[\\\\/]src[\\\\/]runtime\\.ts$/ }, () => ({
+            loader: "js",
+            contents: 'if (!globalThis.ready) throw Error("not ready"); export const loaded = true;',
+          }));
+        },
+      });
+      const { loadExecutionRuntime } = await import("./preflight.ts");
+      const failure = await loadExecutionRuntime().catch(error => error.name);
+      if (failure !== "ExecutionRuntimeLoadError") throw Error("expected failure");
+      globalThis.ready = true;
+      if (!(await loadExecutionRuntime()).loaded) throw Error("retry failed");
+    `,
+    ],
+    { cwd: import.meta.dir, stderr: "pipe" },
+  );
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+});
