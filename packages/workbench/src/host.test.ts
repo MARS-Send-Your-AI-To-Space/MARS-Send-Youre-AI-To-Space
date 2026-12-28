@@ -8146,6 +8146,7 @@ test("export returns the exact verified patch bytes and refuses a moved revision
 test.each([
   "jest.config.ts",
   "next.config.js",
+  "packages/web/next.config.js",
   ".eslintrc.json",
   "answer.test.ts",
   "src/foo_spec.js",
@@ -8171,6 +8172,11 @@ test.each([
 test("new tasks freeze and run the latest operator command", async () => {
   const { f, definition, host, runs } = await hostCheckFixture();
   f.diffFiles = [
+    {
+      path: "src/database/database.config.ts",
+      status: "modified",
+      patch: "-1\n+2\n",
+    },
     { path: "src/main/cloud-config.ts", status: "modified", patch: "-1\n+2\n" },
   ];
   let current = { ...definition, protect_test_inputs: true as const };
