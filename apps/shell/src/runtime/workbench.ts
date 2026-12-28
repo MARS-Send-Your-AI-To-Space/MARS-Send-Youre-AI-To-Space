@@ -126,31 +126,34 @@ function desktopRegistry(
       Boolean(providerKeys?.[provider.apiKeyEnv]) &&
       !baseRegistry.getProvider(provider.id),
   );
-  // Namespace desktop endpoints so names like Ollama cannot shadow built-ins.
+  // Host models may reference the settings provider by its original ID.
+  // Only namespace opted-in endpoints that collide (e.g. built-in Ollama).
   const custom = (customProviders ?? [])
-    .map((provider) => ({ ...provider, id: `custom:${provider.id}` }))
-    .filter(
-      (provider) =>
-        !baseRegistry.getProvider(provider.id) &&
-        !baseRegistry.getModel(`${provider.id}/${provider.defaultModel}`),
-    );
+    .map((provider) =>
+      provider.freeAgent && baseRegistry.getProvider(provider.id)
+        ? { ...provider, id: `custom:${provider.id}` }
+        : provider,
+    )
+    .filter((provider) => !baseRegistry.getProvider(provider.id));
   if (!custom.length && !configuredDesktopProviders.length) return baseRegistry;
-  const models = custom.map((provider) => ({
-    id: `${provider.id}/${provider.defaultModel}`,
-    providerId: provider.id,
-    model: provider.defaultModel,
-    capabilities: {
-      tools: provider.freeAgent === true,
-      vision: false,
-      contextWindow: 128_000,
-    },
-    pricing: {
-      free:
-        provider.freeAgent === true &&
-        custom.filter((other) => other.apiKeyEnv === provider.apiKeyEnv)
-          .length === 1,
-    },
-  }));
+  const models = custom
+    .map((provider) => ({
+      id: `${provider.id}/${provider.defaultModel}`,
+      providerId: provider.id,
+      model: provider.defaultModel,
+      capabilities: {
+        tools: provider.freeAgent === true,
+        vision: false,
+        contextWindow: 128_000,
+      },
+      pricing: {
+        free:
+          provider.freeAgent === true &&
+          custom.filter((other) => other.apiKeyEnv === provider.apiKeyEnv)
+            .length === 1,
+      },
+    }))
+    .filter((model) => !baseRegistry.getModel(model.id));
   return baseRegistry.extend({
     providers: [
       ...configuredDesktopProviders,

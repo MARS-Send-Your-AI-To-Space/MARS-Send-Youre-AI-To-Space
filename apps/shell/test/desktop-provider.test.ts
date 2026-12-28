@@ -149,7 +149,7 @@ for (const freeAgent of [false, true]) {
     async () => {
       const directory = await mkdtemp(join(tmpdir(), "mars-desktop-provider-"));
       const { server, requests } = loopbackModel(freeAgent);
-      const modelId = freeAgent ? "custom:fixture/reader" : "fixture/reader";
+      const modelId = "fixture/reader";
       try {
         const source = join(directory, "project");
         await mkdir(source);
@@ -202,7 +202,7 @@ for (const freeAgent of [false, true]) {
           const initial = await connect();
           const catalog = await initial.call("models.list", {});
           expect(
-            catalog.models.find((m) => m.model_id === "custom:fixture/reader"),
+            catalog.models.find((m) => m.model_id === modelId),
           ).toMatchObject({
             tier: "local",
             eligible: freeAgent,
@@ -219,9 +219,8 @@ for (const freeAgent of [false, true]) {
               join(home, "models.json"),
               JSON.stringify({
                 version: 1,
-                providers: [
-                  { ...provider, apiKeyEnv: "MARS_PROVIDER_FIXTURE_API_KEY" },
-                ],
+                // The host route relies on the provider from Model Settings.
+                providers: [],
                 models: [
                   {
                     id: modelId,
