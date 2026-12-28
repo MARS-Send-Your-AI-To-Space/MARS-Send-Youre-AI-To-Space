@@ -539,7 +539,13 @@ impl Publication {
                 .stage
                 .path()
                 .join(format!("backup-{}", self.next.len()));
-            fs::hard_link(&target, &path).map_err(|_| MigrationError::DestinationUnavailable)?;
+            let backup_file = || -> io::Result<()> {
+                let mut original = fs::File::open(&target)?;
+                let mut copy = private_file(&path)?;
+                io::copy(&mut original, &mut copy)?;
+                copy.sync_all()
+            };
+            backup_file().map_err(|_| MigrationError::DestinationUnavailable)?;
             backup = Some(path);
         }
         self.next.push(Replacement {
