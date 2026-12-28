@@ -318,6 +318,8 @@ pub(crate) fn import_provider(
         kind,
         base_url,
         default_model,
+        // Importing chat preferences does not authorize sending Agent tasks.
+        free_agent_context_window: None,
         env_var,
     })
 }
