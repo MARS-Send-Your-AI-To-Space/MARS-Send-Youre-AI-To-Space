@@ -205,6 +205,9 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
         record_setup(window, "setup-provider-error");
         return unavailable("The provider did not reply. Your draft has been kept.");
     };
+    if result["sensitive"] == true {
+        return unavailable("Remove credentials or private file paths before sending.");
+    }
     if result["invalid"] == true {
         return unavailable("This action is not available for this card.");
     }

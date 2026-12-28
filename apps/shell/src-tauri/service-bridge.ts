@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadConnectionFile } from "@mars/contracts/connection-file";
 import { createProviderAdapter } from "@mars/providers";
 import { findComponent } from "../src/gen-ui/parser";
+import { redactChatText } from "../src/gen-ui/redaction";
 import { acceptsAction } from "../src/gen-ui/registry";
 import { buildGenUISystemPrompt } from "../src/gen-ui/systemPrompt";
 import { actionText } from "../src/gen-ui/useGenUIActions";
@@ -74,6 +75,7 @@ async function complete() {
     ) > 120_000
   )
     return { contextLimit: true };
+  if (redactChatText(text) !== text) return { sensitive: true };
   const target = request.provider;
   const adapter = createProviderAdapter(
     {
@@ -96,7 +98,10 @@ async function complete() {
           role: "system",
           content: `You are a coding assistant in a conversation, not an execution session. You cannot access files or run commands.\n${buildGenUISystemPrompt()}`,
         },
-        ...chat.messages.map(({ role, content }) => ({ role, content })),
+        ...chat.messages.map(({ role, content }) => ({
+          role,
+          content: redactChatText(content),
+        })),
         { role: "user", content: text },
       ],
       maxTokens: 4096,
@@ -113,7 +118,7 @@ async function complete() {
       reply += event.text.slice(0, 32_000 - reply.length);
     if (reply.length >= 32_000) break;
   }
-  return { text, reply };
+  return { text, reply: redactChatText(reply).slice(0, 32_000) };
 }
 
 async function call() {
