@@ -2628,11 +2628,17 @@ pre {
   margin: 0 auto;
   padding: clamp(20px, 4vw, 48px);
 }
+.sample-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
 .sample-sheet .eyebrow {
   font: 10px / 1.5 var(--mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #c1a892;
+  color: var(--muted);
 }
 .sample-sheet h1 {
   margin: 8px 0;
@@ -2676,9 +2682,6 @@ pre {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-.sample-actions .start-task {
-  margin: 0;
 }
 .intro-slot {
   display: grid;

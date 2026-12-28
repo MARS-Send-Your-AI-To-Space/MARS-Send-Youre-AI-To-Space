@@ -32,7 +32,7 @@ export function renderSample(
       doc,
       "button",
       {
-        class: primary ? "primary-btn" : "start-task",
+        class: primary ? "button primary" : "button",
         type: "button",
         "data-focus-key": key,
       },
@@ -61,27 +61,19 @@ export function renderSample(
     },
     h(
       doc,
-      "header",
-      { class: "workspace-toolbar" },
-      h(
-        doc,
-        "div",
-        { class: "breadcrumb" },
-        "Task",
-        h(doc, "span", {}, "/"),
-        h(doc, "strong", {}, "Recorded sample"),
-      ),
-      h(doc, "span", { class: "mode-badge" }, "Read only"),
-    ),
-    h(
-      doc,
       "article",
       { class: "sample-sheet" },
       h(
         doc,
-        "p",
-        { class: "eyebrow" },
-        "RECORDED SAMPLE  /  " + recorded_at.slice(0, 10),
+        "header",
+        { class: "sample-meta" },
+        h(
+          doc,
+          "span",
+          { class: "eyebrow" },
+          "Recorded sample / " + recorded_at.slice(0, 10),
+        ),
+        h(doc, "span", { class: "subtle-badge" }, "Read only"),
       ),
       h(
         doc,
