@@ -54,8 +54,18 @@ pub fn run() {
                     io::Error::new(io::ErrorKind::NotFound, "Main window is not configured")
                 })?;
             let dev_url = app.config().build.dev_url.clone();
-            WebviewWindowBuilder::from_config(app, main)?
-                .data_directory(webview_data)
+            let window = WebviewWindowBuilder::from_config(app, main)?;
+            #[cfg(not(target_os = "macos"))]
+            let window = window.data_directory(webview_data);
+            #[cfg(target_os = "macos")]
+            let window = if objc2::available!(macos = 14.0) {
+                use sha2::{Digest, Sha256};
+                let hash = Sha256::digest(webview_data.as_os_str().as_encoded_bytes());
+                window.profile_identifier(hash[..16].try_into().unwrap())
+            } else {
+                window.incognito(true)
+            };
+            window
                 .devtools(false)
                 .on_navigation(move |url| allowed_navigation(url, dev_url.as_ref()))
                 .on_new_window(|_, _| NewWindowResponse::Deny)
