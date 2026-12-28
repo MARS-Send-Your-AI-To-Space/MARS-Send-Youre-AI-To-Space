@@ -19,6 +19,25 @@ use tauri::{
 
 pub(crate) const ADAPTER: &str = include_str!("../desktop-adapter.js");
 
+pub(crate) fn secondary_window<'a>(
+    app: &'a tauri::AppHandle,
+    kind: WindowKind,
+    directory: std::path::PathBuf,
+) -> WebviewWindowBuilder<'a, Wry, tauri::AppHandle> {
+    let builder = WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.page().into()))
+        .devtools(false)
+        .on_navigation(move |url| kind.allows_url(url))
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    #[cfg(not(target_os = "macos"))]
+    return builder.data_directory(directory);
+    #[cfg(target_os = "macos")]
+    {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(directory.as_os_str().as_encoded_bytes());
+        builder.profile_identifier(hash[..16].try_into().unwrap())
+    }
+}
+
 pub(crate) fn prepare_intro(root: &Path) {
     let is_new = fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_none());
     if is_new {
@@ -73,15 +92,11 @@ pub(crate) fn open_settings(primary: &WebviewWindow) -> tauri::Result<()> {
         .state::<DesktopHost>()
         .profile
         .private_subdir(Path::new("settings-webview"))?;
-    WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.page().into()))
+    secondary_window(app, kind, directory)
         .title("MARS Model Settings")
         .inner_size(760.0, 640.0)
         .parent(primary)?
-        .data_directory(directory)
-        .devtools(false)
         .initialization_script(ADAPTER)
-        .on_navigation(move |url| kind.allows_url(url))
-        .on_new_window(|_, _| NewWindowResponse::Deny)
         .build()?;
     Ok(())
 }

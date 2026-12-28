@@ -2,7 +2,7 @@ use crate::{
     authority::WindowKind,
     commands::{payload, permits, run_service, Busy, DesktopHost},
     profile::TauriProfilePaths,
-    windows::ADAPTER,
+    windows::{secondary_window, ADAPTER},
 };
 use serde_json::{json, Value};
 use std::{
@@ -12,10 +12,7 @@ use std::{
         mpsc, Mutex,
     },
 };
-use tauri::{
-    ipc::Request, webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{ipc::Request, Manager, WebviewWindow, WindowEvent};
 
 pub(crate) struct AccountState {
     startup: AtomicBool,
@@ -84,15 +81,10 @@ pub(crate) fn open_login(
         (ADAPTER.to_owned(), None)
     };
     let build = (|| {
-        let builder =
-            WebviewWindowBuilder::new(app, kind.label(), WebviewUrl::App(kind.page().into()))
-                .title("MARS · Local account")
-                .inner_size(470.0, 650.0)
-                .data_directory(directory)
-                .devtools(false)
-                .initialization_script(script)
-                .on_navigation(move |url| kind.allows_url(url))
-                .on_new_window(|_, _| NewWindowResponse::Deny);
+        let builder = secondary_window(app, kind, directory)
+            .title("MARS · Local account")
+            .inner_size(470.0, 650.0)
+            .initialization_script(script);
         let builder = if let Some(parent) = parent {
             builder.parent(parent)?
         } else {
