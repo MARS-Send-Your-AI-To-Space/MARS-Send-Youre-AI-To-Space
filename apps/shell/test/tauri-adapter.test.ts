@@ -40,6 +40,7 @@ function webview(pathname = "/index.html", platform = "Linux") {
         }
         if (command === "plugin:event|unlisten") return;
         calls.push([command, args]);
+        if (reply instanceof Error) throw reply.message;
         return reply;
       },
     },
@@ -69,6 +70,47 @@ function webview(pathname = "/index.html", platform = "Linux") {
     },
   };
 }
+
+test("Electron import is primary-only and validates both native replies and failures", async () => {
+  for (const path of ["/account.html", "/settings.html"]) {
+    expect(webview(path).window.marsElectronImport).toBeUndefined();
+  }
+  const { window, calls, respond } = webview();
+  const api = window.marsElectronImport;
+  if (!api) throw new Error("Expected the primary import bridge");
+  const uiPreferences = {
+    appearance: "mars" as const,
+    mods: ["compact" as const],
+  };
+  respond({ state: "ready", uiPreferences });
+  expect((await api.status()).state).toBe("ready");
+  respond({
+    chatsImported: 1,
+    masksImported: 0,
+    forksImported: 0,
+    layoutImported: true,
+    modelSettingsImported: false,
+    uiPreferences,
+  });
+  expect((await api.importProfile()).uiPreferences).toEqual(uiPreferences);
+  expect(calls).toEqual([
+    ["profile_electron_import_status", { request: {} }],
+    ["profile_import_electron", { request: {} }],
+  ]);
+  respond({
+    state: "ready",
+    uiPreferences: { ...uiPreferences, token: "unexpected" },
+  });
+  await expect(api.status()).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+  respond(new Error("electronRunning"));
+  await expect(api.importProfile()).rejects.toBe("electronRunning");
+  respond(new Error("unknown error"));
+  await expect(api.importProfile()).rejects.toMatchObject({
+    code: "unavailable",
+  });
+});
 
 test("Tauri exposes only the window's contract, preserves cloud null and scopes the menu", async () => {
   const { window, calls } = webview();
@@ -205,3 +247,46 @@ test("Stop targets only the active turn and validates the cancel acknowledgement
   expect(await result).toEqual(stopped);
   expect(await assistant.cancel?.(turnId)).toBe(false);
 });
+
+test("the import service verifies the selected Electron account without modifying its registry", async () => {
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { basename, join } = await import("node:path");
+  const { openAccounts } = await import("../src/main/accounts");
+  const root = await mkdtemp(join(tmpdir(), "mars-import-"));
+  try {
+    const store = await openAccounts(root);
+    const password = "an example passphrase";
+    await store.submit({ action: "create", name: "Ada", password });
+    const second = await store.submit({
+      action: "create",
+      name: "Grace",
+      password,
+    });
+    if (typeof second === "string") throw new Error(second);
+    const registry = join(root, "desktop-accounts.json");
+    const before = await readFile(registry);
+    const verify = async (name: string, secret: string) => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "../src-tauri/service-bridge.ts"),
+          "electron-import-login",
+        ],
+        {
+          stdin: new Blob([JSON.stringify({ root, name, password: secret })]),
+          stdout: "pipe",
+        },
+      );
+      return new Response(child.stdout).json();
+    };
+    expect(await verify("Ada", "incorrect password")).toBeNull();
+    expect(await verify("Ada", password)).toEqual({ account: "" });
+    expect(await verify("Grace", password)).toEqual({
+      account: basename(second.directory),
+    });
+    expect(await readFile(registry)).toEqual(before);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20000);

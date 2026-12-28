@@ -11,6 +11,7 @@ import type {
   PilotDiagnosticsRequest,
   PilotDiagnosticsState,
 } from "./pilot-diagnostics";
+import type { ElectronImportApi } from "./tauri-replies";
 import type { TeamChatBridgeApi } from "./team-chat";
 import type { WelcomeApi } from "./welcome";
 
@@ -47,6 +48,7 @@ export interface DesktopHostBaseApis {
 }
 
 export interface DesktopHostManagedApis {
+  readonly electronImport?: ElectronImportApi;
   readonly welcome: WelcomeApi;
   readonly menu: {
     act(action: MenuAction): Promise<void>;
