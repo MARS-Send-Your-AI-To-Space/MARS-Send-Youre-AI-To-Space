@@ -760,7 +760,9 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       );
       if (!question) throw new Error("Missing answer-only fixture");
       question.request = "Which planet is known as the Red Planet?";
-      const answer = Buffer.from("Mars <strong>is</strong> the Red Planet.");
+      const answer = Buffer.from(
+        "    Mars <strong>is</strong>\n    the Red Planet.\n",
+      );
       question.artifacts.push({
         artifact_id: "answer-only",
         sha256: sha256Hex(answer),

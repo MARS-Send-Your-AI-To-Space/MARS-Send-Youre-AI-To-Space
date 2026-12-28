@@ -871,9 +871,8 @@ export function createDesktopUI(host: DesktopHost) {
     const bytes = Uint8Array.from(atob(data.result.data_base64), (c) =>
       c.charCodeAt(0),
     );
-    return (
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim() || null
-    );
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return text.trim() ? text : null;
   }
   async function loadDetails() {
     const t = task();
