@@ -762,7 +762,7 @@ export function createDesktopUI(host: DesktopHost) {
             include_combine: true,
             include_git_attribution: true,
           }).then(async (result) => {
-            if (result.ok) return result;
+            if (result.ok || result.error.kind !== "protocol") return result;
             const combine = await bridge["workbench.describe"]({
               include_paid_models: true,
               include_git_handoff: true,
@@ -2955,7 +2955,14 @@ export function createDesktopUI(host: DesktopHost) {
   async function gitHandoff(action: ParamsFor<"tasks.gitHandoff">["action"]) {
     const patch = currentReview()?.handoff;
     const handoff = host.marsWorkbench?.["tasks.gitHandoff"];
-    if (!patch || busy || !description?.capabilities.git_handoff || !handoff)
+    if (
+      !patch ||
+      busy ||
+      !description?.capabilities.git_handoff ||
+      !handoff ||
+      (!description.capabilities.git_attribution &&
+        data.gitAttribution === "mars_only")
+    )
       return;
     const generation = workspaceGeneration;
     busy = true;

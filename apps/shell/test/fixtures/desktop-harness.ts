@@ -230,7 +230,7 @@ const bridge = {
           execute: true,
           checkpoint: false,
           git_handoff: true,
-          git_attribution: true,
+          git_attribution: params.include_git_attribution,
           combine: params.include_combine,
         },
         checks: [{ id: "docs-test", label: "Documentation tests" }],
