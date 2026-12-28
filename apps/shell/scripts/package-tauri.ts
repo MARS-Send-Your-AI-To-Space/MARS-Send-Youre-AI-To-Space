@@ -40,6 +40,8 @@ export function bundleConfig(platform: NodeJS.Platform, payload?: string) {
     };
   if (!payload) throw new Error("Windows bundles need a workbench payload.");
   return {
+    // Electron owns the MARS uninstall entry and Start menu shortcut.
+    productName: "MARS Rust",
     bundle: {
       ...bundle,
       // The app looks for the workbench beside its executable.

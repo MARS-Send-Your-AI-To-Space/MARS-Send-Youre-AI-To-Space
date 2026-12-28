@@ -109,7 +109,9 @@ test("the Windows payload rejects a link the installer would not recreate", () =
 
 test("Windows installers place the workbench where the executable looks for it", async () => {
   const payload = join(tauri, "target", "tauri-windows-payload", "workbench");
-  const { bundle } = bundleConfig("win32", payload);
+  const config = bundleConfig("win32", payload);
+  expect(config.productName).toBe("MARS Rust");
+  const { bundle } = config;
   expect(bundle).toMatchObject({
     resources: {
       "target/tauri-windows-payload/workbench/": "workbench/",
