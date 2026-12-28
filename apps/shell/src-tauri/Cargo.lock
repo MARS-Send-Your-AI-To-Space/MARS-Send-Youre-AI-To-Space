@@ -1665,6 +1665,7 @@ dependencies = [
 name = "mars-shell-tauri"
 version = "0.0.5"
 dependencies = [
+ "dunce",
  "objc2",
  "serde",
  "serde_json",

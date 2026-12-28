@@ -28,19 +28,7 @@ pub fn run() {
             let webview_data = profile.private_subdir(Path::new("webview"))?;
             let source = profile.private_subdir(Path::new("demo-project"))?;
             let state = profile.workbench_dir()?;
-            let resources = std::env::current_exe()?.with_file_name("workbench");
-            let resources = if cfg!(all(debug_assertions, not(feature = "custom-protocol")))
-                && !resources
-                    .join("apps/shell/src/runtime/workbench.ts")
-                    .is_file()
-            {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../..")
-                    .canonicalize()?
-            } else {
-                resources
-            };
-            let mut spec = WorkbenchSpec::bun(resources);
+            let mut spec = WorkbenchSpec::bun(workbench_resources()?);
             spec.init = Some(serde_json::to_value(WorkbenchInit { source, state })?);
             let workbench = WorkbenchSupervisor::start(spec)?;
 
@@ -136,4 +124,21 @@ fn only_the_configured_loopback_origin_is_allowed_in_development() {
     assert!(!allowed("http://127.0.0.1:1431"));
     assert!(!allowed("https://example.org"));
     assert!(!allowed_navigation(&dev, None));
+}
+
+fn workbench_resources() -> io::Result<PathBuf> {
+    let resources = std::env::current_exe()?.with_file_name("workbench");
+    Ok(
+        if cfg!(all(debug_assertions, not(feature = "custom-protocol")))
+            && !resources
+                .join("apps/shell/src/runtime/workbench.ts")
+                .is_file()
+        {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../..")
+                .canonicalize()?
+        } else {
+            resources
+        },
+    )
 }

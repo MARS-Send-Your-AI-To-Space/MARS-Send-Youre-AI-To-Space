@@ -1,8 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::{
-    env,
-    fs::{self, DirBuilder},
-    io,
+    env, fs, io,
     path::{Component, Path, PathBuf},
 };
 
@@ -98,14 +96,37 @@ impl TauriProfilePaths {
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
+    #[cfg(not(windows))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(not(windows))]
     builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
+    #[cfg(not(windows))]
     builder.create(path)?;
+    #[cfg(windows)]
+    {
+        use std::{os::windows::process::CommandExt, process::Command};
+        let spec = crate::workbench::WorkbenchSpec::bun(crate::workbench_resources()?);
+        let status = Command::new(spec.program)
+            .current_dir(spec.cwd)
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .args(["--no-env-file", "-e", r#"
+                import { ensurePrivateStateDirectory } from "./packages/contracts/src/private-state.ts";
+                if (!await ensurePrivateStateDirectory(process.argv.at(-1))) process.exit(1);
+            "#, "--"])
+            .arg(dunce::simplified(path))
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot secure Windows profile directory",
+            ));
+        }
+    }
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || fs::canonicalize(path)? != path {
         return Err(io::Error::new(
