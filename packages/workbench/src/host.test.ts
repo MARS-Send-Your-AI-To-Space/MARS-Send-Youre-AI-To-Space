@@ -8147,6 +8147,7 @@ test.each([
   "jest.config.ts",
   "next.config.js",
   "packages/web/next.config.js",
+  "packages/web/custom.config.ts",
   ".eslintrc.json",
   "answer.test.ts",
   "src/foo_spec.js",
@@ -8172,11 +8173,6 @@ test.each([
 test("new tasks freeze and run the latest operator command", async () => {
   const { f, definition, host, runs } = await hostCheckFixture();
   f.diffFiles = [
-    {
-      path: "src/database/database.config.ts",
-      status: "modified",
-      patch: "-1\n+2\n",
-    },
     { path: "src/main/cloud-config.ts", status: "modified", patch: "-1\n+2\n" },
   ];
   let current = { ...definition, protect_test_inputs: true as const };

@@ -556,10 +556,13 @@ export async function createDesktop(
         ? `Checks run in Docker, offline. MARS can install ${depProposal.dependencies.count} declared package${depProposal.dependencies.count === 1 ? "" : "s"} into an isolated read-only mount after sandbox setup.`
         : "Checks run in Docker, offline, without dependencies installed by MARS.";
       for (const { definition } of proposal.checks) {
+        const ownershipNote = definition.protect_test_inputs
+          ? "Detected checks reject edits to tests, scripts and configuration (including *.config.* at any depth). Import a custom host check instead if these are application files. "
+          : "";
         const answer = await dialog.showMessageBox(window, {
           type: "question",
           message: `Use “${definition.label}” as a host check?`,
-          detail: `${project}\n\nCommand: ${JSON.stringify(definition.argv)}\n\nApprove only if you trust this check and its protected files. Make sure the command doesn’t rely on candidate-controlled tests or configuration. ${dependencyNote}`,
+          detail: `${project}\n\nCommand: ${JSON.stringify(definition.argv)}\n\n${ownershipNote}Approve only if you trust this check and its protected files. Make sure the command doesn’t rely on candidate-controlled tests or configuration. ${dependencyNote}`,
           buttons: ["Cancel Setup", "Skip", "Use Check"],
           defaultId: 0,
           cancelId: 0,

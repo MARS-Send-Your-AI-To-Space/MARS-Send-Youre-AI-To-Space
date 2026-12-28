@@ -268,11 +268,8 @@ function testInput(path: string): boolean {
       ),
     ) ||
     /(?:^|[._-])(?:test|spec|tests|specs|conftest)(?:[._-]|$)/.test(file) ||
-    (file.includes(".config.") &&
-      (!parts.length ||
-        /^(?:jest|vitest|vite|playwright|cypress|eslint|babel|webpack|next|rollup|nuxt|astro|svelte|tailwind|postcss|prettier|tsup|wdio|karma)\.config\./.test(
-          file,
-        ))) ||
+    // Runner names are open-ended. Use an imported check for narrower ownership.
+    file.includes(".config.") ||
     /^(?:\.[\w-]+rc(?:\..*)?|package\.json|bunfig\.toml|[tj]sconfig.*\.json|pytest\.ini|pyproject\.toml|setup\.cfg|\.env(?:\..*)?)$/.test(
       file,
     )
