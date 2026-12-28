@@ -121,19 +121,27 @@ fn history_preserves_immutable_prefix_redacts_and_forks() {
     );
     history.commit_turn(chat.clone(), 2, &known).unwrap();
     let mut divergent = chat.clone();
+    let mut forks = Vec::new();
     divergent.messages[2] = message("offline");
     assert_eq!(
         history
-            .merge_cloud(vec![divergent.clone()], &known)
+            .merge_cloud_with_forks(vec![divergent.clone()], &known, &mut forks)
             .unwrap()
             .len(),
         2
     );
     assert_eq!(
-        history.merge_cloud(vec![divergent], &known).unwrap().len(),
+        history
+            .merge_cloud_with_forks(vec![divergent], &known, &mut forks)
+            .unwrap()
+            .len(),
         2
     );
     let sessions = history.list(&known).unwrap();
+    assert_eq!(
+        forks,
+        vec![serde_json::json!({"from":chat.id,"to":sessions[0].chat.id})]
+    );
     assert_eq!(sessions[0].forked_from.as_deref(), Some(chat.id.as_str()));
     assert_eq!(sessions[0].chat.messages[2], message("next"));
     assert_eq!(sessions[1].chat.messages[2], message("offline"));

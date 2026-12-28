@@ -256,6 +256,16 @@ impl<'a> History<'a> {
         incoming: Vec<Chat>,
         known: &[String],
     ) -> Result<Vec<Chat>, HistoryError> {
+        self.merge_cloud_with_forks(incoming, known, &mut Vec::new())
+    }
+
+    pub fn merge_cloud_with_forks(
+        &self,
+        incoming: Vec<Chat>,
+        known: &[String],
+        forks: &mut Vec<Value>,
+    ) -> Result<Vec<Chat>, HistoryError> {
+        let mut moved = Vec::new();
         if incoming.len() > CLOUD_LIMIT {
             return Err(HistoryError::Invalid);
         }
@@ -284,6 +294,7 @@ impl<'a> History<'a> {
                     let mut copy = prior.chat.clone();
                     copy.id = Uuid::new_v4().to_string();
                     put(&tx, &copy)?;
+                    moved.push(serde_json::json!({"from": prior.chat.id, "to": copy.id}));
                     tx.execute(
                         "INSERT INTO chat_forks VALUES (?1, ?2)",
                         params![copy.id, prior.chat.id],
@@ -306,6 +317,7 @@ impl<'a> History<'a> {
             .map(|session| session.chat)
             .collect();
         tx.commit()?;
+        forks.extend(moved);
         Ok(merged)
     }
 }

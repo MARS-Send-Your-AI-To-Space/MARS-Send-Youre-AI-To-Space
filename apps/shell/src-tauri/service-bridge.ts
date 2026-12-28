@@ -321,9 +321,7 @@ async function call() {
       .filter((t) => t.created_by_kind !== "bot" && !t.provenance)
       .map((t) => ({
         id: createHash("sha256").update(t.task_id).digest("hex"),
-        title: Array.from(redactChatText(t.title ?? t.request))
-          .slice(0, 100)
-          .join(""),
+        title: t.title == null ? undefined : redactChatText(t.title),
         request: redactChatText(t.request),
         status: t.status,
         revision: t.revision,
