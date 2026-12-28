@@ -112,6 +112,22 @@ struct WindowSize {
     height: u32,
 }
 
+impl Layout {
+    fn valid(&self) -> bool {
+        self.schema_version == 1
+            && (60..=8192).contains(&self.window.width)
+            && (60..=8192).contains(&self.window.height)
+    }
+}
+
+pub(crate) fn imported_size(root: &Path) -> Option<(f64, f64)> {
+    let layout = read_json::<Layout>(&root.join("layout.json")).ok()??;
+    layout.valid().then_some((
+        layout.window.width.max(960).into(),
+        layout.window.height.max(640).into(),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ModelSelection {
@@ -704,10 +720,7 @@ fn stage_settings(
         && checked_dir(&source.shell).map_err(|_| MigrationError::InvalidElectronProfile)?
     {
         if let Some(value) = source_json::<Layout>(&source.shell.join("layout.json"))? {
-            if value.schema_version != 1
-                || !(60..=8192).contains(&value.window.width)
-                || !(60..=8192).contains(&value.window.height)
-            {
+            if !value.valid() {
                 return Err(MigrationError::InvalidElectronProfile);
             }
             let staged = pending.stage.path().join("layout.json");

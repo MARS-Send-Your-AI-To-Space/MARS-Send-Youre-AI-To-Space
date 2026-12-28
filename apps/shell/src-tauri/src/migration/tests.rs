@@ -203,6 +203,7 @@ fn imports_history_and_allowlisted_preferences_without_touching_electron_or_carr
         })
     );
     let root = fixture.profile.root();
+    assert_eq!(imported_size(root), Some((1360., 850.)));
     let entries = fs::read_dir(root)
         .unwrap()
         .map(|e| e.unwrap().file_name())

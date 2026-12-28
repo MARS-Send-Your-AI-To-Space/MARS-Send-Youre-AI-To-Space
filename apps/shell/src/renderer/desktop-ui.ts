@@ -101,6 +101,7 @@ export type DesktopHost = {
   marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
   marsPilotDiagnostics?: HostContract["pilotDiagnostics"];
+  marsElectronImport?: HostContract["electronImport"];
   localStorage?: Pick<Storage, "getItem" | "setItem">;
   matchMedia?: (query: string) => MediaQueryList;
   addEventListener(
@@ -495,6 +496,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (page === "team" && next !== "team") team.close();
     stash();
     page = next;
+    if (next === "settings") void checkImport();
     // Team follows the current session, not a previous Knowledge selection.
     if (next === "team") clearContext();
     profileOpen = false;
@@ -4477,6 +4479,93 @@ export function createDesktopUI(host: DesktopHost) {
           ),
     );
   }
+  let importReady = false;
+  let importPending = false;
+  let importMessage = "";
+  function importError(error: unknown) {
+    switch (error) {
+      case "electronRunning":
+        return "Quit MARS (Electron), then check again.";
+      case "electronNotFound":
+        return "No Electron profile found on this device.";
+      case "electronNeedsRecovery":
+        return "Open MARS (Electron) and quit it normally to finish saving your chats.";
+      case "invalidElectronProfile":
+        return "MARS couldn’t read the Electron profile. Check the original app before retrying.";
+      case "destinationUnavailable":
+        return "Can’t save to this profile. Check disk space and permissions.";
+      case "rollbackFailed":
+        return "MARS couldn’t restore this profile. Stop and contact support before retrying.";
+      case "forbidden":
+        return "Import is only available in the main MARS window.";
+      default:
+        return "Couldn’t confirm the import status. Check again.";
+    }
+  }
+  async function checkImport() {
+    const api = host.marsElectronImport;
+    if (!api || importPending) return;
+    importPending = true;
+    importReady = false;
+    importMessage = "Checking for an Electron profile…";
+    if (page === "settings") render();
+    try {
+      const { state } = await api.status();
+      importReady = state === "ready";
+      importMessage = importReady
+        ? "Electron profile found."
+        : importError(state === "notFound" ? "electronNotFound" : state);
+    } catch (error) {
+      importMessage = importError(error);
+    } finally {
+      importPending = false;
+      if (!disposed && page === "settings") render();
+    }
+  }
+  async function importElectron() {
+    const api = host.marsElectronImport;
+    if (!api || busy || !importReady || importPending) return;
+    busy = true;
+    importPending = true;
+    importMessage = "Importing from Electron…";
+    render();
+    try {
+      const result = await api.importProfile();
+      if (disposed) return;
+      const { chatsImported, uiPreferences } = result;
+      const summary = [
+        chatsImported === 0
+          ? "No new chats."
+          : `Imported ${chatsImported} new chat${chatsImported === 1 ? "" : "s"}.`,
+      ];
+      if (uiPreferences && !data.electronThemeImported) {
+        data.appearance = uiPreferences.appearance;
+        data.mods = uiPreferences.mods;
+        data.electronThemeImported = true;
+        save();
+        summary.push(
+          storageAvailable
+            ? "Applied appearance."
+            : "Appearance couldn’t be saved.",
+        );
+      }
+      if (result.layoutImported)
+        summary.push("Window size applies on restart.");
+      if (result.modelSettingsImported)
+        summary.push("Imported model settings.");
+      importMessage = summary.join(" ");
+    } catch (error) {
+      importReady = false;
+      importMessage = importError(error);
+    } finally {
+      busy = false;
+      importPending = false;
+      if (!disposed) {
+        render();
+        if (importReady) void refresh();
+      }
+    }
+  }
   function settingsPage() {
     pilotDiagnostics ??= renderPilotDiagnostics(
       shellDoc,
@@ -4493,6 +4582,29 @@ export function createDesktopUI(host: DesktopHost) {
         button("Appearance", () => navigate("customize"), "text-button"),
         button("Profile", () => navigate("profile"), "text-button"),
       ),
+      host.marsElectronImport &&
+        el(
+          "section",
+          { class: "settings-section" },
+          el("h2", {}, "Import from MARS (Electron)"),
+          el(
+            "p",
+            { class: "muted" },
+            "Copy chats, appearance and model settings from this device. The original stays unchanged. Re-enter API keys and sign in again.",
+          ),
+          el(
+            "div",
+            { class: "setting-row" },
+            el("p", { role: "status" }, importMessage),
+            button(
+              importReady ? "Import profile" : "Check again",
+              () => void (importReady ? importElectron() : checkImport()),
+              "button",
+              undefined,
+              importPending || busy,
+            ),
+          ),
+        ),
       el(
         "section",
         { class: "settings-section" },

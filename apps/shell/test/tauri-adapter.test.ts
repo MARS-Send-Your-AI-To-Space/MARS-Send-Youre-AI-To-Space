@@ -40,6 +40,7 @@ function webview(pathname = "/index.html", platform = "Linux") {
         }
         if (command === "plugin:event|unlisten") return;
         calls.push([command, args]);
+        if (reply instanceof Error) throw reply.message;
         return reply;
       },
     },
@@ -69,6 +70,44 @@ function webview(pathname = "/index.html", platform = "Linux") {
     },
   };
 }
+
+test("Electron import is primary-only and validates both native replies and failures", async () => {
+  for (const path of ["/account.html", "/settings.html"]) {
+    expect(webview(path).window.marsElectronImport).toBeUndefined();
+  }
+  const { window, calls, respond } = webview();
+  const api = window.marsElectronImport;
+  if (!api) throw new Error("Expected the primary import bridge");
+  const uiPreferences = { appearance: "mars", mods: ["compact"] };
+  respond({ state: "ready", uiPreferences });
+  expect((await api.status()).state).toBe("ready");
+  respond({
+    chatsImported: 1,
+    masksImported: 0,
+    forksImported: 0,
+    layoutImported: true,
+    modelSettingsImported: false,
+    uiPreferences,
+  });
+  expect((await api.importProfile()).uiPreferences).toEqual(uiPreferences);
+  expect(calls).toEqual([
+    ["profile_electron_import_status", { request: {} }],
+    ["profile_import_electron", { request: {} }],
+  ]);
+  respond({
+    state: "ready",
+    uiPreferences: { ...uiPreferences, token: "unexpected" },
+  });
+  await expect(api.status()).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+  respond(new Error("electronRunning"));
+  await expect(api.importProfile()).rejects.toBe("electronRunning");
+  respond(new Error("unknown error"));
+  await expect(api.importProfile()).rejects.toMatchObject({
+    code: "unavailable",
+  });
+});
 
 test("Tauri exposes only the window's contract, preserves cloud null and scopes the menu", async () => {
   const { window, calls } = webview();

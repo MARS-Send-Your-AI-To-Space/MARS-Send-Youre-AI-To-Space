@@ -99,6 +99,12 @@ pub fn run() {
                 .flatten();
             let dev_url = app.config().build.dev_url.clone();
             let window = WebviewWindowBuilder::from_config(app, main)?;
+            let window =
+                match migration::imported_size(app.state::<commands::DesktopHost>().profile.root())
+                {
+                    Some((width, height)) => window.inner_size(width, height),
+                    None => window,
+                };
             #[cfg(not(target_os = "macos"))]
             let window = window.data_directory(webview_data);
             #[cfg(target_os = "macos")]

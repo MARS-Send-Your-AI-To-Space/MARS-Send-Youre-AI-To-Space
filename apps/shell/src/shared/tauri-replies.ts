@@ -128,7 +128,38 @@ const extensions = {
   install: z.enum(["installed", "cancelled", "unavailable"]),
   remove: z.enum(["removed", "cancelled", "unavailable"]),
 };
+const uiPreferences = object({
+  appearance: z.enum(["light", "dark", "mars", "system"]),
+  mods: z.enum(["compact", "focus", "midnight"]).array().max(3),
+}).nullable();
+const importStatus = object({
+  state: z.enum(["ready", "notFound", "electronRunning"]),
+  uiPreferences,
+});
+const importResult = object({
+  chatsImported: count,
+  forksImported: count,
+  masksImported: count,
+  layoutImported: bool,
+  modelSettingsImported: bool,
+  uiPreferences,
+});
+export interface ElectronImportApi {
+  status(): Promise<z.infer<typeof importStatus>>;
+  importProfile(): Promise<z.infer<typeof importResult>>;
+}
 const primary = {
+  profile_error: z.enum([
+    "forbidden",
+    "electronNotFound",
+    "electronRunning",
+    "electronNeedsRecovery",
+    "invalidElectronProfile",
+    "destinationUnavailable",
+    "rollbackFailed",
+  ]),
+  profile_electron_import_status: importStatus,
+  profile_import_electron: importResult,
   assistant_setup: setup.nullable(),
   cloud_request: object({
     phase: z.enum([

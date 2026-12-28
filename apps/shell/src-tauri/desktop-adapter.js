@@ -7,9 +7,12 @@
     },
   });
   const ipc = window.__TAURI_INTERNALS__;
-  const invoke = (command, payload) =>
+  const invoke = (command, payload, profile = false) =>
     ipc
-      .invoke(command, payload === undefined ? {} : { payload })
+      .invoke(
+        command,
+        profile ? { request: {} } : payload === undefined ? {} : { payload },
+      )
       .then((reply) => {
         const operation =
           typeof payload === "string"
@@ -23,6 +26,8 @@
         };
       })
       .catch((error) => {
+        if (profile && validate?.("profile_error", undefined, error))
+          throw error;
         if (error?.kind === "desktop_host_transport") throw error;
         throw {
           kind: "desktop_host_transport",
@@ -60,6 +65,11 @@
     return;
   }
   if (location.pathname !== "/index.html") return;
+
+  expose("marsElectronImport", {
+    status: () => invoke("profile_electron_import_status", undefined, true),
+    importProfile: () => invoke("profile_import_electron", undefined, true),
+  });
 
   const workbench = [
     "workbench.describe",
