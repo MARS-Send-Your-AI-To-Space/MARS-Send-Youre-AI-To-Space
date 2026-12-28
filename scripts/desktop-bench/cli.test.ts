@@ -183,7 +183,7 @@ test("custom fixture drives actual statistics and invalid/empty fixture fails", 
   }
 });
 
-test("help succeeds and live mode explicitly rejects non-macOS", async () => {
+test("help succeeds and live mode selects the driver by platform", async () => {
   expect(await execute(["--help"])).toMatchObject({
     status: 0,
     stdout: expect.stringContaining("Usage:"),
@@ -199,7 +199,11 @@ test("help succeeds and live mode explicitly rejects non-macOS", async () => {
       ]),
     ).toMatchObject({
       status: 1,
-      stderr: expect.stringContaining("Live runs require macOS"),
+      stderr: expect.stringContaining(
+        process.platform === "linux"
+          ? "Linux app path does not exist:"
+          : "Live runs require macOS",
+      ),
     });
   }
 });

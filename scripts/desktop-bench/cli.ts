@@ -1,19 +1,20 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
+import { measureOnLinux } from "./linux-driver";
 import { measureOnMac, schedule } from "./macos-driver";
 import { makeReport, renderMarkdown } from "./report";
 import type { Options, RunResult } from "./types";
 
 const USAGE = `Usage: bun scripts/desktop-bench/cli.ts [options]
 
-  --electron-app PATH       Packaged Electron .app
-  --tauri-app PATH          Packaged Rust/Tauri .app
-  --cold-runs N             Cold launches per app (default 5; uses sudo -n purge)
+  --electron-app PATH       Packaged Electron .app or Linux executable/directory
+  --tauri-app PATH          Packaged Rust/Tauri .app or Linux executable/directory
+  --cold-runs N             Cold launches per app (default 5; attempts to purge filesystem caches)
   --warm-runs N             Warm launches per app (default 5)
   --output PATH             Output stem for .json and .md (default desktop-bench-results)
-  --window-width N          Target outer window width in points (default 1280)
-  --window-height N         Target outer window height in points (default 800)
+  --window-width N          Target outer window width (default 1280)
+  --window-height N         Target outer window height (default 800)
   --startup-timeout-ms N    Window timeout (default 30000)
   --settle-ms N             Wait before idle memory (default 5000)
   --chat-hook COMMAND       Run the same chat workload through /bin/sh in each run
@@ -21,7 +22,7 @@ const USAGE = `Usage: bun scripts/desktop-bench/cli.ts [options]
   --chat-settle-ms N        Wait after hook/prompt (default 3000 hook; 30000 manual)
   --exclude NAME            Extra executable basename to exclude (repeatable)
   --interleave              Alternate Electron/Tauri blocks between rounds
-  --dry-run                 Use synthetic samples; no macOS commands
+  --dry-run                 Use synthetic samples; no platform commands
   --fixture PATH            With --dry-run, read fixture JSON instead
   --help                    Show this help
 `;
@@ -126,6 +127,8 @@ export function parseOptions(args: readonly string[]): Options {
 const memory = z.object({
   physicalBytes: z.number().int().nonnegative().safe(),
   rssBytes: z.number().int().nonnegative().safe(),
+  pssBytes: z.number().int().nonnegative().safe().optional(),
+  privateBytes: z.number().int().nonnegative().safe().optional(),
 });
 const fixtureSchema = z.object({
   runs: z
@@ -134,6 +137,7 @@ const fixtureSchema = z.object({
         app: z.enum(["electron", "tauri"]),
         phase: z.enum(["cold", "warm"]),
         startupMs: z.number().finite().nonnegative(),
+        cacheDropSucceeded: z.boolean().optional(),
         idle: memory,
         chat: memory,
       }),
@@ -178,7 +182,7 @@ export async function runCli(args: readonly string[]): Promise<void> {
         options,
         { mode: "fixture" },
       )
-    : await measureOnMac(options).then(({ runs, host, bundles }) =>
+    : await measureLive(options).then(({ runs, host, bundles }) =>
         makeReport(runs, options, { mode: "live", host, bundles }),
       );
   const stem = resolve(options.output.replace(/\.(?:json|md)$/iu, ""));
@@ -198,6 +202,14 @@ export async function runCli(args: readonly string[]): Promise<void> {
     writeFile(`${stem}.md`, renderMarkdown(report)),
   ]);
   console.log(`Wrote ${stem}.json and ${stem}.md`);
+}
+
+function measureLive(options: Options) {
+  if (process.platform === "darwin") return measureOnMac(options);
+  if (process.platform === "linux") return measureOnLinux(options);
+  throw new Error(
+    "Live runs require macOS or Linux; use --dry-run on this platform",
+  );
 }
 
 if (import.meta.main) {

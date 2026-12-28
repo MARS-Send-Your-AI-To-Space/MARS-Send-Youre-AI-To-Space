@@ -19,12 +19,17 @@ export function summarize(samples: readonly number[]) {
 }
 
 export const measures = {
-  cold: (run: RunResult) => (run.phase === "cold" ? run.startupMs : undefined),
+  cold: (run: RunResult) =>
+    run.phase === "cold" && run.cacheDropSucceeded !== false
+      ? run.startupMs
+      : undefined,
   warm: (run: RunResult) => (run.phase === "warm" ? run.startupMs : undefined),
   idlePhysical: (run: RunResult) => run.idle.physicalBytes,
   idleRss: (run: RunResult) => run.idle.rssBytes,
+  idlePss: (run: RunResult) => run.idle.pssBytes,
   chatPhysical: (run: RunResult) => run.chat.physicalBytes,
   chatRss: (run: RunResult) => run.chat.rssBytes,
+  chatPss: (run: RunResult) => run.chat.pssBytes,
 };
 
 type Measure = keyof typeof measures;
@@ -42,8 +47,10 @@ function appStats(
     warm: metric("warm"),
     idlePhysical: metric("idlePhysical"),
     idleRss: metric("idleRss"),
+    idlePss: metric("idlePss"),
     chatPhysical: metric("chatPhysical"),
     chatRss: metric("chatRss"),
+    chatPss: metric("chatPss"),
   };
 }
 
@@ -68,7 +75,12 @@ function criterion(electron: Summary, tauri: Summary, threshold: number) {
 export function analyze(runs: readonly RunResult[]) {
   const electron = appStats(runs, "electron");
   const tauri = appStats(runs, "tauri");
-  const cold = criterion(electron.cold, tauri.cold, 0.15);
+  const incomplete = runs.some(
+    (run) => run.phase === "cold" && run.cacheDropSucceeded === false,
+  );
+  const cold = incomplete
+    ? criterion(null, null, 0.15)
+    : criterion(electron.cold, tauri.cold, 0.15);
   const idlePhysical = criterion(
     electron.idlePhysical,
     tauri.idlePhysical,

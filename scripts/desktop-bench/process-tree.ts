@@ -82,7 +82,10 @@ function belongsToBundle(
     record.args.includes(`${identity.bundlePath}"`)
   )
     return true;
-  return record.args.split(/[\s="'(),]+/u).includes(identity.bundleId);
+  return (
+    identity.bundleId !== undefined &&
+    record.args.split(/[\s="'(),]+/u).includes(identity.bundleId)
+  );
 }
 
 function isModelServer(

@@ -62,7 +62,29 @@ after `--chat-settle-ms` (default 30 seconds in manual mode).
   results. A failed performance gate is reported in both files, not a CLI
   execution error. No previous baseline is used.
 
-## Linux / fixture mode
+## Linux X11
+
+Use a dedicated X11 desktop with a window manager and install `wmctrl`,
+`xwininfo`, `xprop`, and `xdotool`. The same command works with packaged
+Linux executables or unpacked app directories in place of the macOS bundles.
+Set `DISPLAY` if the desktop is not on `:0`. The geometry target is in X11
+pixels including window manager decorations; resize time is included.
+
+Linux cold launches attempt a non-interactive filesystem cache drop with
+`sudo -n`. If unavailable (for example, in a container), the benchmark
+continues and records the failure for each affected launch in both reports;
+these samples are restarts, not cache-cold measurements. They remain in the
+launch table but not the cold summary. The cold gate is unavailable if any
+cache drop failed, since the two arms no longer have complete pairs.
+
+Linux memory uses the app's process ancestry and launch session. RSS, PSS
+(proportional set size), and private clean plus dirty are read from
+`/proc/<pid>/smaps_rollup`. If unavailable, `/proc/<pid>/status` provides RSS
+and anonymous RSS as a private-footprint approximation; whole-tree PSS is
+unavailable if any process needs this fallback. The private footprint
+replaces macOS physical footprint in the memory gate.
+
+## Fixture mode
 
 ```sh
 bun scripts/desktop-bench/cli.ts --dry-run --output /tmp/mars-example

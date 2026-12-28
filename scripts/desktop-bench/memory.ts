@@ -1,4 +1,10 @@
-import type { AttributedProcess, MemorySnapshot, ProcessRecord } from "./types";
+import type {
+  AttributedProcess,
+  MemorySample,
+  MemorySnapshot,
+  MemoryTotals,
+  ProcessRecord,
+} from "./types";
 
 const UNIT = /^([\d,.]+)\s*([kmgt](?:i?b)?|b)?[+-]?$/iu;
 const VALUE = /^([\d,.]+\s*(?:[kmgt](?:i?b)?|b)?[+-]?)(?=\s|$)/iu;
@@ -51,15 +57,72 @@ export function parseTop(output: string): Map<number, number> {
   return samples;
 }
 
-type ProcessSample = MemorySnapshot["processes"][number];
+function procFields(output: string): Map<string, number> {
+  const fields = new Map<string, number>();
+  for (const [, label, value] of output.matchAll(
+    /^(\w+):[ \t]+(\d+)[ \t]+kB[ \t]*$/gmu,
+  )) {
+    if (label && value) {
+      const bytes = parseBytes(`${value} kB`);
+      if (bytes !== undefined) fields.set(label, bytes);
+    }
+  }
+  return fields;
+}
+
+export function parseSmapsRollup(output: string): MemorySample | undefined {
+  const fields = procFields(output);
+  const rssBytes = fields.get("Rss");
+  const pssBytes = fields.get("Pss");
+  const clean = fields.get("Private_Clean");
+  const dirty = fields.get("Private_Dirty");
+  if (
+    rssBytes === undefined ||
+    pssBytes === undefined ||
+    clean === undefined ||
+    dirty === undefined
+  )
+    return undefined;
+  const privateBytes = clean + dirty;
+  return {
+    rssBytes,
+    pssBytes,
+    privateBytes,
+    physicalBytes: privateBytes,
+    source: "smaps_rollup",
+  };
+}
+
+export function parseProcStatus(output: string): MemorySample | undefined {
+  const fields = procFields(output);
+  const rssBytes = fields.get("VmRSS");
+  const privateBytes = fields.get("RssAnon");
+  if (rssBytes === undefined || privateBytes === undefined) return undefined;
+  return {
+    rssBytes,
+    privateBytes,
+    physicalBytes: privateBytes,
+    source: "proc_status",
+  };
+}
+
+function completeTotals(
+  totals: MemoryTotals,
+  samples: readonly MemorySample[],
+) {
+  for (const key of ["pssBytes", "privateBytes"] as const) {
+    if (samples.length && samples.every((sample) => sample[key] !== undefined))
+      totals[key] = samples.reduce(
+        (sum, sample) => sum + (sample[key] ?? 0),
+        0,
+      );
+  }
+}
 
 export function aggregateMemory(
   included: AttributedProcess[],
   excluded: ProcessRecord[],
-  footprints: ReadonlyMap<
-    number,
-    Pick<ProcessSample, "physicalBytes" | "source">
-  >,
+  footprints: ReadonlyMap<number, MemorySample>,
 ): MemorySnapshot {
   const result: MemorySnapshot = {
     physicalBytes: 0,
@@ -79,12 +142,18 @@ export function aggregateMemory(
       throw new Error(
         `No physical footprint for PID ${record.pid} (${record.command})`,
       );
-    const rssBytes = record.rssKiB * 1024;
+    const rssBytes = sample.rssBytes ?? record.rssKiB * 1024;
     result.physicalBytes += sample.physicalBytes;
     result.rssBytes += rssBytes;
     result.categories[record.category].physicalBytes += sample.physicalBytes;
     result.categories[record.category].rssBytes += rssBytes;
     result.processes.push({ ...record, ...sample });
   }
+  completeTotals(result, result.processes);
+  for (const [category, totals] of Object.entries(result.categories))
+    completeTotals(
+      totals,
+      result.processes.filter((record) => record.category === category),
+    );
   return result;
 }
