@@ -114,6 +114,15 @@ fn history_preserves_immutable_prefix_redacts_and_forks() {
     );
     let sessions = history.list(&known).unwrap();
     assert_eq!(sessions[0].forked_from.as_deref(), Some(chat.id.as_str()));
+    assert_eq!(sessions[0].chat.messages, chat.messages);
+    assert_eq!(sessions[1].chat.messages[2], message("offline"));
+    let second = "c".repeat(64);
+    let other = History::new(&profile, &second).unwrap();
+    other
+        .commit_turn(sessions[1].chat.clone(), 0, &known)
+        .unwrap();
+    let wire = sessions.iter().map(|s| s.chat.clone()).collect();
+    assert_eq!(other.merge_cloud(wire, &known).unwrap().len(), 2);
     let path = profile
         .root()
         .join("assistant-history")
