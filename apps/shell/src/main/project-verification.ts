@@ -12,11 +12,12 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, matchesGlob } from "node:path";
 import {
   isInsideOrEqual,
   resolveForSafety,
 } from "@mars/contracts/path-containment";
+import { parse as parseYaml } from "yaml";
 import {
   HostCheckDefinitionSchema,
   hostCheckDigest,
@@ -508,7 +509,49 @@ export async function detectProjectDependencies(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     return undefined;
   const manifest = parsed as Record<string, unknown>;
-  const workspaceManifests = await detectWorkspaceManifests(source, manifest);
+  const lockfile = await detectLockfile(source);
+  let workspaceManifests = await detectWorkspaceManifests(source, manifest);
+  if (
+    !readWorkspacePatterns(manifest).length &&
+    (!lockfile || lockfile.name === "pnpm-lock.yaml")
+  ) {
+    const yaml = await readRegularFile(
+      join(source, "pnpm-workspace.yaml"),
+      manifestLimit,
+    ).catch(() => undefined);
+    if (yaml) {
+      try {
+        const config: unknown = parseYaml(yaml.toString("utf8"), {
+          maxAliasCount: 0,
+        });
+        const patterns = readWorkspacePatterns({ workspaces: config });
+        const excluded = patterns
+          .filter((pattern) => pattern.startsWith("!"))
+          .map((pattern) => pattern.slice(1));
+        const members = await detectWorkspaceManifests(source, {
+          workspaces: patterns,
+        });
+        workspaceManifests = members.filter(
+          (member) =>
+            !excluded.some((pattern) =>
+              matchesGlob(dirname(member.path), pattern),
+            ),
+        );
+        // Bun installs from the private staging directory, not the pnpm checkout.
+        if (workspaceManifests.length)
+          packageJson = Buffer.from(
+            JSON.stringify({
+              ...manifest,
+              workspaces: workspaceManifests.map((member) =>
+                dirname(member.path),
+              ),
+            }),
+          );
+      } catch {
+        return undefined;
+      }
+    }
+  }
   let depCount = countDeclaredDependencies(manifest);
   for (const member of workspaceManifests) {
     try {
@@ -521,7 +564,6 @@ export async function detectProjectDependencies(
       // Already validated above.
     }
   }
-  const lockfile = await detectLockfile(source);
   const dependencies: ProjectDependenciesInfo = {
     declared: depCount > 0 || workspaceManifests.length > 0,
     count: depCount,

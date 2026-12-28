@@ -620,6 +620,30 @@ test("skips symlinked lockfiles and falls back to non-frozen lockfile detection"
   expect(depProposal?.dependencies.lockfile?.frozenLockfile).toBe(false);
 });
 
+test("stages pnpm members with dependencies when the root has none", async () => {
+  await writeFile(
+    join(source, "package.json"),
+    '{"scripts":{"test":"bun test"}}',
+  );
+  await writeFile(join(source, "pnpm-lock.yaml"), "");
+  await writeFile(
+    join(source, "pnpm-workspace.yaml"),
+    "packages:\n  - 'packages/*'\n  - '!packages/skip'\n",
+  );
+  for (const name of ["app", "skip"]) {
+    await mkdir(join(source, "packages", name), { recursive: true });
+    await writeFile(
+      join(source, "packages", name, "package.json"),
+      '{"dependencies":{"zod":"3.25.76"}}',
+    );
+  }
+  const proposal = await detectProjectDependencies(source);
+  expect(proposal?.dependencies.count).toBe(1);
+  expect(
+    JSON.parse(proposal?.packageJson.toString() ?? "{}").workspaces,
+  ).toEqual(["packages/app"]);
+});
+
 test("detects and stages workspace member manifests for monorepos including recursive ** globs", async () => {
   await writeFile(
     join(source, "package.json"),
