@@ -54,14 +54,34 @@ enum Action {
     CancelOAuth,
     DeleteHistory,
     Resume,
-    OAuth { provider: String, workspace: String },
-    Email { email: String },
-    Verify { code: String, workspace: String },
+    #[serde(rename = "oauth")]
+    OAuth {
+        provider: String,
+        workspace: String,
+    },
+    Email {
+        email: String,
+    },
+    Verify {
+        code: String,
+        workspace: String,
+    },
 }
 
 fn parse(value: Value) -> Option<Action> {
+    let fields = value.as_object()?.len();
     let action = serde_json::from_value::<Action>(value).ok()?;
     match &action {
+        Action::Status
+        | Action::Sync
+        | Action::Disconnect
+        | Action::CancelOAuth
+        | Action::DeleteHistory
+        | Action::Resume
+            if fields != 1 =>
+        {
+            return None
+        }
         Action::OAuth {
             provider,
             workspace,
@@ -91,6 +111,10 @@ fn parse(value: Value) -> Option<Action> {
 }
 
 impl Cloud {
+    fn cancelled(&self, operation: &str, generation: u64) -> bool {
+        operation == "oauth" && self.cancellation.load(Ordering::Acquire) != generation
+    }
+
     fn snapshot(&self, message: &str, tasks: Value) -> Value {
         let state = self
             .status
@@ -119,6 +143,7 @@ fn confirm(window: &WebviewWindow, message: String) -> bool {
 
 fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
     let host = window.state::<DesktopHost>();
+    host.account.current()?;
     let cloud = &host.cloud;
     let mut tasks = json!([]);
     let result = |message| Some(cloud.snapshot(message, json!([])));
@@ -128,12 +153,13 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
     }
     let generation = cloud.cancellation.load(Ordering::Acquire);
     let call = |value: Value, seconds| {
+        let operation = value["action"].as_str()?.to_owned();
         run_service_until(
             "cloud",
             value,
             window.app_handle(),
             Duration::from_secs(seconds),
-            || cloud.cancellation.load(Ordering::Acquire) != generation,
+            || cloud.cancelled(&operation, generation),
         )
         .ok()
     };
@@ -329,8 +355,14 @@ pub(crate) async fn cloud_request(
     if !permits(&window, WindowKind::Primary, true, false) {
         return Ok(None);
     }
-    let Some(action) = payload(&request).cloned().and_then(parse) else {
+    let host = window.state::<DesktopHost>();
+    if host.account.current().is_none() {
         return Ok(None);
+    }
+    let Some(action) = payload(&request).cloned().and_then(parse) else {
+        return Ok(Some(
+            host.cloud.snapshot("Invalid cloud request.", json!([])),
+        ));
     };
     Ok(
         tauri::async_runtime::spawn_blocking(move || dispatch(&window, action))
@@ -343,6 +375,35 @@ pub(crate) async fn cloud_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_only_interrupts_the_pending_browser_exchange() {
+        let cloud = Cloud::default();
+        assert!(!cloud.cancelled("oauth", 0));
+        cloud.cancellation.fetch_add(1, Ordering::AcqRel);
+        assert!(cloud.cancelled("oauth", 0));
+        assert!(!cloud.cancelled("oauth", 1));
+        for operation in [
+            "status",
+            "verify",
+            "generation",
+            "refresh",
+            "pull",
+            "save",
+            "delete",
+        ] {
+            assert!(!cloud.cancelled(operation, 0));
+        }
+    }
+
+    #[test]
+    fn accepts_contract_oauth_spelling_and_rejects_extra_fields() {
+        assert!(matches!(
+            parse(json!({"action":"oauth","provider":"google","workspace":"a".repeat(64)})),
+            Some(Action::OAuth { .. })
+        ));
+        assert!(parse(json!({"action":"sync","workspace":"other"})).is_none());
+    }
 
     #[test]
     fn verify_accepts_only_workspace_and_numeric_code() {
