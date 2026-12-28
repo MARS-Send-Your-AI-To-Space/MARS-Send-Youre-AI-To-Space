@@ -56,11 +56,12 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
         return unavailable("Invalid Chat request.");
     };
     let host = window.state::<DesktopHost>();
-    let workspace = host.workspace_id();
+    let generation = host.model_generation.load(Ordering::Acquire);
+    let project = host.current_project();
+    let workspace = project.id();
     let Ok(history) = History::new(&host.profile, &workspace) else {
         return unavailable("Chat history is unavailable.");
     };
-    let generation = host.model_generation.load(Ordering::Acquire);
     let active = host.settings.active();
     let providers: Vec<_> = host
         .settings
@@ -73,7 +74,7 @@ fn assistant(window: &WebviewWindow, mut value: Value) -> Value {
         })
         .collect();
     let mut known: Vec<_> = providers.iter().map(|(_, key)| key.clone()).collect();
-    known.push(host.source.to_string_lossy().into_owned());
+    known.push(project.source.to_string_lossy().into_owned());
     known.push(host.profile.root().to_string_lossy().into_owned());
     let selected = providers.iter().find(|(provider, _)| provider.id == active);
     let Ok(mut sessions) = history.list(&known) else {

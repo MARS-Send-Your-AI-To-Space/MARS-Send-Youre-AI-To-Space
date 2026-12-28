@@ -111,6 +111,16 @@ fn parse(value: Value) -> Option<Action> {
 }
 
 impl Cloud {
+    pub(crate) fn begin_project_switch(&self) -> Option<Busy<'_>> {
+        Busy::claim(&self.busy)
+    }
+
+    pub(crate) fn unlink_project(&self) {
+        let mut state = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        state.account = None;
+        state.pending = None;
+    }
+
     fn cancelled(&self, operation: &str, generation: u64) -> bool {
         operation == "oauth" && self.cancellation.load(Ordering::Acquire) != generation
     }
@@ -189,10 +199,7 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
     let mut account = status.account;
     match &action {
         Action::Disconnect => {
-            let mut state = cloud.status.lock().ok()?;
-            state.account = None;
-            state.pending = None;
-            drop(state);
+            cloud.unlink_project();
             return result("Disconnected.");
         }
         Action::Email { email } if account.is_none() => {
@@ -431,6 +438,31 @@ pub(crate) async fn cloud_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_excludes_sync_and_unlinks_the_previous_workspace() {
+        let cloud = Cloud::default();
+        let sync = Busy::claim(&cloud.busy).unwrap();
+        assert!(cloud.begin_project_switch().is_none());
+        drop(sync);
+        let switch = cloud.begin_project_switch().unwrap();
+        assert!(Busy::claim(&cloud.busy).is_none());
+        {
+            let mut status = cloud.status.lock().unwrap();
+            status.pending = Some("test@example.com".into());
+            status.account = Some(
+                serde_json::from_value(json!({
+                    "user":{"id":"test","email":"test@example.com"},
+                    "access_token":"test","refresh_token":"test"
+                }))
+                .unwrap(),
+            );
+        }
+        cloud.unlink_project();
+        drop(switch);
+        let status = cloud.status.lock().unwrap();
+        assert!(status.account.is_none() && status.pending.is_none());
+    }
 
     #[test]
     fn task_titles_fit_utf16_without_splitting_surrogates() {

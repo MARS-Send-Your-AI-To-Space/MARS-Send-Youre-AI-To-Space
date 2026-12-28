@@ -3,6 +3,7 @@ use crate::{
     errors::{DesktopHostTransportError, TransportCode},
     keychain::{Credentials, OsKeychain},
     profile::TauriProfilePaths,
+    project::Project,
     settings::Settings,
 };
 use serde_json::{json, Value};
@@ -12,7 +13,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
+        Mutex, RwLock,
     },
     thread,
     time::{Duration, Instant},
@@ -67,64 +68,66 @@ const TEAM_METHODS: &[&str] = &[
 
 pub(crate) struct DesktopHost {
     pub profile: TauriProfilePaths,
-    pub source: PathBuf,
+    pub project: RwLock<Project>,
+    pub project_busy: AtomicBool,
+    pub closing: AtomicBool,
+    pub workbench_change: Mutex<()>,
+    pub task_launch: RwLock<()>,
     pub credentials: Credentials,
     pub settings: Settings,
     pub model_generation: AtomicU64,
     pub assistant_busy: AtomicBool,
-    pub welcome_claimed: AtomicBool,
+    pub welcome: Mutex<crate::windows::Welcome>,
     pub journal_gate: Mutex<()>,
     pub diagnostic_send: AtomicBool,
     pub diagnostic_generation: AtomicU64,
     pub extension_busy: AtomicBool,
     pub account: crate::account::AccountState,
     pub cloud: crate::cloud::Cloud,
-    pub ide_run: AtomicBool,
-    pub ide_cancel: AtomicBool,
-    resources: PathBuf,
-    connection: PathBuf,
+    pub ide_command: Mutex<crate::ide::CommandPhase>,
+    pub resources: PathBuf,
     patch_busy: AtomicBool,
 }
 
 impl DesktopHost {
-    pub fn new(
-        profile: TauriProfilePaths,
-        resources: PathBuf,
-        source: PathBuf,
-        state: PathBuf,
-    ) -> Self {
+    pub fn new(profile: TauriProfilePaths, resources: PathBuf, project: Project) -> Self {
         let credentials = Credentials::new(&profile, OsKeychain);
         let settings = Settings::new(&profile);
         let account = crate::account::AccountState::new(&profile);
         let cloud = crate::cloud::Cloud::default();
         Self {
             profile,
-            source,
+            project: RwLock::new(project),
+            project_busy: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            workbench_change: Mutex::new(()),
+            task_launch: RwLock::new(()),
             credentials,
             settings,
             model_generation: AtomicU64::new(0),
             assistant_busy: AtomicBool::new(false),
-            welcome_claimed: AtomicBool::new(false),
+            welcome: Mutex::default(),
             journal_gate: Mutex::new(()),
             diagnostic_send: AtomicBool::new(false),
             diagnostic_generation: AtomicU64::new(0),
             extension_busy: AtomicBool::new(false),
             account,
             cloud,
-            ide_run: AtomicBool::new(false),
-            ide_cancel: AtomicBool::new(false),
+            ide_command: Mutex::default(),
             resources,
-            connection: state.join("connection.json"),
             patch_busy: AtomicBool::new(false),
         }
     }
 
     pub(crate) fn workspace_id(&self) -> String {
-        use sha2::{Digest, Sha256};
-        format!(
-            "{:x}",
-            Sha256::digest(self.source.as_os_str().as_encoded_bytes())
-        )
+        self.current_project().id()
+    }
+
+    pub(crate) fn current_project(&self) -> Project {
+        self.project
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -205,6 +208,18 @@ pub(crate) fn run_service_until(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<Value, DesktopHostTransportError> {
+    let project = app.state::<DesktopHost>().current_project();
+    run_project_service(channel, payload, app, &project, timeout, cancelled)
+}
+
+pub(crate) fn run_project_service(
+    channel: &str,
+    payload: Value,
+    app: &tauri::AppHandle,
+    project: &Project,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<Value, DesktopHostTransportError> {
     let started = Instant::now();
     if cancelled() {
         return Err(TransportCode::Unavailable.into());
@@ -234,8 +249,8 @@ pub(crate) fn run_service_until(
         .arg("--no-env-file")
         .arg(service)
         .arg(channel)
-        .arg(&host.connection)
-        .arg(&host.source)
+        .arg(project.state.join("connection.json"))
+        .arg(&project.source)
         .arg(host.profile.root())
         .current_dir(&host.resources)
         .stdin(Stdio::piped())
@@ -321,6 +336,30 @@ pub(crate) async fn workbench_rpc(
     {
         return Ok(workbench_failure("protocol", "Invalid Workbench request."));
     }
+    if matches!(method, "tasks.start" | "tasks.resume") {
+        let value = value.clone();
+        let project = window.state::<DesktopHost>().current_project();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let host = window.state::<DesktopHost>();
+            let unavailable = || workbench_failure("unavailable", "The Workbench is changing.");
+            let Ok(_launch) = host.task_launch.try_read() else {
+                return Ok(unavailable());
+            };
+            if host.closing.load(Ordering::Acquire) || host.current_project() != project {
+                return Ok(unavailable());
+            }
+            run_project_service(
+                "workbench",
+                value,
+                window.app_handle(),
+                &project,
+                Duration::from_secs(15),
+                || host.closing.load(Ordering::Acquire),
+            )
+        })
+        .await
+        .map_err(|_| TransportCode::Internal)?;
+    }
     service("workbench", value.clone(), window.app_handle().clone()).await
 }
 
@@ -391,6 +430,7 @@ pub(crate) async fn patch_handoff_save(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let host = window.state::<DesktopHost>();
+        let project = host.current_project();
         let Some(_busy) = Busy::claim(&host.patch_busy) else {
             return blocked("A patch handoff is already open.");
         };
@@ -402,13 +442,19 @@ pub(crate) async fn patch_handoff_save(
         let Some(destination) = choose_folder(&window) else {
             return json!({ "status": "cancelled" });
         };
-        if !permits(&window, WindowKind::Primary, false, false) || !destination.is_absolute() {
+        if !permits(&window, WindowKind::Primary, false, false)
+            || !destination.is_absolute()
+            || project != host.current_project()
+        {
             return blocked("The patch handoff is no longer active.");
         }
-        run_service(
+        run_project_service(
             "patch",
             json!({ "params": params, "destination": destination }),
             window.app_handle(),
+            &project,
+            Duration::from_secs(55),
+            || project != host.current_project(),
         )
         .unwrap_or_else(|_| blocked("Could not save the patch handoff."))
     })
