@@ -7,7 +7,7 @@ use crate::{
     commands::{permits, DesktopHost},
     history::{self, Chat},
     profile::{contains, ELECTRON_PROFILE_NAMES},
-    project::{workspace_id, DEMO},
+    project::{workspace_id, DEMO, EXAMPLE},
     settings::{self, Preferences},
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
@@ -622,17 +622,12 @@ fn stage_history(
     let electron_root = dunce::simplified(&source.root);
     #[cfg(not(windows))]
     let electron_root = &source.root;
-    let electron_demo = format!(
-        "{:x}",
-        Sha256::digest(
-            electron_root
-                .join("local-workbench")
-                .join(DEMO)
-                .to_string_lossy()
-                .as_bytes()
+    let builtins = [DEMO, EXAMPLE].map(|name| {
+        (
+            workspace_id(&electron_root.join("local-workbench").join(name)),
+            workspace_id(&filesystem_root.join(name)),
         )
-    );
-    let tauri_demo = workspace_id(&filesystem_root.join(DEMO));
+    });
     for item in fs::read_dir(input).map_err(|_| MigrationError::InvalidElectronProfile)? {
         let item = item.map_err(|_| MigrationError::InvalidElectronProfile)?;
         let filename = item.file_name();
@@ -652,13 +647,10 @@ fn stage_history(
         }
         source.ensure_stopped(running)?;
         let input_db = immutable_db(&input_db)?;
-        // The two shells use separate demo paths. For other projects, Electron
-        // hashes the path once and Tauri hashes that workspace ID again.
-        let workspace = if hash == electron_demo {
-            &tauri_demo
-        } else {
-            hash
-        };
+        let workspace = builtins
+            .iter()
+            .find(|(electron, _)| electron == hash)
+            .map_or(hash, |(_, tauri)| tauri.as_str());
         let filename = format!("{:x}.sqlite", Sha256::digest(workspace.as_bytes()));
         let target_db = target.join(&filename);
         let staged_db = staged.join(filename);

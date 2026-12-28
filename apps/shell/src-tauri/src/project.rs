@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 pub(crate) const DEMO: &str = "demo-project";
-const EXAMPLE: &str = "verification-example";
+pub(crate) const EXAMPLE: &str = "verification-example";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Project {
