@@ -304,7 +304,7 @@ test("an empty diff reports no edits without failing an answer-only session", as
   const { task } = await fixture();
   const review = await reviewPatch(task, { files: [] }, undefined);
   const summary = completionSummary(review);
-  expect(summary.label).toBe("No file changes");
+  expect(summary.label).toBe("Finished · No file changes");
   expect(summary.message).toContain("If you expected edits");
   expect(summary.message).toContain("Edit files");
   expect(task.status).toBe("completed");

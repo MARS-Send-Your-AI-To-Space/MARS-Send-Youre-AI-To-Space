@@ -30,14 +30,14 @@ export function completionSummary(review: PatchReview | null | undefined) {
     };
   if (!review.diff.files.length)
     return {
-      label: "No file changes",
+      label: "Finished · No file changes",
       message:
-        "The run completed without any file changes. If you expected edits, start a new session with Edit files enabled and a model that supports tools.",
+        "If you expected edits, start a new session with Edit files enabled and a model that supports tools.",
     };
   return {
     label: "Completed",
     message:
-      "The agent has finished. Review the changes and host verification before using the result.",
+      "Review the changes and host verification before using the result.",
   };
 }
 

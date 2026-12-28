@@ -755,6 +755,22 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       const fixture = JSON.parse(
         await readFile(fixtureUrl, "utf8"),
       ) as FixtureData;
+      const question = fixture.tasks.find(
+        (task) => task.task_id === "fixture-completed-unverified",
+      );
+      if (!question) throw new Error("Missing answer-only fixture");
+      question.request = "Which planet is known as the Red Planet?";
+      const answer = Buffer.from("Mars <strong>is</strong> the Red Planet.");
+      question.artifacts.push({
+        artifact_id: "answer-only",
+        sha256: sha256Hex(answer),
+        media_type: "text/plain",
+        byte_length: answer.byteLength,
+      });
+      fixture.artifact_data["answer-only"] = {
+        media_type: "text/plain",
+        data_base64: answer.toString("base64"),
+      };
       const verifiedId = "fixture-completed-verified";
       const detail = fixture.details[verifiedId];
       const record = detail?.verification.record;
@@ -1091,7 +1107,12 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         await cdp.evaluate(
           "document.querySelector('.task-title .status-pill')?.textContent",
         ),
-      ).toBe("No file changes");
+      ).toBe("Finished · No file changes");
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.message.assistant .message-text')?.textContent",
+        ),
+      ).toBe(answer.toString());
       expect(
         await cdp.evaluate(
           "document.body.textContent.includes('Save verified patch')",
