@@ -78,7 +78,10 @@ test("Electron import is primary-only and validates both native replies and fail
   const { window, calls, respond } = webview();
   const api = window.marsElectronImport;
   if (!api) throw new Error("Expected the primary import bridge");
-  const uiPreferences = { appearance: "mars", mods: ["compact"] };
+  const uiPreferences = {
+    appearance: "mars" as const,
+    mods: ["compact" as const],
+  };
   respond({ state: "ready", uiPreferences });
   expect((await api.status()).state).toBe("ready");
   respond({
