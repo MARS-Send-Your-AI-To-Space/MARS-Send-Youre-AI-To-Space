@@ -583,6 +583,7 @@ impl Publication {
                 let mut original = fs::File::open(&target)?;
                 let mut copy = private_file(&path)?;
                 io::copy(&mut original, &mut copy)?;
+                copy.set_modified(original.metadata()?.modified()?)?;
                 copy.sync_all()
             };
             backup_file().map_err(|_| MigrationError::DestinationUnavailable)?;
