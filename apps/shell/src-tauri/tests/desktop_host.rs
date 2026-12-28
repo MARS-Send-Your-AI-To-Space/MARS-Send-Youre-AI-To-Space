@@ -135,6 +135,15 @@ fn history_preserves_immutable_prefix_redacts_and_forks() {
     );
     let sessions = history.list(&known).unwrap();
     assert_eq!(sessions[0].forked_from.as_deref(), Some(chat.id.as_str()));
+    assert_eq!(sessions[0].chat.messages[2], message("next"));
+    assert_eq!(sessions[1].chat.messages[2], message("offline"));
+    let second = "c".repeat(64);
+    let other = History::new(&profile, &second).unwrap();
+    other
+        .commit_turn(sessions[1].chat.clone(), 0, &known)
+        .unwrap();
+    let wire = sessions.iter().map(|s| s.chat.clone()).collect();
+    assert_eq!(other.merge_cloud(wire, &known).unwrap().len(), 2);
     let path = profile
         .root()
         .join("assistant-history")
@@ -160,6 +169,27 @@ fn message(text: &str) -> Message {
         content: text.into(),
         interaction: None,
     }
+}
+
+#[test]
+fn oversized_merge_rolls_back_without_losing_local_chats() {
+    let base = tempdir().unwrap();
+    let profile = TauriProfileConfig::new(base.path(), None, None)
+        .create()
+        .unwrap();
+    let workspace = "b".repeat(64);
+    let history = History::new(&profile, &workspace).unwrap();
+    let chat = || Chat {
+        id: Uuid::new_v4().to_string(),
+        title: "fixture".into(),
+        messages: vec![message("hello")],
+    };
+    let before = history.commit_turn(chat(), 0, &[]).unwrap();
+    assert_eq!(
+        history.merge_cloud((0..50).map(|_| chat()).collect(), &[]),
+        Err(HistoryError::Invalid)
+    );
+    assert_eq!(history.list(&[]).unwrap(), before);
 }
 
 #[test]
