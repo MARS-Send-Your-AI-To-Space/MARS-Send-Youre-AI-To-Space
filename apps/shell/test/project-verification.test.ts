@@ -641,9 +641,9 @@ test("stages pnpm members with dependencies when the root has none", async () =>
   await writeFile(join(source, "pnpm-lock.yaml"), "");
   await writeFile(
     join(source, "pnpm-workspace.yaml"),
-    "packages:\n  - 'packages/*'\n  - '!packages/skip/**'\n",
+    "packages:\n  - 'packages/*'\n  - 'packages/*/apps/*'\n  - '!packages/skip/**'\n",
   );
-  for (const name of ["app", "skip"]) {
+  for (const name of ["app", "skip", "app/apps/ui", "skip/apps/ui"]) {
     await mkdir(join(source, "packages", name), { recursive: true });
     await writeFile(
       join(source, "packages", name, "package.json"),
@@ -651,10 +651,10 @@ test("stages pnpm members with dependencies when the root has none", async () =>
     );
   }
   const proposal = await detectProjectDependencies(source);
-  expect(proposal?.dependencies.count).toBe(1);
+  expect(proposal?.dependencies.count).toBe(2);
   expect(
     JSON.parse(proposal?.packageJson.toString() ?? "{}").workspaces,
-  ).toEqual(["packages/app"]);
+  ).toEqual(["packages/app", "packages/app/apps/ui"]);
 });
 
 test("detects and stages workspace member manifests for monorepos including recursive ** globs", async () => {

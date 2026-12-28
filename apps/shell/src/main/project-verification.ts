@@ -405,9 +405,12 @@ async function detectWorkspaceManifests(
       continue;
     if (trimmed.includes("\\") || trimmed.includes("\0")) continue;
     const parts = trimmed.split("/");
-    const lastPart = parts[parts.length - 1];
-    if (lastPart === "*" || lastPart === "**") {
-      const parentSegments = parts.slice(0, -1);
+    const firstGlob = parts.findIndex((part) => /[*?{[]/.test(part));
+    if (firstGlob !== -1) {
+      const parentSegments = parts.slice(0, firstGlob);
+      const rest = parts.slice(firstGlob);
+      const maxDepth = rest.includes("**") ? rest.length + 3 : rest.length;
+      if (maxDepth > 32) continue;
       if (!parentSegments.every(isSafeWorkspaceSegment)) continue;
       let parentDir = source;
       let validParent = true;
@@ -435,8 +438,13 @@ async function detectWorkspaceManifests(
           if (entry.name === ".git" || !isSafeWorkspaceSegment(entry.name))
             continue;
           const nextSegments = [...segments, entry.name];
-          await addMember(nextSegments);
-          if (lastPart === "**" && depth < 4) {
+          if (matchesGlob(nextSegments.join("/"), trimmed))
+            await addMember(nextSegments);
+          if (
+            depth < maxDepth &&
+            (rest.includes("**") ||
+              matchesGlob(entry.name, rest[depth - 1] ?? ""))
+          ) {
             await walk(join(dir, entry.name), nextSegments, depth + 1);
           }
         }
