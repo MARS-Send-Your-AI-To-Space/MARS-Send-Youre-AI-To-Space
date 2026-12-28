@@ -41,6 +41,7 @@ pub enum MigrationError {
     ElectronRunning,
     ElectronNeedsRecovery,
     InvalidElectronProfile,
+    ElectronLoginRequired,
     HistoryFull,
     DestinationUnavailable,
     RollbackFailed,
@@ -48,7 +49,10 @@ pub enum MigrationError {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ElectronImportRequest {}
+pub struct ElectronImportRequest {
+    name: Option<String>,
+    password: Option<String>,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +67,7 @@ enum SourceState {
     NotFound,
     ElectronRunning,
     Ready,
+    LoginRequired,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -157,6 +162,7 @@ type Result<T> = std::result::Result<T, MigrationError>;
 struct Source {
     root: PathBuf,
     shell: PathBuf,
+    account_root: Option<PathBuf>,
 }
 
 impl Source {
@@ -170,6 +176,7 @@ impl Source {
                     "SingletonSocket",
                     "SingletonCookie",
                     "LOCK",
+                    "desktop-accounts.json",
                     HISTORY,
                     "Local Storage",
                     "local-workbench",
@@ -177,10 +184,42 @@ impl Source {
                 .iter()
                 .any(|name| entry_exists(&root.join(name)).unwrap_or(true))
             {
-                return Ok(Some(Self { root, shell }));
+                return Ok(Some(Self {
+                    root,
+                    shell,
+                    account_root: None,
+                }));
             }
         }
         Ok(None)
+    }
+
+    fn protected(&self) -> Result<bool> {
+        checked_file(&self.root.join("desktop-accounts.json"))
+            .map(|entry| entry.is_some())
+            .map_err(|_| MigrationError::InvalidElectronProfile)
+    }
+
+    fn select_account(&mut self, id: &str) -> Result<()> {
+        if id.is_empty() {
+            return Ok(());
+        }
+        if !history::valid_uuid(id) {
+            return Err(MigrationError::InvalidElectronProfile);
+        }
+        let accounts = self.root.join("accounts");
+        let account = accounts.join(id);
+        for dir in [&accounts, &account] {
+            if !checked_dir(dir).map_err(|_| MigrationError::InvalidElectronProfile)? {
+                return Err(MigrationError::InvalidElectronProfile);
+            }
+        }
+        self.account_root = Some(account);
+        Ok(())
+    }
+
+    fn data_root(&self) -> &Path {
+        self.account_root.as_deref().unwrap_or(&self.root)
     }
 
     fn ensure_stopped(&self, running: &impl Fn() -> bool) -> Result<()> {
@@ -597,7 +636,7 @@ fn stage_history(
     out: &mut ElectronImportResult,
     running: &impl Fn() -> bool,
 ) -> Result<()> {
-    let input = source.root.join(HISTORY);
+    let input = source.data_root().join(HISTORY);
     if !checked_dir(&input).map_err(|_| MigrationError::InvalidElectronProfile)? {
         return Ok(());
     }
@@ -619,9 +658,9 @@ fn stage_history(
     #[cfg(not(windows))]
     let filesystem_root = root;
     #[cfg(windows)]
-    let electron_root = dunce::simplified(&source.root);
+    let electron_root = dunce::simplified(source.data_root());
     #[cfg(not(windows))]
-    let electron_root = &source.root;
+    let electron_root = source.data_root();
     let builtins = [DEMO, EXAMPLE].map(|name| {
         (
             workspace_id(&electron_root.join("local-workbench").join(name)),
@@ -739,15 +778,20 @@ fn stage_settings(
     out.ui_preferences = read_json(&ui).map_err(|_| MigrationError::DestinationUnavailable)?;
     if out.ui_preferences.is_none() {
         source.ensure_stopped(running)?;
-        if let Some(prefs) = chromium::read_preferences(&source.root)? {
-            let staged = pending.stage.path().join(UI_PREFS);
-            write_staged(&staged, &prefs)?;
-            pending.register(staged, ui, false)?;
-            out.ui_preferences = Some(prefs);
+        let storage = match &source.account_root {
+            Some(account) => account.join("chromium"),
+            None => source.root.clone(),
+        };
+        if checked_dir(&storage).map_err(|_| MigrationError::InvalidElectronProfile)? {
+            if let Some(prefs) = chromium::read_preferences(&storage)? {
+                let staged = pending.stage.path().join(UI_PREFS);
+                write_staged(&staged, &prefs)?;
+                pending.register(staged, ui, false)?;
+                out.ui_preferences = Some(prefs);
+            }
         }
     }
-
-    let workbench = source.root.join("local-workbench");
+    let workbench = source.data_root().join("local-workbench");
     if !checked_dir(&workbench).map_err(|_| MigrationError::InvalidElectronProfile)? {
         return Ok(());
     }
@@ -794,6 +838,7 @@ fn migrate(
     let source = Source {
         root: src,
         shell: source.shell.clone(),
+        account_root: source.account_root.clone(),
     };
     let mut pending = Publication::new(&root)?;
     let mut result = ElectronImportResult::default();
@@ -828,6 +873,7 @@ pub(crate) async fn profile_electron_import_status(
     let _access = profile_access();
     let state = match locate(&window)? {
         Some(source) => match source.ensure_stopped(&electron_running) {
+            Ok(()) if source.protected()? => SourceState::LoginRequired,
             Ok(()) => SourceState::Ready,
             Err(MigrationError::ElectronRunning) => SourceState::ElectronRunning,
             Err(error) => return Err(error),
@@ -855,10 +901,32 @@ pub(crate) async fn profile_import_electron(
     let host = window.state::<DesktopHost>();
     let _settings = host.settings.gate.lock().unwrap_or_else(|e| e.into_inner());
     let _access = profile_access();
-    let source = match locate(&window)? {
+    let mut source = match locate(&window)? {
         Some(source) => source,
         None if electron_running() => return Err(MigrationError::ElectronRunning),
         None => return Err(MigrationError::ElectronNotFound),
     };
+    source.ensure_stopped(&electron_running)?;
+    if source.protected()? {
+        let (Some(name), Some(password)) = (request.name, request.password) else {
+            return Err(MigrationError::ElectronLoginRequired);
+        };
+        if name.len() > 40 || password.encode_utf16().count() > 256 {
+            return Err(MigrationError::ElectronLoginRequired);
+        }
+        let result = crate::commands::run_service(
+            "electron-import-login",
+            serde_json::json!({"root": source.root, "name": name, "password": password}),
+            window.app_handle(),
+        )
+        .map_err(|_| MigrationError::InvalidElectronProfile)?;
+        source.select_account(
+            result["account"]
+                .as_str()
+                .ok_or(MigrationError::ElectronLoginRequired)?,
+        )?;
+    } else if request.name.is_some() || request.password.is_some() {
+        return Err(MigrationError::ElectronLoginRequired);
+    }
     migrate(&source, host.profile.root(), electron_running, |_| Ok(()))
 }

@@ -4480,6 +4480,7 @@ export function createDesktopUI(host: DesktopHost) {
     );
   }
   let importReady = false;
+  let importLogin = false;
   let importPending = false;
   let importMessage = "";
   function importError(error: unknown) {
@@ -4492,6 +4493,8 @@ export function createDesktopUI(host: DesktopHost) {
         return "Open MARS (Electron) and quit it normally to finish saving your chats.";
       case "invalidElectronProfile":
         return "MARS couldn’t read the Electron profile. Check the original app before retrying.";
+      case "electronLoginRequired":
+        return "Check your Electron username and password, then try again.";
       case "historyFull":
         return "Import would exceed the 100-chat limit in a project. No changes were made.";
       case "destinationUnavailable":
@@ -4513,7 +4516,8 @@ export function createDesktopUI(host: DesktopHost) {
     if (page === "settings") render();
     try {
       const { state } = await api.status();
-      importReady = state === "ready";
+      importLogin = state === "loginRequired";
+      importReady = state === "ready" || importLogin;
       importMessage = importReady
         ? "Electron profile found."
         : importError(state === "notFound" ? "electronNotFound" : state);
@@ -4524,7 +4528,44 @@ export function createDesktopUI(host: DesktopHost) {
       if (!disposed && page === "settings") render();
     }
   }
-  async function importElectron() {
+  function startImport() {
+    if (!importReady) return void checkImport();
+    if (!importLogin) return void importElectron();
+    const name = field("Electron username", "", 40);
+    const password = field("Electron password", "", 256);
+    password.input.setAttribute("type", "password");
+    password.input.setAttribute("autocomplete", "off");
+    const submit = () => {
+      const login = {
+        name: name.input.value.trim(),
+        password: password.input.value,
+      };
+      close();
+      void importElectron(login);
+    };
+    const body = el(
+      "div",
+      {},
+      el(
+        "p",
+        { class: "muted" },
+        "Verify your local Electron account to import its data. MARS won’t save your password or sign you in.",
+      ),
+      name.node,
+      password.node,
+    );
+    const close = modal(
+      "Unlock Electron profile",
+      body,
+      button("Import profile", submit, "button primary"),
+      "Cancel",
+      () => {
+        password.input.value = "";
+      },
+    );
+    name.input.focus();
+  }
+  async function importElectron(login?: { name: string; password: string }) {
     const api = host.marsElectronImport;
     if (!api || busy || !importReady || importPending) return;
     busy = true;
@@ -4532,7 +4573,7 @@ export function createDesktopUI(host: DesktopHost) {
     importMessage = "Importing from Electron…";
     render();
     try {
-      const result = await api.importProfile();
+      const result = await api.importProfile(login);
       if (disposed) return;
       const { chatsImported, uiPreferences } = result;
       const summary = [
@@ -4600,7 +4641,7 @@ export function createDesktopUI(host: DesktopHost) {
             el("p", { role: "status" }, importMessage),
             button(
               importReady ? "Import profile" : "Check again",
-              () => void (importReady ? importElectron() : checkImport()),
+              startImport,
               "button",
               undefined,
               importPending || busy,

@@ -31,6 +31,7 @@ impl Fixture {
         let root = temp.path().canonicalize().unwrap();
         let source = Source {
             root: root.join("MARS"),
+            account_root: None,
             shell: root.join(".mars").join("shell"),
         };
         fs::create_dir_all(source.root.join(HISTORY)).unwrap();
@@ -472,4 +473,23 @@ fn over_capacity_import_preserves_existing_chats() {
     put(&fixture.db(), LOCAL, "More", "One too many");
     assert_eq!(fixture.run().unwrap_err(), MigrationError::HistoryFull);
     assert_eq!(snapshot(fixture.profile.root()), before);
+}
+
+#[test]
+fn secondary_account_only_imports_its_own_workspace() {
+    let mut fixture = Fixture::new();
+    fixture.populate();
+    assert!(fixture.source.protected().unwrap());
+    assert!(fixture.source.select_account("../").is_err());
+    let account = fixture.source.root.join("accounts").join(LOCAL);
+    fs::create_dir_all(account.join(HISTORY)).unwrap();
+    fixture.source.select_account(LOCAL).unwrap();
+    fixture.input = account
+        .join(HISTORY)
+        .join(fixture.input.file_name().unwrap());
+    put(&fixture.db(), LOCAL, "Secondary", "Private chat");
+    let result = fixture.run().unwrap();
+    assert_eq!(result.chats_imported, 1);
+    assert!(!result.model_settings_imported);
+    assert!(result.ui_preferences.is_none());
 }

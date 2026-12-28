@@ -133,7 +133,7 @@ const uiPreferences = object({
   mods: z.enum(["compact", "focus", "midnight"]).array().max(3),
 }).nullable();
 const importStatus = object({
-  state: z.enum(["ready", "notFound", "electronRunning"]),
+  state: z.enum(["ready", "notFound", "electronRunning", "loginRequired"]),
   uiPreferences,
 });
 const importResult = object({
@@ -146,7 +146,10 @@ const importResult = object({
 });
 export interface ElectronImportApi {
   status(): Promise<z.infer<typeof importStatus>>;
-  importProfile(): Promise<z.infer<typeof importResult>>;
+  importProfile(login?: {
+    name: string;
+    password: string;
+  }): Promise<z.infer<typeof importResult>>;
 }
 const primary = {
   profile_error: z.enum([
@@ -155,6 +158,7 @@ const primary = {
     "electronRunning",
     "electronNeedsRecovery",
     "invalidElectronProfile",
+    "electronLoginRequired",
     "historyFull",
     "destinationUnavailable",
     "rollbackFailed",

@@ -11,7 +11,11 @@
     ipc
       .invoke(
         command,
-        profile ? { request: {} } : payload === undefined ? {} : { payload },
+        profile
+          ? { request: payload ?? {} }
+          : payload === undefined
+            ? {}
+            : { payload },
       )
       .then((reply) => {
         const operation =
@@ -68,7 +72,7 @@
 
   expose("marsElectronImport", {
     status: () => invoke("profile_electron_import_status", undefined, true),
-    importProfile: () => invoke("profile_import_electron", undefined, true),
+    importProfile: (login) => invoke("profile_import_electron", login, true),
   });
 
   const workbench = [

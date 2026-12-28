@@ -247,3 +247,46 @@ test("Stop targets only the active turn and validates the cancel acknowledgement
   expect(await result).toEqual(stopped);
   expect(await assistant.cancel?.(turnId)).toBe(false);
 });
+
+test("the import service verifies the selected Electron account without modifying its registry", async () => {
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { basename, join } = await import("node:path");
+  const { openAccounts } = await import("../src/main/accounts");
+  const root = await mkdtemp(join(tmpdir(), "mars-import-"));
+  try {
+    const store = await openAccounts(root);
+    const password = "an example passphrase";
+    await store.submit({ action: "create", name: "Ada", password });
+    const second = await store.submit({
+      action: "create",
+      name: "Grace",
+      password,
+    });
+    if (typeof second === "string") throw new Error(second);
+    const registry = join(root, "desktop-accounts.json");
+    const before = await readFile(registry);
+    const verify = async (name: string, secret: string) => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "../src-tauri/service-bridge.ts"),
+          "electron-import-login",
+        ],
+        {
+          stdin: new Blob([JSON.stringify({ root, name, password: secret })]),
+          stdout: "pipe",
+        },
+      );
+      return new Response(child.stdout).json();
+    };
+    expect(await verify("Ada", "incorrect password")).toBeNull();
+    expect(await verify("Ada", password)).toEqual({ account: "" });
+    expect(await verify("Grace", password)).toEqual({
+      account: basename(second.directory),
+    });
+    expect(await readFile(registry)).toEqual(before);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20000);

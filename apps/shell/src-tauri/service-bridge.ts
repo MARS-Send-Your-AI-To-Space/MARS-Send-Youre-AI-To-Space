@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { loadConnectionFile } from "@mars/contracts/connection-file";
 import { createProviderAdapter } from "@mars/providers";
 import { findComponent } from "../src/gen-ui/parser";
@@ -253,6 +253,20 @@ async function call() {
       operation: customized.length
         ? { action: "restore", id: entry.id, revision: status.revision }
         : action,
+    };
+  }
+  if (channel === "electron-import-login") {
+    const accounts = await openAccounts(request.root);
+    if (!accounts.enrolled) return null;
+    const result = await accounts.submit({
+      action: "login",
+      name: request.name,
+      password: request.password,
+    });
+    if (typeof result === "string") return null;
+    return {
+      account:
+        result.directory === request.root ? "" : basename(result.directory),
     };
   }
   if (channel === "login") {
