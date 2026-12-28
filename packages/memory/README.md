@@ -39,6 +39,8 @@ Search is deterministic FTS5 unicode61 keyword AND recall (underscore is a token
 
 ## Semantic retrieval
 
+With read approval, desktop task launches use the full snapshot when it fits. If facts compete for space, the workbench indexes changes and prioritizes matches to the request before filling remaining space in snapshot order. Existing launches retain their frozen context. Desktop packaging downloads and verifies the pinned Apache-2.0 MiniLM files at build time; the installed app runs them offline and does not load the model at startup.
+
 `retrieve(ctx, query, options?)` returns ranked hits with score breakdowns. Hybrid mode combines FTS5 BM25 (including an OR fallback for sparse exact matches), cosine similarity, evidence confidence and recency. Use `mode: "bm25"` for a lexical baseline or `mode: "semantic"` to omit lexical scoring. Owner-level profile memories are included by default; set `includeProfile: false` for project and visible workspace memories only.
 
 `maxChars` counts Unicode code points and `maxTokens` uses a conservative UTF-8 byte estimate, both for hit facts joined with `\n§\n`. Over-budget facts are skipped whole. Include any prompt framing or hit metadata in the caller's separate budget.

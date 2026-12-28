@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { FeatureExtractionPipeline } from "@huggingface/transformers";
@@ -129,8 +130,9 @@ export function createLocalEmbeddingProvider({
   };
 }
 
-const DEFAULT_NEURAL_MODEL = "Xenova/all-MiniLM-L6-v2";
-const DEFAULT_NEURAL_REVISION = "751bff37182d3f1213fa05d7196b954e230abad9";
+export const DEFAULT_NEURAL_MODEL = "Xenova/all-MiniLM-L6-v2";
+export const DEFAULT_NEURAL_REVISION =
+  "751bff37182d3f1213fa05d7196b954e230abad9";
 const neuralPipelines = new Map<string, Promise<FeatureExtractionPipeline>>();
 
 export interface NeuralEmbeddingOptions {
@@ -216,8 +218,12 @@ export function createNeuralEmbeddingProvider({
 }
 
 export function createDefaultEmbeddingProvider(): ResilientEmbeddingProvider {
+  const bundled = join(import.meta.dir, "../models");
   return createResilientEmbeddingProvider(
-    createNeuralEmbeddingProvider({ localFilesOnly: true }),
+    createNeuralEmbeddingProvider({
+      localFilesOnly: true,
+      ...(existsSync(bundled) ? { cacheDir: bundled } : {}),
+    }),
     createLocalEmbeddingProvider(),
   );
 }

@@ -154,7 +154,7 @@ import {
 import { journalHasUserTurn, projectJournal, readJournalFile } from "./journal";
 import {
   type FrozenMemorySchema,
-  freezeMemory,
+  freezeRankedMemory,
   recallHistory,
   serializedBytes,
   type WorkbenchMemory,
@@ -2805,13 +2805,15 @@ export async function createWorkbenchHost(
     context: RequestContext,
     approvals: Approvals,
     prompt: LaunchPrompt,
+    query: string,
   ): Promise<LaunchStage<z.infer<typeof FrozenMemorySchema>>> => {
     let memory: z.infer<typeof FrozenMemorySchema> | undefined;
     if (options.memory && approvals.read) {
       try {
-        memory = freezeMemory(
+        memory = await freezeRankedMemory(
+          options.memory,
           context,
-          await options.memory.snapshot(context),
+          query,
           prompt.instruction,
           prompt.remainingCapacity,
         );
@@ -3836,10 +3838,15 @@ export async function createWorkbenchHost(
         ),
         botSessions: model.capabilities.tools,
       });
-      const memory = await freezeLaunchMemory(context, params.approvals, {
-        instruction: baseInstruction,
-        remainingCapacity: capacity,
-      });
+      const memory = await freezeLaunchMemory(
+        context,
+        params.approvals,
+        {
+          instruction: baseInstruction,
+          remainingCapacity: capacity,
+        },
+        task.request.slice(0, 4096),
+      );
       const skills = await freezeLaunchSkills(
         params.approvals,
         memory.prompt,

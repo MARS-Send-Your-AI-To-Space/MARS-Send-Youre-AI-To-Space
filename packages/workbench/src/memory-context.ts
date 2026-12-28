@@ -6,7 +6,39 @@ import { type DurableMemoryStore, searchTerms } from "@mars/memory";
 import { z } from "zod";
 
 export type WorkbenchMemory = Pick<MemoryService, "snapshot"> &
-  Pick<DurableMemoryStore, "indexJournal" | "searchHistory">;
+  Pick<DurableMemoryStore, "indexJournal" | "searchHistory"> &
+  Partial<Pick<DurableMemoryStore, "retrieve" | "syncEmbeddings">>;
+
+export async function freezeRankedMemory(
+  memory: WorkbenchMemory,
+  context: RequestContext,
+  query: string,
+  instruction: string,
+  capacityBytes: number,
+) {
+  const initial = await memory.snapshot(context);
+  const frozen = freezeMemory(context, initial, instruction, capacityBytes);
+  if (!memory.retrieve || initial.entries.length < 2 || !frozen.omitted_entries)
+    return frozen;
+  await memory.syncEmbeddings?.(context);
+  const { hits } = await memory.retrieve(context, query);
+  // Use only the latest visible facts, never stale text from an in-flight lookup.
+  const snapshot = await memory.snapshot(context);
+  const rank = new Map(hits.map(({ entry }, i) => [entry.entry_id, i]));
+  return freezeMemory(
+    context,
+    {
+      revision: snapshot.revision,
+      entries: [...snapshot.entries].sort(
+        (a, b) =>
+          (rank.get(a.entry_id) ?? hits.length) -
+          (rank.get(b.entry_id) ?? hits.length),
+      ),
+    },
+    instruction,
+    capacityBytes,
+  );
+}
 
 /** The owner-side proposal lifecycle: review only submits; these decide. */
 export type WorkbenchMemoryProposals = Pick<
