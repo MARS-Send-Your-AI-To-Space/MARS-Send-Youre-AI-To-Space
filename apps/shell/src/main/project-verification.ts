@@ -358,6 +358,11 @@ async function detectWorkspaceManifests(
 ): Promise<ProjectWorkspaceManifest[]> {
   const patterns = readWorkspacePatterns(parsed);
   if (patterns.length === 0) return [];
+  const excluded = patterns
+    .filter((pattern) => pattern.startsWith("!"))
+    .map((pattern) =>
+      pattern.slice(1).replace(/^\.\//, "").replace(/\/+$/, ""),
+    );
   const seen = new Map<string, Buffer>();
   const addMember = async (segments: string[]) => {
     if (seen.size >= maxWorkspaceManifests) return;
@@ -368,7 +373,13 @@ async function detectWorkspaceManifests(
       if (!(await isRealDirectory(current))) return;
     }
     const relPath = `${segments.join("/")}/package.json`;
-    if (seen.has(relPath)) return;
+    if (
+      seen.has(relPath) ||
+      excluded.some((pattern) =>
+        matchesGlob(relPath, `${pattern}/package.json`),
+      )
+    )
+      return;
     try {
       const bytes = await readRegularFile(
         join(current, "package.json"),
@@ -526,18 +537,9 @@ export async function detectProjectDependencies(
           maxAliasCount: 32,
         });
         const patterns = readWorkspacePatterns({ workspaces: config });
-        const excluded = patterns
-          .filter((pattern) => pattern.startsWith("!"))
-          .map((pattern) => pattern.slice(1));
-        const members = await detectWorkspaceManifests(source, {
+        workspaceManifests = await detectWorkspaceManifests(source, {
           workspaces: patterns,
         });
-        workspaceManifests = members.filter(
-          (member) =>
-            !excluded.some((pattern) =>
-              matchesGlob(dirname(member.path), pattern),
-            ),
-        );
         // Bun installs from the private staging directory, not the pnpm checkout.
         if (workspaceManifests.length)
           packageJson = Buffer.from(

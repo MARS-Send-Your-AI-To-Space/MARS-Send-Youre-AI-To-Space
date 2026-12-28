@@ -641,7 +641,7 @@ test("stages pnpm members with dependencies when the root has none", async () =>
   await writeFile(join(source, "pnpm-lock.yaml"), "");
   await writeFile(
     join(source, "pnpm-workspace.yaml"),
-    "packages:\n  - 'packages/*'\n  - '!packages/skip'\n",
+    "packages:\n  - 'packages/*'\n  - '!packages/skip/**'\n",
   );
   for (const name of ["app", "skip"]) {
     await mkdir(join(source, "packages", name), { recursive: true });
