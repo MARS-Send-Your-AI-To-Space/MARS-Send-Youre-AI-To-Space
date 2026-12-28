@@ -3670,7 +3670,17 @@ export function createDesktopUI(host: DesktopHost) {
     });
     const close = modal(
       "Review learning",
-      el("div", {}, filters, body),
+      el(
+        "div",
+        {},
+        el(
+          "p",
+          { class: "muted" },
+          "Review untrusted content before approving.",
+        ),
+        filters,
+        body,
+      ),
       refresh,
       "Close",
     );
@@ -3756,6 +3766,14 @@ export function createDesktopUI(host: DesktopHost) {
         section.append(el("p", { class: "muted" }, `Reason: ${item.reason}`));
       if (item.status !== "pending") return section;
       const gated = "gate" in item && !item.gate.cleared;
+      if ("gate" in item)
+        section.append(
+          el(
+            "p",
+            { class: "muted" },
+            `Skill gate: ${item.gate.summary}${gated ? ". Approval requires an override." : ""}`,
+          ),
+        );
       const controls = el("div", { class: "learning-controls" });
       const actions = el("div", { class: "learning-actions" });
       const error = el("p", { role: "alert", class: "error" });
@@ -3770,17 +3788,7 @@ export function createDesktopUI(host: DesktopHost) {
         error.textContent = "";
         reason.value = "";
         actions.replaceChildren(reject, approve);
-        controls.replaceChildren(
-          el(
-            "p",
-            { class: "muted" },
-            gated
-              ? `Skill gate: ${item.gate.summary}. Approval requires an override.`
-              : "Review untrusted content before approving.",
-          ),
-          actions,
-          error,
-        );
+        controls.replaceChildren(actions, error);
       }
       function confirmReason(rejecting: boolean) {
         const prompt = rejecting
