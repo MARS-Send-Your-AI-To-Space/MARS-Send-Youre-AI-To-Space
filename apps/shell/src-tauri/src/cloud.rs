@@ -2,10 +2,15 @@ use crate::{
     authority::WindowKind,
     commands::{payload, permits, run_service, run_service_until, Busy, DesktopHost},
     history::{redact, valid_workspace, Chat, History},
+    profile::TauriProfilePaths,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cmp::Reverse,
+    fs,
+    io::{self, Write},
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
@@ -14,6 +19,7 @@ use std::{
 };
 use tauri::{ipc::Request, Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Cloud {
@@ -33,6 +39,7 @@ struct Status {
 #[derive(Clone, Deserialize)]
 struct Account {
     user: User,
+    origin: String,
     access_token: String,
     refresh_token: String,
     #[serde(skip)]
@@ -43,6 +50,64 @@ struct Account {
 struct User {
     id: String,
     email: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    origin: String,
+    owner: String,
+    workspace: String,
+}
+
+impl Binding {
+    fn for_account(account: &Account, workspace: &str) -> Self {
+        Self {
+            origin: account.origin.clone(),
+            owner: account.user.id.clone(),
+            workspace: workspace.into(),
+        }
+    }
+
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() && metadata.len() <= 4096 => {
+                Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+            }
+            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn bind(&self, path: &Path) -> io::Result<bool> {
+        if let Some(existing) = Self::read(path)? {
+            return Ok(existing == *self);
+        }
+        let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        let result = (|| {
+            file.write_all(&serde_json::to_vec(self)?)?;
+            file.sync_all()?;
+            fs::hard_link(&temp, path)
+        })();
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        match result {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Ok(Self::read(path)?.as_ref() == Some(self))
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -111,6 +176,16 @@ fn parse(value: Value) -> Option<Action> {
 }
 
 impl Cloud {
+    fn bind(
+        &self,
+        profile: &TauriProfilePaths,
+        workspace: &str,
+        account: &Account,
+    ) -> io::Result<bool> {
+        let directory = profile.private_subdir(Path::new("local-account"))?;
+        Binding::for_account(account, workspace).bind(&directory.join("cloud-account.json"))
+    }
+
     pub(crate) fn begin_project_switch(&self) -> Option<Busy<'_>> {
         Busy::claim(&self.busy)
     }
@@ -159,6 +234,11 @@ fn task_title(text: &str) -> String {
             units <= 100
         })
         .collect()
+}
+
+fn snapshot(mut chats: Vec<Chat>, tasks: &[&Value]) -> Value {
+    chats.sort_by_cached_key(|chat| (chat.id.to_ascii_lowercase(), Reverse(chat.id.clone())));
+    json!({"version":1,"chats":chats,"tasks":tasks})
 }
 
 fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> Option<Value> {
@@ -255,6 +335,14 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
     };
     let failure = || result("Could not sync. Local history is unchanged by cloud removal.");
     if matches!(action, Action::OAuth { .. } | Action::Verify { .. }) {
+        let binding = cloud.bind(&host.profile, &workspace, &account);
+        if !matches!(binding, Ok(true)) {
+            cloud.status.lock().ok()?.pending = None;
+            return result(match binding {
+                Ok(false) => "This profile is linked to another cloud account or project. Use the original account and project, or a separate profile.",
+                _ => "Could not open the cloud account binding. Local history was not uploaded.",
+            });
+        }
         let Some(current) = call(
             json!({"action":"generation","token":account.access_token}),
             15,
@@ -274,7 +362,7 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
             15,
         )
         .and_then(|value| serde_json::from_value::<Account>(value).ok())
-        .filter(|updated| updated.user.id == account.user.id) else {
+        .filter(|updated| updated.user.id == account.user.id && updated.origin == account.origin) else {
             return failure();
         };
         refreshed.generation = account.generation;
@@ -372,7 +460,7 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
             Ok(chats) => chats,
             Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
         };
-        let snapshot = json!({"version":1,"chats":chats,"tasks":tasks});
+        let snapshot = snapshot(chats, &tasks);
         if serde_json::to_vec(&snapshot).ok()?.len() > 8_000_000 {
             return result("The cloud snapshot exceeds the size limit.");
         }
@@ -438,6 +526,97 @@ pub(crate) async fn cloud_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::TauriProfileConfig;
+
+    fn profile(dir: &tempfile::TempDir) -> TauriProfilePaths {
+        TauriProfileConfig::new(dir.path(), None, None)
+            .create()
+            .unwrap()
+    }
+
+    fn account() -> Account {
+        serde_json::from_value(json!({
+            "user": {"id": "00000000-0000-4000-8000-000000000001", "email": "test@example.com"},
+            "origin": "https://fixture.example",
+            "access_token": "access",
+            "refresh_token": "refresh",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cloud_binding_survives_sign_out_and_rejects_another_owner_or_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = profile(&dir);
+        let workspace = "a".repeat(64);
+        let account = account();
+        let cloud = Cloud::default();
+        assert!(cloud.bind(&profile, &workspace, &account).unwrap());
+        cloud.status.lock().unwrap().account = Some(account.clone());
+        cloud.unlink_project();
+        assert!(cloud.status.lock().unwrap().account.is_none());
+
+        let path = profile.root().join("local-account/cloud-account.json");
+        let binding: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            binding,
+            json!({"origin": account.origin, "owner": account.user.id, "workspace": workspace})
+        );
+
+        let restarted = Cloud::default();
+        let mut other_owner = account.clone();
+        other_owner.user.id = "00000000-0000-4000-8000-000000000002".into();
+        let mut other_origin = account.clone();
+        other_origin.origin = "https://another.example".into();
+        assert!(!restarted.bind(&profile, &workspace, &other_owner).unwrap());
+        assert!(!restarted.bind(&profile, &workspace, &other_origin).unwrap());
+        assert!(!restarted.bind(&profile, &"b".repeat(64), &account).unwrap());
+        assert!(restarted.bind(&profile, &workspace, &account).unwrap());
+    }
+
+    #[test]
+    fn cloud_binding_fails_closed_if_its_file_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = profile(&dir);
+        let directory = profile.private_subdir(Path::new("local-account")).unwrap();
+        let path = directory.join("cloud-account.json");
+        fs::write(&path, b"not JSON").unwrap();
+        assert!(Cloud::default()
+            .bind(&profile, &"a".repeat(64), &account())
+            .is_err());
+        assert_eq!(fs::read(path).unwrap(), b"not JSON");
+    }
+
+    #[test]
+    fn snapshot_serialization_sorts_chats_by_id_independent_of_recency() {
+        let chat = |id: &str| Chat {
+            id: format!("{id}0000000-0000-4000-8000-000000000000"),
+            title: id.into(),
+            messages: vec![],
+        };
+        let a = chat("a");
+        let b = chat("B");
+        let c = chat("c");
+        let first = snapshot(vec![c.clone(), a.clone(), b.clone()], &[]);
+        let second = snapshot(vec![b, c, a], &[]);
+        assert_eq!(
+            serde_json::to_vec(&first).unwrap(),
+            serde_json::to_vec(&second).unwrap()
+        );
+        assert_eq!(
+            first["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|chat| chat["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["a", "B", "c"]
+        );
+        assert_eq!(
+            snapshot(vec![], &[]),
+            json!({"version":1,"chats":[],"tasks":[]})
+        );
+    }
 
     #[test]
     fn switching_excludes_sync_and_unlinks_the_previous_workspace() {
@@ -453,6 +632,7 @@ mod tests {
             status.account = Some(
                 serde_json::from_value(json!({
                     "user":{"id":"test","email":"test@example.com"},
+                    "origin":"https://fixture.example",
                     "access_token":"test","refresh_token":"test"
                 }))
                 .unwrap(),

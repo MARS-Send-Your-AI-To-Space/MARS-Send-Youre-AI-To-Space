@@ -57,18 +57,20 @@ export async function cloudCall(request: Record<string, unknown>) {
     if (!response.ok) throw new Error("Cloud service unavailable");
     return JSON.parse(await readBoundedUtf8(response, 8_000_000));
   };
+  const authenticate = async (path: string, body: unknown) => ({
+    ...session.parse(await api(path, body)),
+    origin,
+  });
   switch (request.action) {
     case "email":
       await api("/auth/v1/otp", { email: request.email, create_user: true });
       return true;
     case "verify":
-      return session.parse(
-        await api("/auth/v1/verify", {
-          email: request.email,
-          token: request.code,
-          type: "email",
-        }),
-      );
+      return authenticate("/auth/v1/verify", {
+        email: request.email,
+        token: request.code,
+        type: "email",
+      });
     case "oauth": {
       const provider = config.providers.find(
         (provider) => provider === request.provider,
@@ -92,14 +94,12 @@ export async function cloudCall(request: Record<string, unknown>) {
         },
         AbortSignal.timeout(180_000),
       );
-      return session.parse(await api("/auth/v1/token?grant_type=pkce", body));
+      return authenticate("/auth/v1/token?grant_type=pkce", body);
     }
     case "refresh":
-      return session.parse(
-        await api("/auth/v1/token?grant_type=refresh_token", {
-          refresh_token: request.token,
-        }),
-      );
+      return authenticate("/auth/v1/token?grant_type=refresh_token", {
+        refresh_token: request.token,
+      });
     case "pull":
       return (
         rows.parse(
