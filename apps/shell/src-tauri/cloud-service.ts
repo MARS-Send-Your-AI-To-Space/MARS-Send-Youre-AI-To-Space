@@ -1,5 +1,7 @@
 import { readBoundedUtf8 } from "@mars/contracts/bounded-read";
 import { z } from "zod";
+import { redactChatText } from "../src/gen-ui/redaction";
+import { cloudChat } from "../src/main/cloud-chat";
 import { launchCloudConfig } from "../src/main/cloud-config";
 import { browserCode } from "../src/main/cloud-oauth";
 import { AssistantSessionSchema } from "../src/shared/assistant";
@@ -37,6 +39,14 @@ const rows = z
   .max(1);
 
 export async function cloudCall(request: Record<string, unknown>) {
+  if (request.action === "project") {
+    return snapshot.shape.chats.parse(request.chats).map((chat) =>
+      cloudChat(chat, {
+        mask: (text) => redactChatText(text, []),
+        omitted: () => false,
+      }),
+    );
+  }
   const config = launchCloudConfig(process.env);
   if (!config) return null;
   if (request.action === "status") return config.providers;

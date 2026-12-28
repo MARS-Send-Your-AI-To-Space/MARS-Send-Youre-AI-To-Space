@@ -267,6 +267,16 @@ impl<'a> History<'a> {
         known: &[String],
         forks: &mut Vec<Value>,
     ) -> Result<Vec<Chat>, HistoryError> {
+        self.merge_projected(incoming, known, forks, &[])
+    }
+
+    pub(crate) fn merge_projected(
+        &self,
+        incoming: Vec<Chat>,
+        known: &[String],
+        forks: &mut Vec<Value>,
+        projections: &[(Chat, Chat)],
+    ) -> Result<Vec<Chat>, HistoryError> {
         let mut moved = Vec::new();
         if incoming.len() > CLOUD_LIMIT {
             return Err(HistoryError::Invalid);
@@ -284,10 +294,25 @@ impl<'a> History<'a> {
         tx.execute_batch(SCHEMA)?;
         let local = read(&tx, known)?;
         for chat in incoming.into_iter().rev() {
-            let chat = chat.scrub(known);
+            let mut chat = chat.scrub(known);
             let encoded = serde_json::to_string(&chat).map_err(|_| HistoryError::Invalid)?;
             let mask_id = digest(&encoded);
             let prior = local.iter().find(|session| session.chat.id == chat.id);
+            // Compare the masked wire prefix, but retain the local form and answers.
+            if let Some((original, wire)) = projections.iter().find(|(original, wire)| {
+                original.id == chat.id
+                    && prior.is_some_and(|p| p.chat == *original)
+                    && wire.id == chat.id
+                    && wire.messages.len() == original.messages.len()
+            }) {
+                if wire.messages.starts_with(&chat.messages) {
+                    continue;
+                }
+                if chat.messages.starts_with(&wire.messages) {
+                    chat.messages[..original.messages.len()].clone_from_slice(&original.messages);
+                    chat.title.clone_from(&original.title);
+                }
+            }
             match prior {
                 Some(prior) if prior.chat.messages.starts_with(&chat.messages) => {}
                 Some(prior) if chat.messages.starts_with(&prior.chat.messages) => put(&tx, &chat)?,

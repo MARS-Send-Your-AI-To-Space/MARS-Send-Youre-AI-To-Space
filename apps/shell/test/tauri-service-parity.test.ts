@@ -6,6 +6,37 @@ import { CATALOG } from "../src/runtime/extension-catalog";
 
 const service = join(import.meta.dir, "../src-tauri/service-bridge.ts");
 
+test("Tauri cloud strips credential-labelled forms and their generic answers", () => {
+  const interaction = {
+    messageIndex: 1,
+    action: {
+      componentId: "example",
+      event: "submit",
+      payload: { values: { input1: "answer-canary" } },
+    },
+  };
+  const chats = [
+    {
+      id: crypto.randomUUID(),
+      title: "Setup",
+      messages: [
+        { role: "user", content: "Configure" },
+        {
+          role: "assistant",
+          content:
+            '<gen-ui name="ParameterForm" id="example">{"fields":[{"id":"input1","type":"text","label":"Database password","value":"default-canary"}]}</gen-ui>',
+        },
+        { role: "user", content: "answer-canary", interaction },
+        { role: "assistant", content: "Done" },
+      ],
+    },
+  ];
+  const wire = call("cloud", { action: "project", chats });
+  expect(JSON.stringify(wire)).not.toContain("canary");
+  expect(wire[0].messages[2]).toEqual({ role: "user", content: "[redacted]" });
+  expect(call("cloud", { action: "project", chats: wire })).toEqual(wire);
+});
+
 function call(channel: string, payload: object, root = "", env = process.env) {
   const reply = Bun.spawnSync(
     [process.execPath, "--no-env-file", service, channel, "", root, root],

@@ -457,11 +457,27 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
         } else {
             serde_json::from_value(row["payload"]["chats"].clone()).ok()?
         };
-        let chats = match history.merge_cloud_with_forks(incoming, &known, forks) {
+        let project = |chats: &[Chat]| -> Option<Vec<Chat>> {
+            if chats.is_empty() {
+                return Some(Vec::new());
+            }
+            let projected = call(json!({"action":"project","chats":chats}), 15)?;
+            serde_json::from_value(projected).ok()
+        };
+        let originals: Vec<_> = history
+            .list(&known)
+            .ok()?
+            .into_iter()
+            .map(|s| s.chat)
+            .filter(|c| incoming.iter().any(|r| r.id == c.id))
+            .collect();
+        let wire = project(&originals)?;
+        let projections: Vec<_> = originals.into_iter().zip(wire).collect();
+        let chats = match history.merge_projected(incoming, &known, forks, &projections) {
             Ok(chats) => chats,
             Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
         };
-        let snapshot = snapshot(chats, &tasks);
+        let snapshot = snapshot(project(&chats)?, &tasks);
         if serde_json::to_vec(&snapshot).ok()?.len() > 8_000_000 {
             return result("The cloud snapshot exceeds the size limit.");
         }
