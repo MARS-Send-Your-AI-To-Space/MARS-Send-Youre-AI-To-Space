@@ -77,7 +77,13 @@ const encoder = new TextEncoder();
 // substitutions, reordered subjects, or changes to quantities and polarity.
 function isElaboration(a: string, b: string): boolean {
   const tokens = (text: string) =>
-    (text.toLowerCase().match(/[\p{L}\p{N}_]+|[^\s]/gu) ?? []).map(stem);
+    (
+      text
+        .trimEnd()
+        .replace(/\.$/, "")
+        .toLowerCase()
+        .match(/[\p{L}\p{N}_]+|[^\s]/gu) ?? []
+    ).map(stem);
   const left = tokens(a);
   const right = tokens(b);
   const [short, long] =

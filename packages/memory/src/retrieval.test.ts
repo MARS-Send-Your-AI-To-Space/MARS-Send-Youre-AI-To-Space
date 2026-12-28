@@ -366,6 +366,19 @@ test("confidence and half-life rerank equally relevant evidence; semantically du
   ).toBeCloseTo(0.25);
 });
 
+test("a terminal period does not consume another result slot", async () => {
+  const { store } = open();
+  await add(
+    store,
+    main,
+    entry("first", "Redis caches lookup responses"),
+    entry("second", "Redis caches lookup responses."),
+  );
+  const result = await store.retrieve(main, "Redis");
+  expect(result.hits).toHaveLength(1);
+  expect(result.deduplicatedCount).toBe(1);
+});
+
 test("similar embeddings do not hide distinct rules or negation", async () => {
   const { store } = open();
   await add(
