@@ -180,6 +180,9 @@ fn dispatch(window: &WebviewWindow, mut value: Value) -> Value {
             return failure("Command cancelled. Nothing was run.");
         }
         command_run.start();
+        if host.closing.load(std::sync::atomic::Ordering::Acquire) {
+            return failure("Command cancelled. Nothing was run.");
+        }
         _running = Some(command_run);
     }
     let running = _running.is_some();

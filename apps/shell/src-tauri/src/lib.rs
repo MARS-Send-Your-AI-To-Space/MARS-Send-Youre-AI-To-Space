@@ -142,25 +142,25 @@ pub fn run() {
                     WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 )
             {
-                let host = window.state::<commands::DesktopHost>();
-                host.closing
-                    .store(true, std::sync::atomic::Ordering::Release);
-                ide::stop_running(&host);
-                host.model_generation
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                stop_workbench(window.app_handle());
+                shutdown(window.app_handle());
             }
         })
         .build(tauri::generate_context!())
         .expect("could not build the MARS Tauri shell")
         .run(|app, event| {
             if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-                stop_workbench(app);
+                shutdown(app);
             }
         });
 }
 
-fn stop_workbench(app: &tauri::AppHandle) {
+fn shutdown(app: &tauri::AppHandle) {
+    let host = app.state::<commands::DesktopHost>();
+    if !host.closing.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        host.model_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    ide::stop_running(&host);
     let workbench = app
         .state::<ManagedWorkbench>()
         .lock()
