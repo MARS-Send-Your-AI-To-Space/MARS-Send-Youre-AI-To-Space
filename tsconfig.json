@@ -13,5 +13,8 @@
     "skipLibCheck": true
   },
   "include": ["apps/**/*.ts", "packages/**/*.ts", "scripts/**/*.ts"],
-  "exclude": ["packages/evaluation/fixtures/**"]
+  "exclude": [
+    "apps/shell/src-tauri/target/**",
+    "packages/evaluation/fixtures/**"
+  ]
 }

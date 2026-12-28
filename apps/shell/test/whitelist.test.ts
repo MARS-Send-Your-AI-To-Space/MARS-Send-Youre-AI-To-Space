@@ -72,6 +72,7 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
       on: (channel: string, listener: () => void) => {
         listeners.set(channel, listener);
       },
+      removeListener: (channel: string) => listeners.delete(channel),
       invoke: (...args: unknown[]) => {
         calls.push(args);
         return Promise.resolve({ ok: true, result: null });
@@ -104,12 +105,15 @@ test("the preload exposes only the frozen workbench, assistant, team chat, patch
   expect(Object.isFrozen(teamApi)).toBe(true);
   const assistant = exposed[1]?.[1] as AssistantApi;
   let refreshed = false;
-  assistant.onWorkbenchChanged?.(() => {
+  expect(assistant.cancel).toBeUndefined();
+  const stop = assistant.onWorkbenchChanged?.(() => {
     refreshed = true;
   });
   expect(refreshed).toBe(false);
   listeners.get(WORKBENCH_CHANGED)?.();
   expect(refreshed).toBe(true);
+  stop?.();
+  expect(listeners.has(WORKBENCH_CHANGED)).toBe(false);
   const handoff = exposed[3]?.[1] as PatchHandoffApi;
   expect(Object.isFrozen(handoff)).toBe(true);
   expect(Object.keys(handoff)).toEqual(["save"]);

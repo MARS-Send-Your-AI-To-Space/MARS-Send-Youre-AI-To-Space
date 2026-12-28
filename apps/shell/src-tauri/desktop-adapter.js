@@ -1,9 +1,27 @@
 (() => {
   if (window !== window.top) return;
+  let validate;
+  Object.defineProperty(window, "__MARS_BIND__", {
+    value(checkReply) {
+      if (!validate) validate = checkReply;
+    },
+  });
   const ipc = window.__TAURI_INTERNALS__;
   const invoke = (command, payload) =>
     ipc
       .invoke(command, payload === undefined ? {} : { payload })
+      .then((reply) => {
+        const operation =
+          typeof payload === "string"
+            ? payload
+            : (payload?.method ?? payload?.action);
+        if (validate?.(command, operation, reply)) return reply;
+        throw {
+          kind: "desktop_host_transport",
+          code: "invalid_response",
+          message: "The desktop host returned an invalid response.",
+        };
+      })
       .catch((error) => {
         if (error?.kind === "desktop_host_transport") throw error;
         throw {
@@ -24,6 +42,9 @@
   }
   if (location.pathname === "/settings.html") {
     expose("marsModelSettings", {
+      async close() {
+        await invoke("model_settings_close");
+      },
       hasKey: (id) => invoke("model_settings_has_key", id ?? null),
       setKey: (key, providerId) =>
         invoke("model_settings_set_key", { key, providerId }),
@@ -94,14 +115,7 @@
   });
   expose("marsIde", { call: (request) => invoke("ide_call", request) });
   expose("marsCloud", {
-    async request(request) {
-      return (
-        (await invoke("cloud_request", request)) ?? {
-          phase: "unavailable",
-          message: "Cloud sync is unavailable.",
-        }
-      );
-    },
+    request: (request) => invoke("cloud_request", request),
   });
   expose("marsPilotDiagnostics", {
     async request(request) {
@@ -120,8 +134,8 @@
   const target = { kind: "WebviewWindow", label: "main" };
   const listen = (event, callback) => {
     let active = true;
-    const handler = ipc.transformCallback(({ payload }) => {
-      if (active) callback(payload);
+    const handler = ipc.transformCallback((message) => {
+      if (active && message?.event === event) callback(message.payload);
     });
     const registered = ipc.invoke("plugin:event|listen", {
       event,
@@ -132,14 +146,22 @@
       if (!active) return;
       active = false;
       disposers.delete(unlisten);
+      ipc.unregisterCallback(handler);
       void registered
         .then(
-          (eventId) => ipc.invoke("plugin:event|unlisten", { event, eventId }),
+          (eventId) => {
+            window.__TAURI_EVENT_PLUGIN_INTERNALS__?.unregisterListener(
+              event,
+              eventId,
+            );
+            return ipc.invoke("plugin:event|unlisten", { event, eventId });
+          },
           () => undefined,
         )
         .catch(() => undefined);
     };
     disposers.add(unlisten);
+    void registered.catch(unlisten);
     return { registered, unlisten };
   };
   window.addEventListener(
@@ -188,13 +210,14 @@
         deltaListener = listen("mars-shell:assistant-delta", (delta) => {
           if (
             activeTurns.get(delta?.turnId)?.stopped === false &&
+            Object.keys(delta).length === 2 &&
             typeof delta.text === "string" &&
             delta.text.length <= 32000
           ) {
             for (const deliver of deltas) deliver(delta);
           }
         });
-      void deltaListener.registered.catch(() => undefined);
+
       const deliver = (delta) => callback(delta);
       deltas.add(deliver);
       return () => {
@@ -204,9 +227,7 @@
       };
     },
     onWorkbenchChanged(callback) {
-      const sub = listen("mars-shell:workbench-changed", () => callback());
-      void sub.registered.catch(() => undefined);
-      return sub.unlisten;
+      return listen("mars-shell:workbench-changed", () => callback()).unlisten;
     },
   });
   const edit = listen("mars-shell:ide-edit", (action) => {
@@ -220,18 +241,15 @@
       document.execCommand(action);
     }
   });
-  void edit.registered.catch(() => undefined);
-  expose("marsMenu", {
-    async act(action) {
-      if (action === "undo" || action === "redo") await edit.registered;
-      await invoke("menu_act", action);
-    },
-  });
-  const subscribe = (event, callback) => {
-    const sub = listen(event, callback);
-    void sub.registered.catch(() => undefined);
-    return sub.unlisten;
-  };
+
+  if (!/mac/i.test(window.navigator.platform))
+    expose("marsMenu", {
+      async act(action) {
+        if (action === "undo" || action === "redo") await edit.registered;
+        await invoke("menu_act", action);
+      },
+    });
+  const subscribe = (event, callback) => listen(event, callback).unlisten;
   expose("marsWelcome", {
     claim: () => invoke("welcome_claim"),
     async present() {
