@@ -13,9 +13,13 @@ fn main() {
         ] {
             println!("cargo:rerun-if-changed={path}");
         }
-        // Cargo puts build script output in <profile>/build/<crate>/out.
+        // Cargo puts build script output in <profile>/build/<crate and hash>/out.
         let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-        let target = out.ancestors().nth(3).unwrap();
+        let target = out
+            .ancestors()
+            .find(|dir| dir.ends_with("build"))
+            .and_then(|dir| dir.parent())
+            .expect("missing Cargo build directory");
         let status = Command::new("bun")
             .args(["../scripts/package.ts", "--stage-tauri"])
             .arg(target)
