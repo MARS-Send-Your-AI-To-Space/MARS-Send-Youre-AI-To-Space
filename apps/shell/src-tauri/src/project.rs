@@ -77,6 +77,11 @@ fn selection(profile: &TauriProfilePaths) -> PathBuf {
 
 fn demo_source(profile: &TauriProfilePaths) -> io::Result<PathBuf> {
     let demo = profile.private_subdir(Path::new(DEMO))?;
+    let _ = seed_demo_readme(&demo);
+    Ok(demo)
+}
+
+fn seed_demo_readme(demo: &Path) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -89,24 +94,25 @@ fn demo_source(profile: &TauriProfilePaths) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    Ok(demo)
+    Ok(())
 }
 
 impl Project {
     pub(crate) fn initial(profile: &TauriProfilePaths) -> io::Result<Self> {
-        let demo = demo_source(profile)?;
         if let Ok(metadata) = fs::symlink_metadata(selection(profile)) {
             if metadata.is_file() && metadata.len() <= 64 * 1024 {
                 if let Ok(bytes) = fs::read(selection(profile)) {
                     if let Ok(source) = serde_json::from_slice::<PathBuf>(&bytes) {
                         if let Ok(project) = Self::open(profile, &source) {
-                            return Ok(project);
+                            if !project.demo {
+                                return Ok(project);
+                            }
                         }
                     }
                 }
             }
         }
-        Self::open(profile, &demo)
+        Self::open(profile, &demo_source(profile)?)
     }
 
     fn open(profile: &TauriProfilePaths, source: &Path) -> io::Result<Self> {
@@ -346,6 +352,20 @@ mod tests {
         fs::write(&readme, "Custom instructions").unwrap();
         demo_source(&profile).unwrap();
         assert_eq!(fs::read_to_string(&readme).unwrap(), "Custom instructions");
+    }
+
+    #[test]
+    fn saved_project_starts_even_when_demo_is_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = TauriProfileConfig::new(temp.path(), None, None)
+            .create()
+            .unwrap();
+        let folder = temp.path().join("local");
+        fs::create_dir(&folder).unwrap();
+        let project = Project::open(&profile, &folder).unwrap();
+        project.persist(&profile).unwrap();
+        fs::write(profile.root().join(DEMO), "not a directory").unwrap();
+        assert_eq!(Project::initial(&profile).unwrap(), project);
     }
 
     #[test]
