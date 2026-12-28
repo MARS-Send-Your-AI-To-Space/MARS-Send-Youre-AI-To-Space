@@ -4,13 +4,13 @@ import type {
   ProviderKeySummary,
   ProviderKind,
 } from "../shared/desktop-model";
+import { settingsReply } from "../shared/tauri-replies";
 import {
   DARK_SCHEME,
   DESKTOP_STORAGE,
   desktopTheme,
   parseDesktopData,
 } from "./desktop-store";
-import { settingsReply } from "../shared/tauri-replies";
 import { settingsActions } from "./settings-actions";
 
 const scheme = window.matchMedia(DARK_SCHEME);
