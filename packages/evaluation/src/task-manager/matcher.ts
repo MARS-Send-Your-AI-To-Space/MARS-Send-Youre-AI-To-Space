@@ -328,6 +328,14 @@ export function matchEvaluationTasksForSkill(
   const allowedSplits = new Set<EvalTaskSplit>(splits);
   const minTasks = options.min_tasks ?? GATE_POLICY.min_trials;
   const maxTasks = options.max_tasks ?? Math.max(20, minTasks);
+  if (
+    !Number.isSafeInteger(minTasks) ||
+    minTasks < 1 ||
+    !Number.isSafeInteger(maxTasks) ||
+    maxTasks < 1
+  ) {
+    throw new RangeError("Task limits must be positive integers.");
+  }
   const minRelevance = options.min_relevance_score ?? 0.15;
   const evidenceThreshold =
     options.evidence_near_duplicate_threshold ??
@@ -388,7 +396,11 @@ export function matchEvaluationTasksForSkill(
       });
       continue;
     }
-    if (evidenceIds.has(task.task_id)) {
+    if (
+      evidenceIds.has(task.task_id) ||
+      (task.provenance.source_task_id &&
+        evidenceIds.has(task.provenance.source_task_id))
+    ) {
       excluded.push({
         task_id: task.task_id,
         reason: "evidence_task_id",

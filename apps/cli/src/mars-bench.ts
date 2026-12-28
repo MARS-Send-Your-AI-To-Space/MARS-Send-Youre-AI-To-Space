@@ -137,6 +137,10 @@ export async function runBenchTasks(
         skill_name: values["skill-name"] ?? "candidate-skill",
         content,
         evidence_task_ids: evidenceIds,
+        evidence_requests: repo
+          .list()
+          .filter((task) => evidenceIds.includes(task.task_id))
+          .map((task) => task.request),
       },
       {
         splits: values.split
