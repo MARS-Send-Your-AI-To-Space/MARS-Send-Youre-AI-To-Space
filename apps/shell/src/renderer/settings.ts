@@ -110,7 +110,7 @@ function showCustomMode(active: boolean) {
 function updateProviderDetail(
   present: boolean,
   provider?: ProviderKeySummary,
-  activeChatProvider?: string,
+  state?: ModelSettingsState,
 ) {
   const name = provider?.label ?? "OpenRouter";
   const host = provider?.keyPageHost ?? "openrouter.ai/settings/keys";
@@ -158,7 +158,9 @@ function updateProviderDetail(
   }
   if (useForChat) {
     const canActivate =
-      Boolean(provider?.configured) && provider?.id !== activeChatProvider;
+      Boolean(provider?.configured) &&
+      provider?.id !==
+        (state?.preferredChatProvider ?? state?.activeChatProvider);
     useForChat.hidden = !canActivate;
   }
   if (deleteCustom) {
@@ -213,20 +215,12 @@ if (settings && form && input && save && clear && status) {
     clear,
     status,
     showKeyMode: (present, provider) => {
-      updateProviderDetail(
-        present,
-        provider,
-        actions.state()?.activeChatProvider,
-      );
+      updateProviderDetail(present, provider, actions.state());
     },
     onStateChange: (state, selectedId) => {
       renderProviderList(state, selectedId, (id) => actions.selectProvider(id));
       const selected = state.providers.find((item) => item.id === selectedId);
-      updateProviderDetail(
-        Boolean(selected?.removable),
-        selected,
-        state.activeChatProvider,
-      );
+      updateProviderDetail(Boolean(selected?.removable), selected, state);
     },
   });
   void actions.initialize();

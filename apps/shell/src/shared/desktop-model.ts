@@ -172,6 +172,7 @@ export type ProviderKeySummary = {
 export type ModelSettingsState = {
   providers: ProviderKeySummary[];
   activeChatProvider: string;
+  preferredChatProvider?: string | undefined;
   secureStorageAvailable: boolean;
 };
 

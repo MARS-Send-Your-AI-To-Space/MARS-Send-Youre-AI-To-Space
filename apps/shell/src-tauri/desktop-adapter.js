@@ -75,6 +75,9 @@
     importProfile: (login) => invoke("profile_import_electron", login, true),
   });
 
+  expose("marsAppearance", {
+    setTheme: (theme) => invoke("set_desktop_theme", theme),
+  });
   const workbench = [
     "workbench.describe",
     "tasks.list",

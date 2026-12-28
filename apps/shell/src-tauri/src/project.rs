@@ -75,21 +75,44 @@ fn selection(profile: &TauriProfilePaths) -> PathBuf {
     profile.root().join("project.json")
 }
 
+fn demo_source(profile: &TauriProfilePaths) -> io::Result<PathBuf> {
+    let demo = profile.private_subdir(Path::new(DEMO))?;
+    let _ = seed_demo_readme(&demo);
+    Ok(demo)
+}
+
+fn seed_demo_readme(demo: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(demo.join("README.md")) {
+        Ok(mut file) => file.write_all(b"# MARS demo project\n\nThis is a sample project you can give to the MARS agent. Try: summarize the README and suggest a next step.\n")?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 impl Project {
     pub(crate) fn initial(profile: &TauriProfilePaths) -> io::Result<Self> {
-        let demo = profile.private_subdir(Path::new(DEMO))?;
         if let Ok(metadata) = fs::symlink_metadata(selection(profile)) {
             if metadata.is_file() && metadata.len() <= 64 * 1024 {
                 if let Ok(bytes) = fs::read(selection(profile)) {
                     if let Ok(source) = serde_json::from_slice::<PathBuf>(&bytes) {
                         if let Ok(project) = Self::open(profile, &source) {
-                            return Ok(project);
+                            if !project.demo {
+                                return Ok(project);
+                            }
                         }
                     }
                 }
             }
         }
-        Self::open(profile, &demo)
+        Self::open(profile, &demo_source(profile)?)
     }
 
     fn open(profile: &TauriProfilePaths, source: &Path) -> io::Result<Self> {
@@ -167,10 +190,7 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
             };
             path.into_path().map_err(|_| ())?
         }
-        ProjectAction::Demo => host
-            .profile
-            .private_subdir(Path::new(DEMO))
-            .map_err(|_| ())?,
+        ProjectAction::Demo => demo_source(&host.profile).map_err(|_| ())?,
         ProjectAction::Example => {
             host.profile
                 .private_subdir(Path::new(EXAMPLE))
@@ -253,10 +273,12 @@ pub(crate) fn prepare(app: &AppHandle, project: &Project) -> Result<WorkbenchSpe
         })
         .collect();
     init.insert("providerKeys".into(), json!(provider_keys));
-    init.insert("customProviders".into(), json!(providers.iter().filter(|p| p.env_var.starts_with("MARS_PROVIDER_")).map(|p| {
-        let serialized = json!(p);
-        json!({"id":p.id,"kind":serialized["kind"],"baseUrl":p.base_url,"apiKeyEnv":p.env_var,"defaultModel":p.default_model})
-    }).collect::<Vec<_>>()));
+    let custom: Vec<_> = providers
+        .iter()
+        .filter(|p| p.env_var.starts_with("MARS_PROVIDER_"))
+        .map(|p| p.workbench_config())
+        .collect();
+    init.insert("customProviders".into(), Value::Array(custom));
     spec.init = Some(Value::Object(init));
     Ok(spec)
 }
@@ -337,6 +359,36 @@ fn restart<T>(
 mod tests {
     use super::*;
     use crate::profile::TauriProfileConfig;
+
+    #[test]
+    fn demo_seeds_missing_readme_and_preserves_existing_contents() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = TauriProfileConfig::new(temp.path(), None, None)
+            .create()
+            .unwrap();
+        let readme = Project::initial(&profile).unwrap().source.join("README.md");
+        assert_eq!(
+            fs::read_to_string(&readme).unwrap(),
+            "# MARS demo project\n\nThis is a sample project you can give to the MARS agent. Try: summarize the README and suggest a next step.\n"
+        );
+        fs::write(&readme, "Custom instructions").unwrap();
+        demo_source(&profile).unwrap();
+        assert_eq!(fs::read_to_string(&readme).unwrap(), "Custom instructions");
+    }
+
+    #[test]
+    fn saved_project_starts_even_when_demo_is_unavailable() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = TauriProfileConfig::new(temp.path(), None, None)
+            .create()
+            .unwrap();
+        let folder = temp.path().join("local");
+        fs::create_dir(&folder).unwrap();
+        let project = Project::open(&profile, &folder).unwrap();
+        project.persist(&profile).unwrap();
+        fs::write(profile.root().join(DEMO), "not a directory").unwrap();
+        assert_eq!(Project::initial(&profile).unwrap(), project);
+    }
 
     #[test]
     fn project_selection_is_persistent_and_workbench_state_is_isolated() {

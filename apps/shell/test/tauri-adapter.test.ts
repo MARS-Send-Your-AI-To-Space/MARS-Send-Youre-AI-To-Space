@@ -177,6 +177,16 @@ test("reply validation follows the command and method, not just ok", async () =>
     window.marsAssistant?.request({ action: "load" }),
   ).rejects.toMatchObject(invalid);
   const settings = webview("/settings.html");
+  const fallback = {
+    providers: [],
+    activeChatProvider: "test",
+    preferredChatProvider: "saved",
+    secureStorageAvailable: true,
+  };
+  settings.respond(fallback);
+  expect(await settings.window.marsModelSettings?.listProviders()).toEqual(
+    fallback,
+  );
   settings.respond({
     providers: [{}],
     activeChatProvider: "test",
@@ -290,3 +300,15 @@ test("the import service verifies the selected Electron account without modifyin
     await rm(root, { recursive: true, force: true });
   }
 }, 20000);
+
+test("only the primary window can publish the resolved desktop palette", async () => {
+  const { window, calls, respond } = webview();
+  expect(webview("/settings.html").window.marsAppearance).toBeUndefined();
+  expect(webview("/account.html").window.marsAppearance).toBeUndefined();
+  await window.marsAppearance?.setTheme("mars");
+  expect(calls).toEqual([["set_desktop_theme", { payload: "mars" }]]);
+  respond("mars");
+  await expect(window.marsAppearance?.setTheme("dark")).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+});

@@ -14,6 +14,7 @@ fn main() {
             "welcome_present",
             "welcome_finish",
             "menu_act",
+            "set_desktop_theme",
             "extensions_call",
             "account_call",
             "cloud_request",

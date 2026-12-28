@@ -37,6 +37,7 @@ pub fn run() {
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .manage(ManagedWorkbench::default())
+        .manage(Mutex::new(windows::DesktopTheme::Light))
         .invoke_handler(tauri::generate_handler![
             commands::workbench_rpc,
             commands::team_chat_call,
@@ -53,6 +54,7 @@ pub fn run() {
             windows::welcome_present,
             windows::welcome_finish,
             windows::menu_act,
+            windows::set_desktop_theme,
             settings::model_settings_close,
             settings::model_settings_has_key,
             settings::model_settings_set_key,

@@ -109,6 +109,9 @@ type Page =
 export type DesktopHost = {
   document: Document;
   marsWorkbench?: ShellBridge;
+  marsAppearance?: {
+    setTheme(theme: ReturnType<typeof desktopTheme>): Promise<void>;
+  };
   marsAssistant?: AssistantApi;
   marsClipboard?: ClipboardApi;
   marsExtensions?: ExtensionsApi;
@@ -174,11 +177,16 @@ export function createDesktopUI(host: DesktopHost) {
     storageAvailable = false;
   }
   const scheme = host.matchMedia?.(DARK_SCHEME);
-  const applyTheme = () =>
-    doc.documentElement.setAttribute(
-      "data-theme",
-      desktopTheme(data, scheme?.matches),
-    );
+  let publishedTheme: ReturnType<typeof desktopTheme> | undefined;
+  const applyTheme = () => {
+    const theme = desktopTheme(data, scheme?.matches);
+    doc.documentElement.setAttribute("data-theme", theme);
+    if (!host.marsAppearance || publishedTheme === theme) return;
+    publishedTheme = theme;
+    void host.marsAppearance.setTheme(theme).catch(() => {
+      if (publishedTheme === theme) publishedTheme = undefined;
+    });
+  };
   scheme?.addEventListener("change", applyTheme);
   let page: Page = "home";
   let pilotDiagnostics: ShellElement | undefined;

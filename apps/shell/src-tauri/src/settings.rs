@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, io::Write, path::PathBuf, sync::Mutex};
+use std::{fs, io::Write, num::NonZeroU32, path::PathBuf, sync::Mutex};
 use tauri::{ipc::Request, Manager, Url, WebviewWindow};
 use uuid::Uuid;
 
@@ -28,7 +28,25 @@ pub(crate) struct Provider {
     kind: ProviderKind,
     pub base_url: String,
     pub default_model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub free_agent_context_window: Option<NonZeroU32>,
     pub env_var: String,
+}
+
+impl Provider {
+    pub(crate) fn workbench_config(&self) -> Value {
+        let mut config = json!({
+            "id": self.id,
+            "kind": self.kind,
+            "baseUrl": self.base_url,
+            "apiKeyEnv": self.env_var,
+            "defaultModel": self.default_model,
+        });
+        if let Some(limit) = self.free_agent_context_window {
+            config["freeAgentContextWindow"] = json!(limit);
+        }
+        config
+    }
 }
 
 struct Builtin {
@@ -151,6 +169,7 @@ impl Builtin {
             },
             base_url: self.base.into(),
             default_model: self.model.into(),
+            free_agent_context_window: None,
             env_var: self.env.into(),
         }
     }
@@ -181,6 +200,7 @@ struct CustomProviderInput {
     kind: ProviderKind,
     base_url: String,
     default_model: String,
+    free_agent_context_window: Option<NonZeroU32>,
     api_key: String,
 }
 
@@ -257,6 +277,7 @@ impl CustomProviderInput {
                 kind: self.kind,
                 base_url: self.base_url,
                 default_model: model.into(),
+                free_agent_context_window: self.free_agent_context_window,
                 env_var,
             },
             self.api_key,
@@ -409,6 +430,76 @@ impl Settings {
     }
 }
 
+pub(crate) fn resolve_chat_provider<'a>(
+    mut configured: impl Iterator<Item = &'a str>,
+    preferred: &str,
+) -> Option<&'a str> {
+    let first = configured.next()?;
+    if first == preferred {
+        return Some(first);
+    }
+    Some(configured.find(|id| *id == preferred).unwrap_or(first))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_agent_opt_in_survives_preferences_and_workbench_startup() {
+        let mut input = json!({
+            "label": "Local", "kind": "openai-compatible", "baseUrl": "http://localhost:4000/v1",
+            "defaultModel": "reader", "apiKey": "fixture-key"
+        });
+        let parse = |value| {
+            serde_json::from_value::<CustomProviderInput>(value)
+                .unwrap()
+                .validate()
+                .unwrap()
+                .0
+        };
+        let chat = parse(input.clone());
+        let legacy = json!(chat);
+        assert!(legacy.get("freeAgentContextWindow").is_none());
+        let restored: Provider = serde_json::from_value(legacy).unwrap();
+        assert!(restored
+            .workbench_config()
+            .get("freeAgentContextWindow")
+            .is_none());
+
+        input["freeAgentContextWindow"] = json!(32000);
+        let saved = json!(parse(input.clone()));
+        assert!(saved.get("apiKey").is_none());
+        let restored: Provider = serde_json::from_value(saved).unwrap();
+        assert_eq!(
+            restored.workbench_config(),
+            json!({
+                "id":"local","kind":"openai-compatible","baseUrl":"http://localhost:4000/v1",
+                "defaultModel":"reader","apiKeyEnv":"MARS_PROVIDER_LOCAL_API_KEY",
+                "freeAgentContextWindow":32000
+            })
+        );
+        for invalid in [json!(0), json!(-1), json!(true), json!(1.1)] {
+            input["freeAgentContextWindow"] = invalid;
+            assert!(serde_json::from_value::<CustomProviderInput>(input.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn chat_prefers_the_saved_provider_then_uses_configured_order() {
+        let configured = ["first", "second"];
+        assert_eq!(
+            resolve_chat_provider(configured.into_iter(), "second"),
+            Some("second")
+        );
+        assert_eq!(
+            resolve_chat_provider(configured.into_iter(), "missing"),
+            Some("first")
+        );
+        assert!(resolve_chat_provider(std::iter::empty(), DEFAULT_PROVIDER).is_none());
+    }
+}
+
 async fn change(window: &WebviewWindow, restart_workbench: bool) {
     let host = window.state::<DesktopHost>();
     host.model_generation
@@ -543,18 +634,26 @@ pub(crate) async fn model_settings_list_providers(window: WebviewWindow) -> Valu
         return json!({ "providers": [], "activeChatProvider": DEFAULT_PROVIDER, "secureStorageAvailable": false });
     }
     let host = window.state::<DesktopHost>();
+    let mut configured_ids = Vec::new();
     let providers: Vec<_> = host
         .settings
         .providers()
         .into_iter()
         .map(|provider| {
             let configured = host.credentials.has_key(&provider.id);
+            if configured {
+                configured_ids.push(provider.id.clone());
+            }
             let built = builtin(&provider.id);
             let mut summary = json!(provider);
             summary["configured"] = json!(configured);
             summary["removable"] = json!(configured);
             summary["custom"] = json!(built.is_none());
-            summary["freeRoute"] = json!(false);
+            summary["freeRoute"] = json!(provider.free_agent_context_window.is_some());
+            summary
+                .as_object_mut()
+                .unwrap()
+                .remove("freeAgentContextWindow");
             summary["placeholder"] =
                 json!(built.map_or("API key".into(), |b| format!("{}…", b.prefix)));
             summary["keyHint"] = json!("Paste the key issued by this provider.");
@@ -564,7 +663,10 @@ pub(crate) async fn model_settings_list_providers(window: WebviewWindow) -> Valu
             summary
         })
         .collect();
-    json!({ "providers": providers, "activeChatProvider": host.settings.active(), "secureStorageAvailable": host.credentials.secure_storage_available() })
+    let preferred = host.settings.active();
+    let active = resolve_chat_provider(configured_ids.iter().map(String::as_str), &preferred)
+        .unwrap_or(&preferred);
+    json!({ "providers": providers, "activeChatProvider": active, "preferredChatProvider": preferred, "secureStorageAvailable": host.credentials.secure_storage_available() })
 }
 
 #[tauri::command]
