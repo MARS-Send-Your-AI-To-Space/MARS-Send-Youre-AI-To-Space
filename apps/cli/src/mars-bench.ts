@@ -163,7 +163,7 @@ export async function runBenchTasks(
   );
 }
 
-function buildOfflineFixtureTasks() {
+function buildOfflineFixtureTasks(split: "validation" | "final") {
   const repo = EvalTaskRepository.create("mars-bench-offline-fixture");
   const repos = [
     {
@@ -241,7 +241,7 @@ function buildOfflineFixtureTasks() {
     if (!spec.repo) continue;
     repo.registerTask({
       task_id: spec.id,
-      split: "validation",
+      split,
       status: "approved",
       approved_by: "fixture",
       repository: {
@@ -263,7 +263,7 @@ function buildOfflineFixtureTasks() {
   }
   return {
     repos,
-    tasks: repo.list({ split: "validation", status: "approved" }),
+    tasks: repo.list({ split, status: "approved" }),
   };
 }
 
@@ -336,7 +336,7 @@ export async function runMarsBenchCli(
     }
     repos = [...repoMap.values()];
   } else {
-    const fixture = buildOfflineFixtureTasks();
+    const fixture = buildOfflineFixtureTasks(split);
     repos = fixture.repos;
     tasks = fixture.tasks;
   }
