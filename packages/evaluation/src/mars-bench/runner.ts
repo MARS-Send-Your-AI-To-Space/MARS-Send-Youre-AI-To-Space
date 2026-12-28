@@ -5,7 +5,10 @@ import { canonicalJson, sha256 } from "@mars/contracts/canonical";
 import { createHeldOutGuard, HELD_OUT_SPLIT_SCHEMA } from "@mars/datasets";
 import { seededRandom } from "../edit-benchmark/stats";
 import { servingSeed } from "../serving-arm";
-import type { EvalTaskDefinition } from "../task-manager/schemas";
+import {
+  type EvalTaskDefinition,
+  toHeldOutTask,
+} from "../task-manager/schemas";
 import {
   MARS_BENCH_EXPERIMENTS,
   type MarsBenchExperimentConfig,
@@ -222,13 +225,7 @@ export function validateMarsBenchManifest(
       const heldOutGuard = createHeldOutGuard({
         schema: HELD_OUT_SPLIT_SCHEMA,
         split_id: manifest.benchmark_id,
-        tasks: manifest.tasks.map((task) => ({
-          task_id: task.task_id,
-          domain: `code/${task.categorization.language.replace(/[^a-z0-9._-]/g, "-") || "other"}`,
-          role: "worker" as const,
-          complexity: task.complexity.level,
-          request: task.request,
-        })),
+        tasks: manifest.tasks.map(toHeldOutTask),
       });
       const lineage = guards.training_lineage;
       for (const leak of heldOutGuard.findLeakage({

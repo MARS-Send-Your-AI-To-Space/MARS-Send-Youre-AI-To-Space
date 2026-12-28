@@ -33,6 +33,7 @@ import {
   EvalTaskVersionRecordSchema,
   type ExpectedOutcome,
   ExpectedOutcomeSchema,
+  toHeldOutTask,
 } from "./schemas";
 
 export class EvalTaskRepositoryError extends Error {
@@ -557,13 +558,7 @@ export class EvalTaskRepository {
     const heldOutSplit: HeldOutSplit = {
       schema: HELD_OUT_SPLIT_SCHEMA,
       split_id: options.splitId ?? `${this.state.repository_id}:${split}`,
-      tasks: tasks.map((task) => ({
-        task_id: task.task_id,
-        domain: `code/${task.categorization.language.replace(/[^a-z0-9._-]/g, "-") || "other"}`,
-        role: "worker" as const,
-        complexity: task.complexity.level,
-        request: task.request,
-      })),
+      tasks: tasks.map(toHeldOutTask),
     };
     return {
       heldOutSplit,

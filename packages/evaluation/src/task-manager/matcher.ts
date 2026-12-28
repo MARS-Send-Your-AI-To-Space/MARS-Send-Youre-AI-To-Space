@@ -18,6 +18,7 @@ import type {
   EvalTaskDefinition,
   EvalTaskSplit,
 } from "./schemas";
+import { toHeldOutTask } from "./schemas";
 
 export interface CandidateSkillProfile {
   skill_name: string;
@@ -363,13 +364,7 @@ export function matchEvaluationTasksForSkill(
     const guard = createHeldOutGuard({
       schema: HELD_OUT_SPLIT_SCHEMA,
       split_id: `skill-match:${skill.skill_name.replace(/[^a-z0-9._:-]/gi, "-").toLowerCase()}`,
-      tasks: tasks.map((task) => ({
-        task_id: task.task_id,
-        domain: `code/${task.categorization.language.replace(/[^a-z0-9._-]/g, "-") || "other"}`,
-        role: "worker",
-        complexity: task.complexity.level,
-        request: task.request,
-      })),
+      tasks: tasks.map(toHeldOutTask),
     });
     for (const leak of guard.findLeakage(options.training_lineage)) {
       lineageLeaks.set(leak.task_id, leak.reason);

@@ -204,3 +204,16 @@ export function computeTaskDefinitionSha256(
     }),
   );
 }
+
+export function toHeldOutTask(task: EvalTaskDefinition) {
+  const language = task.categorization.language
+    .replace(/[^a-z0-9._-]/g, "-")
+    .replace(/^[^a-z0-9]+/, "");
+  return {
+    task_id: task.task_id,
+    domain: `code/${language || "other"}`,
+    role: "worker" as const,
+    complexity: task.complexity.level,
+    request: task.request,
+  };
+}
