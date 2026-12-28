@@ -21,7 +21,9 @@ export async function freezeRankedMemory(
   if (!memory.retrieve || initial.entries.length < 2 || !frozen.omitted_entries)
     return frozen;
   await memory.syncEmbeddings?.(context);
-  const { hits } = await memory.retrieve(context, query);
+  const { hits } = await memory.retrieve(context, query, {
+    limit: initial.entries.length,
+  });
   // Use only the latest visible facts, never stale text from an in-flight lookup.
   const snapshot = await memory.snapshot(context);
   const rank = new Map(hits.map(({ entry }, i) => [entry.entry_id, i]));
