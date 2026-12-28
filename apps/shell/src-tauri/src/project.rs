@@ -196,6 +196,7 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
     if next == host.current_project() {
         return Ok(());
     }
+    let _cloud = host.cloud.begin_project_switch().ok_or(())?;
     let running = start(app, &next)?;
     let slot = app.state::<ManagedWorkbench>();
     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -203,9 +204,11 @@ fn switch(action: ProjectAction, window: &WebviewWindow) -> Result<(), ()> {
         return Err(());
     }
     next.persist(&host.profile).map_err(|_| ())?;
+    host.cloud.unlink_project();
     let previous = slot.replace(running);
     {
         let mut project = host.project.write().unwrap_or_else(|e| e.into_inner());
+        crate::ide::stop_running(&host);
         *project = next;
         host.model_generation.fetch_add(1, Ordering::AcqRel);
     }

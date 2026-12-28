@@ -343,7 +343,7 @@ impl Settings {
     }
 }
 
-async fn change(window: &WebviewWindow) {
+async fn change(window: &WebviewWindow, restart_workbench: bool) {
     let host = window.state::<DesktopHost>();
     host.model_generation
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -351,6 +351,10 @@ async fn change(window: &WebviewWindow) {
         .app_handle()
         .get_webview_window(WindowKind::Primary.label())
     {
+        if !restart_workbench {
+            let _ = crate::events::emit(&primary, crate::events::WORKBENCH_CHANGED, ());
+            return;
+        }
         let _ = tauri::async_runtime::spawn_blocking(move || {
             crate::project::reconnect(&primary, None, || Ok(()))
         })
@@ -440,13 +444,13 @@ pub(crate) async fn model_settings_set_key(
                 host.settings.save(&preferences).map_err(|_| ())?;
             }
             drop(_gate);
-            change(&window).await;
+            change(&window, true).await;
             return Ok(json!(outcome));
         }
     }
     let outcome = host.credentials.set(id, key);
     drop(_gate);
-    change(&window).await;
+    change(&window, true).await;
     Ok(json!(outcome))
 }
 
@@ -521,7 +525,7 @@ pub(crate) async fn model_settings_set_active_chat_provider(
         return Ok(false);
     }
     drop(_gate);
-    change(&window).await;
+    change(&window, false).await;
     Ok(true)
 }
 
@@ -564,7 +568,7 @@ pub(crate) async fn model_settings_add_custom_provider(
         host.settings.save(&preferences).map_err(|_| ())?;
     }
     drop(_gate);
-    change(&window).await;
+    change(&window, true).await;
     Ok(json!(outcome))
 }
 
@@ -605,6 +609,6 @@ pub(crate) async fn model_settings_remove_custom_provider(
         return Ok(json!("unavailable"));
     }
     drop(_gate);
-    change(&window).await;
+    change(&window, true).await;
     Ok(json!(StorageOutcome::Cleared))
 }

@@ -85,20 +85,14 @@ fn call(
     if !permits(window, WindowKind::Primary, true, false) {
         return Ok(json!("unavailable"));
     }
-    let updated = operator(window, project, operation.clone()).is_some();
-    if host.current_project() == *project {
-        notify_mutation(updated, || {
-            let _ = events::emit(window, events::EXTENSIONS_CHANGED, ());
-        });
-    }
-    if !updated {
+    if operator(window, project, operation.clone()).is_none() {
         return Ok(json!("unavailable"));
     }
     Ok(json!(if removing { "removed" } else { "installed" }))
 }
 
-fn notify_mutation(updated: bool, emit: impl FnOnce()) {
-    if updated {
+fn notify_native_result(result: Option<&str>, emit: impl FnOnce()) {
+    if result != Some("cancelled") {
         emit();
     }
 }
@@ -190,7 +184,11 @@ pub(crate) fn native_action(window: &WebviewWindow, id: &str) {
                 if window.state::<DesktopHost>().current_project() != project {
                     return;
                 }
-                match result.as_ref().ok().and_then(Value::as_str) {
+                let outcome = result.as_ref().ok().and_then(Value::as_str);
+                notify_native_result(outcome, || {
+                    let _ = events::emit(&window, events::EXTENSIONS_CHANGED, ());
+                });
+                match outcome {
                     Some("cancelled") => {}
                     Some("installed") => message(
                         &window,
@@ -308,11 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn completed_extension_mutations_notify_but_failures_do_not() {
-        let mut events = 0;
-        notify_mutation(false, || events += 1);
-        notify_mutation(true, || events += 1);
-        notify_mutation(true, || events += 1);
-        assert_eq!(events, 2);
+    fn native_extension_outcomes_invalidate_except_on_cancellation() {
+        for result in [
+            Some("installed"),
+            Some("removed"),
+            Some("unavailable"),
+            None,
+        ] {
+            let mut notified = false;
+            notify_native_result(result, || notified = true);
+            assert!(notified);
+        }
+        notify_native_result(Some("cancelled"), || panic!("cancelled"));
     }
 }
