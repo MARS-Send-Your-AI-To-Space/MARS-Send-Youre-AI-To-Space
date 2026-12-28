@@ -1023,6 +1023,11 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "!!document.querySelector('.diff-file')",
         "verified README diff",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("Completed");
       await click("Checks");
       await waitForCondition(
         cdp,
@@ -1082,6 +1087,11 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
         "document.querySelector('.verification-state')?.textContent === 'unverified'",
         "unverified host verdict",
       );
+      expect(
+        await cdp.evaluate(
+          "document.querySelector('.task-title .status-pill')?.textContent",
+        ),
+      ).toBe("No file changes");
       expect(
         await cdp.evaluate(
           "document.body.textContent.includes('Save verified patch')",
