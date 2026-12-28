@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { EventEnvelope, Scope, Task } from "@mars/contracts";
+import { ExecutionRuntimeLoadError } from "@mars/execution/preflight";
 import { MarsClient } from "../../../apps/vscode/src/client";
 import { HttpRpcTransport } from "../../../apps/vscode/src/rpc";
 import {
@@ -1119,4 +1120,29 @@ test("skill RPC methods are validated and answer unavailable without a skill sto
     params: {},
   });
   expect(response.status).toBe(503);
+});
+
+test("a runtime import failure gives safe task recovery guidance", async () => {
+  const { send } = fixture({
+    async start() {
+      throw new ExecutionRuntimeLoadError(new Error("private path"));
+    },
+  });
+  const response = await send({
+    method: "tasks.start",
+    context,
+    params: {
+      task_id: "task",
+      expected_revision: 0,
+      approvals: { read: true, write: false, execute: false },
+    },
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    error: {
+      code: "runtime_unavailable",
+      message:
+        "Could not load the execution runtime. Retry the task. If this persists, restart the workbench.",
+    },
+  });
 });
