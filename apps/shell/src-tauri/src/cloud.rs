@@ -242,7 +242,8 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         .and_then(|value| value.as_u64()) else {
             return failure();
         };
-        account.generation = Some(current);
+        // Reauthorization does not imply consent to republish after deletion.
+        account.generation = (current == 0).then_some(current);
         let mut state = cloud.status.lock().ok()?;
         state.pending = None;
         state.available = true;
