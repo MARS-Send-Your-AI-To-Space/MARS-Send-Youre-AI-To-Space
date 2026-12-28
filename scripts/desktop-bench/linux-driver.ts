@@ -99,9 +99,10 @@ export async function waitForX11Window(
   let lastSize = "none";
   let resizeAfter = 0;
   while (runtime.now() < deadline) {
-    const windows = (await query(["wmctrl", "-lp"]))
+    const windows = (await query(["wmctrl", "-ulp"]))
       .split("\n")
       .flatMap((line) => {
+        if (/\sMARS · Local account\s*$/u.test(line)) return [];
         const match = line.match(/^(0x[\da-f]+)\s+-?\d+\s+(\d+)\s/iu);
         return match?.[1] ? [{ id: match[1], owner: Number(match[2]) }] : [];
       });

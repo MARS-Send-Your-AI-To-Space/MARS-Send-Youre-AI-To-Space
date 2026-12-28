@@ -250,7 +250,7 @@ test("resizes a small restored window to confirmed outer dimensions and times ou
     events.push(args);
     switch (args[0]) {
       case "wmctrl":
-        return "0x01 0 100 host Other\n0x02 0 10 host App";
+        return "0x01 0 100 host Other\n0x03 0 10 host MARS · Local account\n0x02 0 10 host MARS";
       case "xprop":
         return "_NET_FRAME_EXTENTS(CARDINAL) = 5, 5, 20, 5\n_NET_WM_WINDOW_TYPE(ATOM) = _NET_WM_WINDOW_TYPE_NORMAL";
       default:
@@ -272,6 +272,7 @@ test("resizes a small restored window to confirmed outer dimensions and times ou
     "1270",
     "775",
   ]);
+  expect(events.flat()).not.toContain("0x03");
   expect(now).toBeGreaterThanOrEqual(40);
   await expect(waitForX11Window(runtime, 1000, 1280, 800, 100)).rejects.toThrow(
     "Timed out",
