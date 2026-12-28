@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!-- Referencing this component links the custom actions below into the MSI. -->
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="MarsWorkbenchLinks" Guid="7c0b4d8e-3a7f-4f55-9a2e-6d1d7b0f4c31">
+        <RegistryValue Root="HKLM" Key="Software\MARS" Name="WorkbenchLinks" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <CustomAction Id="MarsLinkWorkbench" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="check"
+      ExeCommand="&quot;[INSTALLDIR]workbench\bun.exe&quot; --no-env-file &quot;[INSTALLDIR]workbench\windows-junctions.ts&quot;" />
+    <CustomAction Id="MarsUnlinkWorkbench" Directory="INSTALLDIR" Execute="deferred" Impersonate="no" Return="ignore"
+      ExeCommand="&quot;[INSTALLDIR]workbench\bun.exe&quot; --no-env-file &quot;[INSTALLDIR]workbench\windows-junctions.ts&quot; --remove" />
+
+    <InstallExecuteSequence>
+      <Custom Action="MarsUnlinkWorkbench" Before="RemoveFiles">Installed</Custom>
+      <Custom Action="MarsLinkWorkbench" After="InstallFiles">NOT (REMOVE="ALL")</Custom>
+    </InstallExecuteSequence>
+  </Fragment>
+</Wix>
