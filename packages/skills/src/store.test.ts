@@ -363,7 +363,7 @@ describe("skill lifecycle owner", () => {
       rationale: "Useful skill",
       ops: [{ op: "create" as const, name: "test", content: content("test") }],
     };
-    for (const task_id of ["", " ", " task", "task\n", "x".repeat(1025)])
+    for (const task_id of ["", "x".repeat(1025)])
       await expect(
         store.submitProposal({ ...input, task_id }),
       ).rejects.toMatchObject({
@@ -371,7 +371,7 @@ describe("skill lifecycle owner", () => {
       });
     expect(await store.listProposals()).toEqual([]);
     const unlinked = await store.submitProposal(input);
-    const task_id = "x".repeat(1024);
+    const task_id = " " + "x".repeat(1022) + " ";
     const linked = await store.submitProposal({ ...input, task_id });
     expect(unlinked).not.toHaveProperty("task_id");
     expect(linked.task_id).toBe(task_id);

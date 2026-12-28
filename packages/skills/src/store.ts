@@ -148,12 +148,7 @@ const OperationSchema = z.union([
     })
     .passthrough(),
 ]) satisfies z.ZodType<Operation>;
-const TaskLinkSchema = z
-  .string()
-  .min(1)
-  .max(1024)
-  .refine((id) => id === id.trim())
-  .optional();
+const TaskLinkSchema = z.string().min(1).max(1024).optional();
 const ProposalSchema = z
   .object({
     id: z.string(),
@@ -945,7 +940,7 @@ export class SkillStore implements SkillLifecycleService {
       if (!TaskLinkSchema.safeParse(data.task_id).success)
         fail(
           "invalid",
-          "task_id must be a non-empty trimmed string up to 1024 characters",
+          "task_id must be a non-empty string up to 1024 characters",
         );
       const preview = structuredClone(state);
       for (const op of data.ops) this.perform(preview, op, metadata);

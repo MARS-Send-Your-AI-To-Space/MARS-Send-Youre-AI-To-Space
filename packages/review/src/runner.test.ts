@@ -737,17 +737,17 @@ test("memory and skill proposals are linked to the host task the reviewed turn c
     ]),
   );
   const { memory, skills, runner } = setup(model);
-  expect((await runner.reviewNow({ ...turn(), taskId: "task 7" })).status).toBe(
-    "completed",
-  );
+  expect(
+    (await runner.reviewNow({ ...turn(), taskId: " task 7 " })).status,
+  ).toBe("completed");
   const [linked] = await memory.listProposals(context, "pending", {
-    task_id: "task 7",
+    task_id: " task 7 ",
   });
-  expect(linked?.task_id).toBe("task 7");
+  expect(linked?.task_id).toBe(" task 7 ");
   expect(linked?.status).toBe("pending");
   expect((await memory.snapshot(context)).entries).toEqual([]);
   expect(await skills.listProposals()).toEqual([
-    expect.objectContaining({ task_id: "task 7", status: "pending" }),
+    expect.objectContaining({ task_id: " task 7 ", status: "pending" }),
   ]);
   expect(runner.modelRequests).toBe(1);
 });
