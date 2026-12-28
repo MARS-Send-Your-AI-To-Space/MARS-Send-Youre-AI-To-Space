@@ -141,6 +141,16 @@ fn confirm(window: &WebviewWindow, message: String) -> bool {
         .blocking_show()
 }
 
+fn task_title(text: &str) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 100
+        })
+        .collect()
+}
+
 fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> Option<Value> {
     let host = window.state::<DesktopHost>();
     host.account.current()?;
@@ -317,9 +327,8 @@ fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> O
         return result("Could not read local tasks. Retry sync.");
     };
     for task in &mut local {
-        for field in ["title", "request"] {
-            task[field] = json!(redact(task[field].as_str()?, &known));
-        }
+        task["title"] = json!(task_title(&redact(task["title"].as_str()?, &known)));
+        task["request"] = json!(redact(task["request"].as_str()?, &known));
     }
     for _ in 0..3 {
         let Some(row) = call(json!({"action":"pull","token":account.access_token}), 15) else {
@@ -421,6 +430,13 @@ pub(crate) async fn cloud_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_titles_fit_utf16_without_splitting_surrogates() {
+        let prefix = "a".repeat(99);
+        assert_eq!(task_title(&format!("{prefix}🛰")), prefix);
+        assert_eq!(task_title(&"🛰".repeat(70)), "🛰".repeat(50));
+    }
 
     #[test]
     fn cancellation_only_interrupts_the_pending_browser_exchange() {
