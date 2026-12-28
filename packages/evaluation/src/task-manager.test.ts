@@ -113,6 +113,8 @@ describe("evaluation task manager", () => {
         reason:
           "Advance pinned repository snapshot and include regression test path",
       });
+      expect(updated.status).toBe("pending");
+      expect(updated.provenance.approved_by).toBeUndefined();
       expect(updated.version).toBe(2);
       expect(updated.definition_sha256).not.toBe(created.definition_sha256);
       expect(updated.repository.snapshot.commit).toBe(COMMIT_B);

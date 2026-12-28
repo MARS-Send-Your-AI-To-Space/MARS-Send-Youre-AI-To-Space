@@ -114,7 +114,9 @@ export function detectDuplicates(
   const threshold =
     options.nearDuplicateThreshold ?? DEFAULT_NEAR_DUPLICATE_THRESHOLD;
   const candidateReqSha = requestSha256(candidate.request);
-  const candidatePathsKey = [...candidate.target_paths].sort().join("\0");
+  const candidatePathsKey = [...new Set(candidate.target_paths)]
+    .sort()
+    .join("\0");
   const candidateFeatures = taskFeatureSet(candidate);
   const matches: DuplicateMatch[] = [];
 

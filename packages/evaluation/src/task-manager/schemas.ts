@@ -121,7 +121,7 @@ export const EvalTaskProvenanceSchema = z
   .strict();
 export type EvalTaskProvenance = z.infer<typeof EvalTaskProvenanceSchema>;
 
-export const EvalTaskDefinitionSchema = z
+const TaskDefinitionFields = z
   .object({
     schema: z.literal(EVAL_TASK_SCHEMA),
     task_id: TaskIdSchema,
@@ -139,7 +139,13 @@ export const EvalTaskDefinitionSchema = z
     provenance: EvalTaskProvenanceSchema,
   })
   .strict();
-export type EvalTaskDefinition = z.infer<typeof EvalTaskDefinitionSchema>;
+export type EvalTaskDefinition = z.infer<typeof TaskDefinitionFields>;
+export const EvalTaskDefinitionSchema = TaskDefinitionFields.refine(
+  (task) =>
+    task.request_sha256 === requestSha256(task.request) &&
+    task.definition_sha256 === computeTaskDefinitionSha256(task),
+  "Evaluation task digest mismatch.",
+);
 
 export const EvalTaskVersionRecordSchema = z
   .object({

@@ -30,7 +30,9 @@ import {
   type EvalTaskSplit,
   type EvalTaskStatus,
   type EvalTaskVersionRecord,
+  EvalTaskVersionRecordSchema,
   type ExpectedOutcome,
+  ExpectedOutcomeSchema,
 } from "./schemas";
 
 export class EvalTaskRepositoryError extends Error {
@@ -314,7 +316,7 @@ export class EvalTaskRepository {
       complexity,
       request: input.request,
       target_paths: sortedPaths,
-      expected_outcome: input.expected_outcome,
+      expected_outcome: ExpectedOutcomeSchema.parse(input.expected_outcome),
     };
     const definition_sha256 = computeTaskDefinitionSha256(base);
     const task = EvalTaskDefinitionSchema.parse({
@@ -339,17 +341,16 @@ export class EvalTaskRepository {
       },
     });
 
+    const record = EvalTaskVersionRecordSchema.parse({
+      version: 1,
+      definition_sha256: task.definition_sha256,
+      snapshot_commit: task.repository.snapshot.commit,
+      recorded_at: now,
+      reason: input.reason ?? "Initial task registration",
+      task: structuredClone(task),
+    });
     this.state.tasks[task.task_id] = task;
-    this.state.versions[task.task_id] = [
-      {
-        version: 1,
-        definition_sha256: task.definition_sha256,
-        snapshot_commit: task.repository.snapshot.commit,
-        recorded_at: now,
-        reason: input.reason ?? "Initial task registration",
-        task: structuredClone(task),
-      },
-    ];
+    this.state.versions[task.task_id] = [record];
     this.state.updated_at = now;
     return structuredClone(task);
   }
@@ -497,22 +498,25 @@ export class EvalTaskRepository {
     const definition_sha256 = computeTaskDefinitionSha256(base);
     const now = this.clock().toISOString();
     const nextVersion = existing.version + 1;
+    const provenance = { ...existing.provenance, updated_at: now };
+    const revoke =
+      existing.status === "approved" &&
+      definition_sha256 !== existing.definition_sha256;
+    if (revoke) {
+      delete provenance.approved_by;
+      delete provenance.approved_at;
+    }
     const updated = EvalTaskDefinitionSchema.parse({
       schema: EVAL_TASK_SCHEMA,
       ...base,
       version: nextVersion,
       definition_sha256,
-      status: existing.status,
+      status: revoke ? "pending" : existing.status,
       request_sha256: requestSha256(nextRequest),
-      provenance: {
-        ...existing.provenance,
-        updated_at: now,
-      },
+      provenance,
     });
 
-    this.state.tasks[taskId] = updated;
-    const history = this.state.versions[taskId] ?? [];
-    history.push({
+    const record = EvalTaskVersionRecordSchema.parse({
       version: nextVersion,
       definition_sha256: updated.definition_sha256,
       snapshot_commit: updated.repository.snapshot.commit,
@@ -520,7 +524,11 @@ export class EvalTaskRepository {
       reason: patch.reason,
       task: structuredClone(updated),
     });
-    this.state.versions[taskId] = history;
+    this.state.tasks[taskId] = updated;
+    this.state.versions[taskId] = [
+      ...(this.state.versions[taskId] ?? []),
+      record,
+    ];
     this.state.updated_at = now;
     return structuredClone(updated);
   }
