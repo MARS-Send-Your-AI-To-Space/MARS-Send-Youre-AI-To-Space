@@ -141,7 +141,7 @@ fn confirm(window: &WebviewWindow, message: String) -> bool {
         .blocking_show()
 }
 
-fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
+fn dispatch(window: &WebviewWindow, action: Action, forks: &mut Vec<Value>) -> Option<Value> {
     let host = window.state::<DesktopHost>();
     host.account.current()?;
     let cloud = &host.cloud;
@@ -351,7 +351,7 @@ fn dispatch(window: &WebviewWindow, action: Action) -> Option<Value> {
         } else {
             serde_json::from_value(row["payload"]["chats"].clone()).ok()?
         };
-        let chats = match history.merge_cloud(incoming, &known) {
+        let chats = match history.merge_cloud_with_forks(incoming, &known, forks) {
             Ok(chats) => chats,
             Err(_) => return result("Could not merge chats. Check the 50-chat sync limit."),
         };
@@ -398,12 +398,24 @@ pub(crate) async fn cloud_request(
             host.cloud.snapshot("Invalid cloud request.", json!([])),
         ));
     };
-    Ok(
-        tauri::async_runtime::spawn_blocking(move || dispatch(&window, action))
-            .await
-            .ok()
-            .flatten(),
-    )
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        let mut forks = Vec::new();
+        let result = dispatch(&window, action, &mut forks);
+        if forks.is_empty() {
+            return result;
+        }
+        let mut state = result.unwrap_or_else(|| {
+            window
+                .state::<DesktopHost>()
+                .cloud
+                .snapshot("Sync interrupted.", json!([]))
+        });
+        state["forks"] = Value::Array(forks);
+        Some(state)
+    })
+    .await
+    .ok()
+    .flatten())
 }
 
 #[cfg(test)]
