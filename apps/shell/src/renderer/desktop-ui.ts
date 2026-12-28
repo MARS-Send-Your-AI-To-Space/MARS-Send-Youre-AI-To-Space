@@ -62,7 +62,11 @@ import type { ExtensionItem, ExtensionsApi } from "./extensions-view";
 import { folderIcon } from "./folder-icons";
 import { createIdeController } from "./ide-controller";
 import { type KnowledgeViewState, renderKnowledge } from "./knowledge-view";
-import { type PatchReview, reviewPatch } from "./patch-review";
+import {
+  completionSummary,
+  type PatchReview,
+  reviewPatch,
+} from "./patch-review";
 import { renderPatchReview } from "./patch-review-view";
 import { renderPilotDiagnostics } from "./pilot-diagnostics-view";
 import { renderProjectProgress } from "./project-progress-view";
@@ -769,7 +773,8 @@ export function createDesktopUI(host: DesktopHost) {
           // Load against the refreshed revision, including the final poll after completion.
           if (
             current &&
-            (current.status === "running" || previous?.status === "running")
+            (current.status === "running" ||
+              current.revision !== previous?.revision)
           )
             detailsNeedRefresh = true;
         }
@@ -2513,6 +2518,8 @@ export function createDesktopUI(host: DesktopHost) {
   }
   function taskView(t: Task) {
     const status = t.status;
+    const completion =
+      status === "completed" ? completionSummary(currentReview()) : undefined;
     const review = t.recovery === "review_required";
     const resume =
       status === "paused" && t.recovery !== "no_session"
@@ -2563,9 +2570,9 @@ export function createDesktopUI(host: DesktopHost) {
           { class: "task-title" },
           el(
             "span",
-            { class: `status-pill ${status}` },
+            { class: `status-pill ${status}`, role: "status" },
             el("span", { class: `status-dot ${status}` }),
-            status,
+            completion?.label ?? status,
           ),
           el(
             "h1",
@@ -2603,11 +2610,11 @@ export function createDesktopUI(host: DesktopHost) {
                 "p",
                 {},
                 status === "pending"
-                  ? "This session is saved and ready to start. Review the permissions below, then start when you’re ready."
+                  ? "This session is saved. If you want the agent to change files, enable Edit files below before starting."
                   : status === "running"
                     ? "Working in your local workspace. Session status updates automatically."
-                    : status === "completed"
-                      ? "The agent has finished. Review the changes and host verification before using the result."
+                    : completion
+                      ? completion.message
                       : status === "paused"
                         ? t.recovery === "no_session"
                           ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
@@ -2906,7 +2913,13 @@ export function createDesktopUI(host: DesktopHost) {
                 el("h3", {}, "Workspace"),
                 el("p", {}, description?.workspaceLabel ?? "Local workspace"),
                 el("h3", {}, "Session status"),
-                el("p", {}, t.status),
+                el(
+                  "p",
+                  {},
+                  t.status === "completed"
+                    ? completionSummary(evidence).label
+                    : t.status,
+                ),
                 el("h3", {}, "Acceptance criteria"),
                 el(
                   "ul",

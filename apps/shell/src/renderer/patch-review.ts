@@ -18,6 +18,29 @@ export type PatchReview = {
   handoff?: ParamsFor<"tasks.export">;
 };
 
+// Completion describes the run, not whether the user wanted or received edits.
+export function completionSummary(review: PatchReview | null | undefined) {
+  if (!review?.diff)
+    return {
+      label: "Run finished",
+      message:
+        review === null
+          ? "Checking for file changes…"
+          : "File changes could not be confirmed. Open Review changes to retry.",
+    };
+  if (!review.diff.files.length)
+    return {
+      label: "No file changes",
+      message:
+        "The run completed without any file changes. If you expected edits, start a new session with Edit files enabled and a model that supports tools.",
+    };
+  return {
+    label: "Completed",
+    message:
+      "The agent has finished. Review the changes and host verification before using the result.",
+  };
+}
+
 export async function reviewPatch(
   task: Pick<Task, "task_id" | "revision" | "status">,
   diff: DiffResult | undefined,
