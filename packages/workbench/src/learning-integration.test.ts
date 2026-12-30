@@ -152,7 +152,7 @@ function task(taskId: string): Task {
     request: "Prepare the release checklist in checklist.txt.",
     acceptance_criteria: ["The release checklist is complete."],
     budget: {
-      max_tokens: 96_000,
+      max_tokens: 128_000,
       max_usd: 0,
       max_duration_ms: 60_000,
       max_depth: 0,

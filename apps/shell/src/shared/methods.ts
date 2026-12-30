@@ -22,6 +22,7 @@ export const READ_METHODS = [
   "skills.proposals.list",
 
   "folders.list",
+  "chatUiMold.get",
 ] as const;
 
 export const WRITE_METHODS = [
@@ -42,6 +43,9 @@ export const WRITE_METHODS = [
   "folders.reorder",
   "folders.delete",
   "folders.assign_session",
+  "chatUiMold.update",
+  "chatUiMold.undo",
+  "chatUiMold.reset",
 ] as const;
 
 export const BRIDGE_METHODS = [...READ_METHODS, ...WRITE_METHODS] as const;
@@ -168,6 +172,10 @@ type CatalogMethod =
   | "folders.update"
   | "folders.reorder"
   | "folders.delete"
-  | "folders.assign_session";
+  | "folders.assign_session"
+  | "chatUiMold.get"
+  | "chatUiMold.update"
+  | "chatUiMold.undo"
+  | "chatUiMold.reset";
 export type ShellBridge = Omit<ShellMethods, CatalogMethod> &
   Partial<Pick<ShellMethods, CatalogMethod>>;

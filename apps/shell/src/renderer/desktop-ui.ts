@@ -53,6 +53,7 @@ import {
 } from "./artifact-view";
 import { showChangePicker } from "./change-picker";
 import { showChatComparison } from "./chat-comparison";
+import { createDesktopChatUiMold } from "./chat-ui-mold";
 import { desktopPolling, POLL_MS, sameData } from "./desktop-refresh";
 import {
   type Bot,
@@ -166,6 +167,7 @@ export function createDesktopUI(host: DesktopHost) {
   const doc = host.document;
   const root = doc.getElementById("app");
   if (!root) return;
+  const mold = createDesktopChatUiMold(host, () => workbenchAvailable);
   let data: DesktopData;
   let storageAvailable = true;
   try {
@@ -910,6 +912,7 @@ export function createDesktopUI(host: DesktopHost) {
           detailsNeedRefresh = false;
           void loadDetails();
         }
+        void mold.refresh();
       }
     }
   }
@@ -5802,6 +5805,14 @@ export function createDesktopUI(host: DesktopHost) {
           )
         : el("span", { hidden: "" }),
     );
+    if (page === "home" && content)
+      void mold.syncDesktop(
+        content,
+        task()?.session_id ?? sessionId,
+        botId,
+        connectedScope,
+      );
+    else mold.sync();
     if (expanded.length)
       root
         ?.querySelectorAll<HTMLDetailsElement>(".diff-file")
@@ -5944,6 +5955,7 @@ export function createDesktopUI(host: DesktopHost) {
     clearInterval(timer);
     polling.dispose();
     stopWorkbench?.();
+    mold.dispose();
     stopExtensions?.();
     stopChatDeltas?.();
     clearPendingChat();

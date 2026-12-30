@@ -1482,11 +1482,22 @@ test("acceptance: candidate changes after a pass -> the pass stays bound to the 
   const passedRevision = passed.candidate?.revision ?? "";
   expect(passedRevision).not.toBe(baseline.workspace.revision);
   // Restore the pre-run checkpoint: the candidate changes, the pass does not.
-  const restored = await first.client.restore(
-    created.task_id,
-    baseline,
-    passedRevision,
+  const restored = await eventually(
+    async () => {
+      try {
+        return await first.client.restore(
+          created.task_id,
+          baseline,
+          passedRevision,
+        );
+      } catch (error) {
+        if ((error as { code?: string }).code === "conflict") return null;
+        throw error;
+      }
+    },
+    (value) => value !== null,
   );
+  if (!restored) throw new Error("Restore did not return a candidate");
   expect(restored.revision).not.toBe(passedRevision);
   const stale = await first.client.verification(created.task_id);
   console.log(
@@ -1785,7 +1796,9 @@ test("HTTP shutdown/restart resumes the actual SDK journal and exact workspace; 
     await waitGate(never.promise, init?.signal);
     return sse({ content: "unreachable" });
   });
-  const created = await first.client.create(task());
+  const input = task();
+  input.budget.max_tokens = 40_000;
+  const created = await first.client.create(input);
   await first.client.start(created.task_id, {
     expectedRevision: 0,
     approvals: { read: true, write: true, execute: false },
@@ -2658,8 +2671,10 @@ test("learned routing escalates off a failing free model, records real tool tele
     client: MarsClient,
     params: { model?: string } = {},
   ): Promise<string> => {
+    const repair = repairTask();
     const created = await client.create({
-      ...repairTask(),
+      ...repair,
+      budget: { ...repair.budget, max_tokens: 32_000 },
       ...(params.model ? { requested_model_id: params.model } : {}),
     });
     await client.start(created.task_id, {
