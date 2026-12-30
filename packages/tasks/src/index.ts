@@ -1173,7 +1173,7 @@ export async function createTaskStore(
         `SELECT ${folderFields} FROM session_folders WHERE scope_key = ? AND folder_id = ?`,
       )
       .get(key, id);
-    if (!row) fail("not_found", "Session folder not found");
+    if (!row) fail("not_found", "Outpost folder not found");
     return SessionFolderSchema.parse(row);
   };
   const validateTaskFolder = (key: string, task: Task): void => {
@@ -1182,7 +1182,7 @@ export async function createTaskStore(
       (task.created_by_bot_id !== undefined)
     )
       throw invalidInput(
-        "Bot-created sessions require a bot ID; user sessions cannot claim one",
+        "Rover-created outposts require a rover ID; personal outposts cannot claim one",
       );
     if (!task.folder_id) return;
     const folder = readFolder(key, task.folder_id);
@@ -1190,7 +1190,7 @@ export async function createTaskStore(
       task.created_by_kind === "bot" &&
       folder.bot_id !== task.created_by_bot_id
     )
-      throw invalidInput("The session folder belongs to another bot");
+      throw invalidInput("The outpost folder belongs to another rover");
   };
   const saveFolder = (key: string, folder: SessionFolder): SessionFolder => {
     db.query(`UPDATE session_folders SET name = ?, icon = ?, sort_order = ?, updated_at = ?
@@ -2068,7 +2068,7 @@ export async function createTaskStore(
           "requested_skill_ids" in actualChanges)
       )
         throw invalidInput(
-          "Model and skill selections can only be updated on pending sessions",
+          "Model and skill selections can only be updated on pending outposts",
         );
       validateTaskArtifacts(key, next);
       insertArtifactRow(key, prepared.ref);
@@ -2296,7 +2296,7 @@ export async function createTaskStore(
         key,
         botId === undefined
           ? undefined
-          : assertSchema(SessionMetadataIdSchema, botId, "Invalid bot ID"),
+          : assertSchema(SessionMetadataIdSchema, botId, "Invalid rover ID"),
       );
     },
     async createFolder(context, input, options) {
@@ -2369,7 +2369,7 @@ export async function createTaskStore(
       const bot = assertSchema(
         SessionMetadataIdSchema,
         botId,
-        "Invalid bot ID",
+        "Invalid rover ID",
       );
       const ids = assertSchema(
         z.array(SessionMetadataIdSchema),
@@ -2385,7 +2385,7 @@ export async function createTaskStore(
           const selected = new Set(ids);
           if (selected.size !== ids.length || ids.some((id) => !byId.has(id)))
             throw invalidInput(
-              "Folder order must reference distinct folders owned by this bot",
+              "Folder order must reference distinct folders owned by this rover",
             );
           const now = new Date().toISOString();
           return [
@@ -2395,7 +2395,7 @@ export async function createTaskStore(
               .map((folder) => folder.folder_id),
           ].map((id, sort_order) => {
             const folder = byId.get(id);
-            if (!folder) fail("not_found", "Session folder not found");
+            if (!folder) fail("not_found", "Outpost folder not found");
             return folder.sort_order === sort_order
               ? folder
               : saveFolder(key, { ...folder, sort_order, updated_at: now });

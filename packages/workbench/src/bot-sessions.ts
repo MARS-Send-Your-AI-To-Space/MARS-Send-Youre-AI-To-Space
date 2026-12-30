@@ -162,7 +162,7 @@ export function botSessionTools(options: {
         return {
           task_id: id,
           status: task.status,
-          start_error: "Parent session budget unavailable",
+          start_error: "Parent outpost budget unavailable",
         };
       const slotKey = `bot-session:${id}`;
       const now = Date.now();
@@ -176,7 +176,7 @@ export function botSessionTools(options: {
         return {
           task_id: id,
           status: task.status,
-          start_error: "Parent session concurrency unavailable",
+          start_error: "Parent outpost concurrency unavailable",
         };
       const release = store.releaseSlot.bind(
         store,

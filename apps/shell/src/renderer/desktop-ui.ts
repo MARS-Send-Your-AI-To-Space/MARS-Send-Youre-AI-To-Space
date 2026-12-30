@@ -402,12 +402,12 @@ export function createDesktopUI(host: DesktopHost) {
         if (result.ok) contextTask = result.result;
         else
           contextError =
-            "Could not load this session’s knowledge. Try refreshing.";
+            "Could not load OVAL Knowledge for this outpost. Try refreshing.";
       }
     } catch {
       if (generation === contextGeneration)
         contextError =
-          "Could not load this session’s knowledge. Try refreshing.";
+          "Could not load OVAL Knowledge for this outpost. Try refreshing.";
     } finally {
       if (!disposed && generation === contextGeneration) {
         delete knowledge.pendingTaskId;
@@ -863,7 +863,7 @@ export function createDesktopUI(host: DesktopHost) {
       if (generation === workspaceGeneration) workbenchAvailable = false;
       if (initialLoad)
         notice =
-          "The local workbench is not ready. You can still save drafts and set up your bots.";
+          "The local workbench is not ready. You can still save drafts and set up your rovers.";
     } finally {
       refreshing = false;
       if (generation !== workspaceGeneration) {
@@ -1124,7 +1124,7 @@ export function createDesktopUI(host: DesktopHost) {
       if (disposed || generation !== detailGeneration || task()?.task_id !== id)
         return;
       review = undefined;
-      detailError = "Could not load session details. Try refreshing.";
+      detailError = "Could not load outpost details. Try refreshing.";
     }
     if (!disposed) render(true);
   }
@@ -1157,12 +1157,12 @@ export function createDesktopUI(host: DesktopHost) {
     if (existing) return existing;
     if (data.sessions.length >= 200)
       throw new Error(
-        "Your local session library is full. Remove a local copy from Sessions to make room.",
+        "Your local outpost library is full. Remove a local copy from Outposts to make room.",
       );
     const s: LocalSession = {
       id: chat()?.id ?? globalThis.crypto.randomUUID(),
       botId,
-      title: draft.trim().slice(0, 80) || "Untitled session",
+      title: draft.trim().slice(0, 80) || "Untitled outpost",
       draft,
       updatedAt: Date.now(),
       mode,
@@ -1191,7 +1191,7 @@ export function createDesktopUI(host: DesktopHost) {
   async function configure() {
     if (!host.marsAssistant) {
       notice =
-        "Model connections are available in the installed MARS desktop app. This browser preview keeps your bots, drafts, profile, and appearance on this device.";
+        "Model connections are available in the installed MARS desktop app. This browser preview keeps your rovers, drafts, profile, and appearance on this device.";
       render();
       return;
     }
@@ -1306,14 +1306,14 @@ export function createDesktopUI(host: DesktopHost) {
     const text = draft.trim();
     if (containsModelKey(taskPrompt(activeBot(), text))) {
       notice =
-        "Remove the API key from your message or bot instructions. Use Settings → Model connection instead. Nothing was sent.";
+        "Remove the API key from your message or rover instructions. Use Settings → Model connection instead. Nothing was sent.";
       render();
       return;
     }
     if (!native) {
       saveDraft();
       notice =
-        "Draft saved. Run this session in the installed desktop app to use the local workbench and your model.";
+        "Draft saved. Run this outpost in the installed desktop app to use the local workbench and your model.";
       render();
       return;
     }
@@ -1338,7 +1338,7 @@ export function createDesktopUI(host: DesktopHost) {
         const prompt = taskPrompt(activeBot(), text);
         if (prompt.length > 8000)
           throw new Error(
-            "Your message and bot instructions together must be under 8,000 characters.",
+            "Your message and rover instructions together must be under 8,000 characters.",
           );
         const turnId = beginPendingChat(s.id, text);
         const r = await host.marsAssistant.request({
@@ -1413,7 +1413,7 @@ export function createDesktopUI(host: DesktopHost) {
       notice =
         error instanceof Error
           ? error.message
-          : "The session could not start. Your draft is saved.";
+          : "The outpost could not start. Your draft is saved.";
     } finally {
       clearPendingChat();
       busy = false;
@@ -1433,7 +1433,7 @@ export function createDesktopUI(host: DesktopHost) {
     const t = task();
     if (!t || !host.marsWorkbench)
       throw new Error(
-        "This session is not in the current project. Open its project or start a new session.",
+        "This outpost is not in the current project. Open its project or start a new outpost.",
       );
     validateModel();
     const pricing = paidPricing();
@@ -1450,7 +1450,7 @@ export function createDesktopUI(host: DesktopHost) {
     });
     if (!r.ok) throw new Error(r.error.message);
     tasks = tasks.map((old) => (old.task_id === t.task_id ? r.result : old));
-    notice = "Session started in your local workbench.";
+    notice = "Outpost started in your local workbench.";
   }
   async function taskAction(
     action: "start" | "cancel" | "resume",
@@ -1482,11 +1482,11 @@ export function createDesktopUI(host: DesktopHost) {
             : await host.marsWorkbench["tasks.cancel"]({ task_id: t.task_id });
         if (!r.ok) throw new Error(r.error.message);
         notice =
-          action === "resume" ? "Session resumed." : "Session cancelled.";
+          action === "resume" ? "Outpost resumed." : "Outpost cancelled.";
       }
     } catch (error) {
       notice =
-        error instanceof Error ? error.message : "Session action failed.";
+        error instanceof Error ? error.message : "Outpost action failed.";
     } finally {
       busy = false;
       await refresh();
@@ -1597,31 +1597,32 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "h2",
           { id: "bot-dialog-title" },
-          edit ? "Edit bot" : "Create a bot",
+          edit ? "Edit rover" : "Create a rover",
         ),
         iconButton("Close", "close", close),
       ),
       el(
         "p",
         { class: "muted" },
-        "Give your bot a role and instructions. Choose it when you start a session.",
+        "Give your rover a role and instructions. Choose it when you start an outpost.",
       ),
     );
     const name = field("Name", edit?.name ?? "", 60);
     name.input.required = true;
     name.input.placeholder = "e.g. Code reviewer";
     const desc = field("Description", edit?.description ?? "", 200);
-    desc.input.placeholder = "What does this bot help with?";
+    desc.input.placeholder = "What does this rover help with?";
     const instructions = field(
       "Instructions",
       edit?.instructions ?? "",
       4000,
       true,
     );
-    instructions.input.placeholder = "Tell your bot how to approach its work…";
+    instructions.input.placeholder =
+      "Tell your rover how to approach its work…";
     const color = el(
       "select",
-      { "aria-label": "Bot color" },
+      { "aria-label": "Rover color" },
       ...(["blue", "green", "orange", "purple"] as const).map((c) =>
         el("option", { value: c }, c[0]?.toUpperCase() + c.slice(1)),
       ),
@@ -1669,7 +1670,7 @@ export function createDesktopUI(host: DesktopHost) {
           ]),
       skillFields,
     );
-    formSubmit(form, edit ? "Save changes" : "Create bot", () => {
+    formSubmit(form, edit ? "Save changes" : "Create rover", () => {
       if (!name.input.value.trim()) return;
       const ids = skillSelection?.();
       const checked =
@@ -1679,7 +1680,7 @@ export function createDesktopUI(host: DesktopHost) {
         return;
       }
       if (!edit && data.bots.length >= 100) {
-        notice = "Your bot library is full.";
+        notice = "Your rover library is full.";
         close();
         render();
         return;
@@ -1763,14 +1764,14 @@ export function createDesktopUI(host: DesktopHost) {
       el(
         "div",
         { class: "rail-main" },
-        nav("home", "New session", "home"),
-        nav("bots", "Bots", "bots"),
+        nav("home", "New outpost", "home"),
+        nav("bots", "Rovers", "bots"),
         nav("dashboard", "Dashboard", "dashboard"),
         nav("needs", "Needs you", "needs"),
-        nav("sessions", "Sessions", "sessions"),
+        nav("sessions", "Outposts", "sessions"),
         nav("mods", "Mods", "mods"),
         ide ? nav("editor", "Editor", "editor") : null,
-        nav("knowledge", "Knowledge", "knowledge"),
+        nav("knowledge", "OVAL Knowledge", "knowledge"),
         host.marsTeamChat ? nav("team", "Team Chat", "team") : null,
       ),
       el(
@@ -1793,8 +1794,8 @@ export function createDesktopUI(host: DesktopHost) {
     const input = el("input", {
       class: "search-input",
       type: "search",
-      placeholder: "Search sessions…",
-      "aria-label": "Search sessions",
+      placeholder: "Search outposts…",
+      "aria-label": "Search outposts",
       "data-focus": "sidebar-search",
     });
     input.value = search;
@@ -1828,14 +1829,14 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "div",
           { class: "section-label" },
-          "Bots",
-          iconButton("Create bot", "plus", () => botEditor()),
+          "Rovers",
+          iconButton("Create rover", "plus", () => botEditor()),
         ),
         el(
           "div",
           { class: "bot-list" },
           button(
-            "My Sessions",
+            "My Outposts",
             personalSessions,
             `bot-row ${selectedBotId === undefined ? "active" : ""}`,
             "sessions",
@@ -1852,13 +1853,13 @@ export function createDesktopUI(host: DesktopHost) {
                 "span",
                 { class: "bot-row-copy" },
                 el("strong", {}, b.name),
-                el("small", {}, b.description || "Custom bot"),
+                el("small", {}, b.description || "Custom rover"),
               ),
             );
             return row;
           }),
         ),
-        button("All bots", () => navigate("bots"), "sidebar-link"),
+        button("All rovers", () => navigate("bots"), "sidebar-link"),
         el(
           "div",
           { class: "section-label spaced" },
@@ -1895,9 +1896,9 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "div",
           { class: "section-label spaced" },
-          "Sessions",
+          "Outposts",
           iconButton(
-            selectedBotId ? "New bot session" : "New session",
+            selectedBotId ? "New rover outpost" : "New outpost",
             "plus",
             () => newScopedSession(),
           ),
@@ -1918,7 +1919,7 @@ export function createDesktopUI(host: DesktopHost) {
                   b.setAttribute("data-session-id", s.id);
                   b.append(
                     el("span", { class: `status-dot ${s.status}` }),
-                    el("span", {}, s.title || "Untitled session"),
+                    el("span", {}, s.title || "Untitled outpost"),
                   );
                   return b;
                 }),
@@ -1926,7 +1927,7 @@ export function createDesktopUI(host: DesktopHost) {
             : el(
                 "div",
                 { class: "sidebar-empty" },
-                "Your sessions will appear here.",
+                "Your outposts will appear here.",
               ),
       ),
       el(
@@ -1958,11 +1959,11 @@ export function createDesktopUI(host: DesktopHost) {
   function toolbar() {
     const titles: Record<Page, string> = {
       home: activeBot().name,
-      bots: "Bots",
+      bots: "Rovers",
       dashboard: "Dashboard",
-      sessions: "Sessions",
+      sessions: "Outposts",
       editor: "Editor",
-      knowledge: "Knowledge",
+      knowledge: "OVAL Knowledge",
       team: "Team Chat",
       sample: "Recorded sample",
       needs: "Needs you",
@@ -1996,7 +1997,7 @@ export function createDesktopUI(host: DesktopHost) {
             ? (localSession()?.title ??
                 chat()?.title ??
                 (task() ? sessionTitle(task() as Task) : undefined) ??
-                "New session")
+                "New outpost")
             : "Personal workspace",
         ),
       ),
@@ -2007,12 +2008,12 @@ export function createDesktopUI(host: DesktopHost) {
           ? el("span", { class: "preview-label" }, "Desktop preview")
           : el("span", { class: "local-label" }, "Local workspace"),
         iconButton(
-          selectedBotId ? "New bot session" : "New session",
+          selectedBotId ? "New rover outpost" : "New outpost",
           "plus",
           () => newScopedSession(),
         ),
         page === "home"
-          ? iconButton("Toggle session details", "split", () => {
+          ? iconButton("Toggle outpost details", "split", () => {
               inspectorOpen = !inspectorOpen;
               render();
               if (inspectorOpen && detailTab === "overview")
@@ -2256,7 +2257,7 @@ export function createDesktopUI(host: DesktopHost) {
     return el(
       "div",
       { class: "permissions" },
-      el("span", { class: "muted" }, "Allow for this session"),
+      el("span", { class: "muted" }, "Allow for this outpost"),
       checkbox("Read files", approvals.read, (v) => {
         approvals.read = v;
       }),
@@ -2319,7 +2320,7 @@ export function createDesktopUI(host: DesktopHost) {
         "Input and output rates must be configured by the host before paid approval.",
       );
     if (!paidModelConsent || paidConsentTerms !== paidTerms())
-      throw new Error("Approve paid model usage before starting this session.");
+      throw new Error("Approve paid model usage before starting this outpost.");
   }
   function paidModel() {
     return description?.paid_models?.find(
@@ -2415,10 +2416,10 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "p",
           { class: "muted" },
-          `Approval applies only to this session, within its $${task()?.budget.max_usd ?? 5} budget.`,
+          `Approval applies only to this outpost, within its $${task()?.budget.max_usd ?? 5} budget.`,
         ),
         checkbox(
-          "I approve paid model usage for this session",
+          "I approve paid model usage for this outpost",
           paidModelConsent && paidConsentTerms === terms,
           (value) => {
             paidModelConsent = value;
@@ -2454,7 +2455,7 @@ export function createDesktopUI(host: DesktopHost) {
       rows: "3",
       maxlength: "8000",
       placeholder: `Ask ${activeBot().name} to build, fix, or explore something…`,
-      "aria-label": "Session request",
+      "aria-label": "Outpost request",
       "data-focus": "composer",
     });
     input.value = draft;
@@ -2479,8 +2480,8 @@ export function createDesktopUI(host: DesktopHost) {
     });
     const select = el(
       "select",
-      { "aria-label": "Session mode", class: "mode-select" },
-      el("option", { value: "task" }, "Agent session"),
+      { "aria-label": "Outpost mode", class: "mode-select" },
+      el("option", { value: "task" }, "Agent outpost"),
       el("option", { value: "chat" }, "Chat"),
     );
     select.value = mode;
@@ -2495,7 +2496,7 @@ export function createDesktopUI(host: DesktopHost) {
       render();
     });
     const submit = iconButton(
-      native ? "Send request" : "Save session draft",
+      native ? "Send request" : "Save outpost draft",
       "send",
       () => void send(),
       "send-button",
@@ -2789,7 +2790,7 @@ export function createDesktopUI(host: DesktopHost) {
     const resume =
       status === "paused" && t.recovery !== "no_session"
         ? button(
-            "Resume session",
+            "Resume outpost",
             () => void taskAction("resume", review ? t : undefined),
             "button primary",
             undefined,
@@ -2883,20 +2884,20 @@ export function createDesktopUI(host: DesktopHost) {
                     "p",
                     answer ? { class: "muted" } : {},
                     status === "pending"
-                      ? "This session is saved. If you want the agent to change files, enable Edit files below before starting."
+                      ? "This outpost is saved. If you want the agent to change files, enable Edit files below before starting."
                       : status === "running"
-                        ? "Working in your local workspace. Session status updates automatically."
+                        ? "Working in your local workspace. Outpost status updates automatically."
                         : completion
                           ? completion.message
                           : status === "paused"
                             ? t.recovery === "no_session"
-                              ? "The workbench stopped before saving a session. Review any changes and cancel this task. It cannot be resumed."
+                              ? "The workbench stopped before saving an outpost. Review any changes and cancel this task. It cannot be resumed."
                               : review
                                 ? "The workbench stopped unexpectedly. Check the activity, files and external actions before continuing. Instructions that may already have run won’t be sent again."
-                                : "This session is paused and needs your attention."
+                                : "This outpost is paused and needs your attention."
                             : status === "failed"
-                              ? "The session stopped with an error. Check your model connection and the session details."
-                              : "This session was cancelled.",
+                              ? "The outpost stopped with an error. Check your model connection and the outpost details."
+                              : "This outpost was cancelled.",
                   ),
               review && resume
                 ? checkbox(
@@ -2924,7 +2925,7 @@ export function createDesktopUI(host: DesktopHost) {
                 ),
                 status === "pending"
                   ? button(
-                      busy ? "Starting…" : "Start session",
+                      busy ? "Starting…" : "Start outpost",
                       () => void taskAction("start"),
                       "button primary",
                       "send",
@@ -2933,7 +2934,7 @@ export function createDesktopUI(host: DesktopHost) {
                   : null,
                 ["pending", "running", "paused"].includes(status)
                   ? button(
-                      "Cancel session",
+                      "Cancel outpost",
                       () => void taskAction("cancel"),
                       "button danger",
                     )
@@ -2951,7 +2952,7 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "div",
           { class: "session-bottom-note" },
-          "Session activity is provided by the local workbench. Completion is not verification.",
+          "Outpost activity is provided by the local workbench. Completion is not verification.",
         ),
       ),
       inspectorOpen && !data.mods.includes("focus") ? detailPanel() : null,
@@ -3020,7 +3021,7 @@ export function createDesktopUI(host: DesktopHost) {
             : "No files saved.";
     } catch {
       notice =
-        "Could not save the verified patch. Refresh the session details and try again.";
+        "Could not save the verified patch. Refresh the outpost details and try again.";
     } finally {
       busy = false;
       render();
@@ -3158,11 +3159,11 @@ export function createDesktopUI(host: DesktopHost) {
     const evidence = currentReview();
     return el(
       "aside",
-      { class: "detail-panel", "aria-label": "Session details" },
+      { class: "detail-panel", "aria-label": "Outpost details" },
       el(
         "header",
         { class: "detail-header" },
-        el("strong", {}, "Session details"),
+        el("strong", {}, "Outpost details"),
         iconButton("Close details", "close", () => {
           inspectorOpen = false;
           render();
@@ -3173,7 +3174,7 @@ export function createDesktopUI(host: DesktopHost) {
         {
           class: "tabs",
           role: "tablist",
-          "aria-label": "Session detail sections",
+          "aria-label": "Outpost detail sections",
         },
         ...(["overview", "changes", "checks"] as const).map((tab) => {
           const b = button(
@@ -3203,7 +3204,7 @@ export function createDesktopUI(host: DesktopHost) {
               el(
                 "p",
                 {},
-                "Changes and verification from your agent session will appear here.",
+                "Changes and verification from your agent outpost will appear here.",
               ),
             )
           : detailTab === "overview"
@@ -3212,7 +3213,7 @@ export function createDesktopUI(host: DesktopHost) {
                 { class: "stack" },
                 el("h3", {}, "Workspace"),
                 el("p", {}, description?.workspaceLabel ?? "Local workspace"),
-                el("h3", {}, "Session status"),
+                el("h3", {}, "Outpost status"),
                 el(
                   "p",
                   {},
@@ -3294,14 +3295,14 @@ export function createDesktopUI(host: DesktopHost) {
         const footer = el(
           "div",
           { class: "bot-card-footer" },
-          button("View sessions", () => selectBot(b.id), "button"),
+          button("View outposts", () => selectBot(b.id), "button"),
           button(
-            "New bot session",
+            "New rover outpost",
             () => void botComposer(b.id),
             "button",
             "plus",
           ),
-          button("Use in My Sessions", () => newSession(b.id), "text-button"),
+          button("Use in My Outposts", () => newSession(b.id), "text-button"),
           b.id !== "mars"
             ? button("Delete", () => confirmDeleteBot(b), "text-button danger")
             : null,
@@ -3320,15 +3321,15 @@ export function createDesktopUI(host: DesktopHost) {
       "div",
       { class: "page-content" },
       pageHeader(
-        "Bots",
+        "Rovers",
         "Your team, built around the way you work.",
-        button("Create bot", () => botEditor(), "button primary", "plus"),
+        button("Create rover", () => botEditor(), "button primary", "plus"),
       ),
       grid,
       el(
         "div",
         { class: "info-note" },
-        "Bots share your local workbench and model connection. Their instructions are included when you send a request.",
+        "Rovers share your local workbench and model connection. Their instructions are included when you send a request.",
       ),
     );
   }
@@ -3341,7 +3342,7 @@ export function createDesktopUI(host: DesktopHost) {
     if (botId === b.id) botId = "mars";
     if (selectedBotId === b.id) selectedBotId = undefined;
     save();
-    notice = `${b.name} deleted. Bot-created sessions remain in Dashboard.`;
+    notice = `${b.name} deleted. Rover-created outposts remain in Dashboard.`;
     render();
   }
   function botName(id: string) {
@@ -3379,12 +3380,12 @@ export function createDesktopUI(host: DesktopHost) {
     const count = (status: Task["status"]) =>
       sessions.filter((t) => t.status === status).length;
     const stats = [
-      ["Total Bots", summaries.length],
+      ["Total Rovers", summaries.length],
       [
-        "Active Bots",
+        "Active Rovers",
         summaries.filter((bot) => bot.status === "running").length,
       ],
-      ["Total Bot Sessions", sessions.length],
+      ["Total Rover Outposts", sessions.length],
       ["Running", count("running")],
       ["Needs Attention", count("paused")],
       ["Completed", count("completed")],
@@ -3404,10 +3405,10 @@ export function createDesktopUI(host: DesktopHost) {
       "select",
       {
         class: "field-input",
-        "aria-label": "Filter dashboard by bot",
+        "aria-label": "Filter dashboard by rover",
         "data-focus": "dashboard-bot",
       },
-      el("option", { value: "" }, "All bots"),
+      el("option", { value: "" }, "All rovers"),
       ...summaries.map((bot) => el("option", { value: bot.id }, bot.name)),
     );
     botFilter.value = dashboardBot;
@@ -3418,8 +3419,8 @@ export function createDesktopUI(host: DesktopHost) {
     const query = el("input", {
       type: "search",
       class: "search-input",
-      "aria-label": "Search bot sessions on dashboard",
-      placeholder: "Search bot sessions…",
+      "aria-label": "Search rover outposts on dashboard",
+      placeholder: "Search rover outposts…",
       "data-focus": "dashboard-search",
     });
     query.value = dashboardSearch;
@@ -3451,11 +3452,11 @@ export function createDesktopUI(host: DesktopHost) {
       { class: "page-content dashboard" },
       pageHeader(
         "Dashboard",
-        "Live status for every bot and the sessions they create.",
+        "Live status for every rover and the outposts they create.",
       ),
       el(
         "div",
-        { class: "dashboard-kpis", "aria-label": "Bot status summary" },
+        { class: "dashboard-kpis", "aria-label": "Rover status summary" },
         ...stats.map(([label, value]) =>
           el(
             "div",
@@ -3468,7 +3469,7 @@ export function createDesktopUI(host: DesktopHost) {
       el(
         "section",
         { class: "dashboard-panel" },
-        el("h2", {}, "All Bots Status"),
+        el("h2", {}, "Rover Status"),
         el(
           "div",
           { class: "bot-grid" },
@@ -3479,7 +3480,7 @@ export function createDesktopUI(host: DesktopHost) {
               () => selectBot(bot.id),
               "dashboard-bot-open",
             );
-            open.setAttribute("aria-label", `View ${bot.name} sessions`);
+            open.setAttribute("aria-label", `View ${bot.name} outposts`);
             open.append(
               profile ? badge(profile) : icon("bots"),
               el("strong", {}, bot.name),
@@ -3489,7 +3490,7 @@ export function createDesktopUI(host: DesktopHost) {
               "article",
               { class: "dashboard-bot-card" },
               open,
-              el("p", {}, `${bot.total} sessions · ${bot.folderCount} folders`),
+              el("p", {}, `${bot.total} outposts · ${bot.folderCount} folders`),
               el(
                 "div",
                 { class: "dashboard-chips" },
@@ -3508,7 +3509,7 @@ export function createDesktopUI(host: DesktopHost) {
                 time(bot.lastActivity),
               ),
               button(
-                "New bot session",
+                "New rover outpost",
                 () => void botComposer(bot.id),
                 "button",
                 "plus",
@@ -3520,13 +3521,13 @@ export function createDesktopUI(host: DesktopHost) {
       el(
         "section",
         { class: "dashboard-panel" },
-        el("h2", {}, "All Bot Sessions"),
+        el("h2", {}, "All Rover Outposts"),
         el("div", { class: "dashboard-filters" }, botFilter, query),
         el(
           "div",
           {
             class: "dashboard-chips",
-            "aria-label": "Filter by session status",
+            "aria-label": "Filter by outpost status",
           },
           ...filters.map((status) => {
             const filter = button(
@@ -3550,7 +3551,7 @@ export function createDesktopUI(host: DesktopHost) {
           { class: "dashboard-table-wrap" },
           el(
             "table",
-            { class: "dashboard-table", "aria-label": "All bot sessions" },
+            { class: "dashboard-table", "aria-label": "All rover outposts" },
             el(
               "thead",
               {},
@@ -3558,8 +3559,8 @@ export function createDesktopUI(host: DesktopHost) {
                 "tr",
                 {},
                 ...[
-                  "Session",
-                  "Bot",
+                  "Outpost",
+                  "Rover",
                   "Folder",
                   "Status",
                   "Model",
@@ -3634,7 +3635,7 @@ export function createDesktopUI(host: DesktopHost) {
             ? el(
                 "p",
                 { class: "muted" },
-                "No bot sessions match these filters.",
+                "No rover outposts match these filters.",
               )
             : null,
         ),
@@ -4087,7 +4088,7 @@ export function createDesktopUI(host: DesktopHost) {
       el(
         "div",
         { class: "folder-dialog" },
-        el("p", {}, `Sessions in “${folder.name}” will move to Unfiled.`),
+        el("p", {}, `Outposts in “${folder.name}” will move to Unfiled.`),
         error,
       ),
       remove,
@@ -4217,7 +4218,7 @@ export function createDesktopUI(host: DesktopHost) {
           );
         }),
         !compact && !rows.length
-          ? el("p", { class: "muted folder-empty" }, "No sessions")
+          ? el("p", { class: "muted folder-empty" }, "No outposts")
           : null,
       );
     });
@@ -4248,7 +4249,7 @@ export function createDesktopUI(host: DesktopHost) {
     const scope = description?.scope;
     const bridge = host.marsWorkbench;
     if (!scope || !bridge) {
-      notice = "Connect to a workbench to create a bot session.";
+      notice = "Connect to a workbench to create a rover outpost.";
       render();
       return;
     }
@@ -4257,12 +4258,12 @@ export function createDesktopUI(host: DesktopHost) {
     const botCheckIds = new Set<string>();
     const title = el("input", {
       class: "field-input",
-      "aria-label": "Session title",
+      "aria-label": "Outpost title",
       maxlength: "100",
     });
     const prompt = el("textarea", {
       class: "field-input",
-      "aria-label": "Session prompt",
+      "aria-label": "Outpost prompt",
       maxlength: "8000",
       rows: "4",
     });
@@ -4287,7 +4288,7 @@ export function createDesktopUI(host: DesktopHost) {
     );
     let aborted = false;
     const close = modal(
-      `New bot session · ${botName(id)}`,
+      `New rover outpost · ${botName(id)}`,
       body,
       action,
       "Cancel",
@@ -4310,7 +4311,7 @@ export function createDesktopUI(host: DesktopHost) {
           const selection = launchSelection?.();
           if (!selection || generation !== workspaceGeneration)
             throw new Error(
-              "The workspace changed. Reopen the session composer.",
+              "The workspace changed. Reopen the outpost composer.",
             );
           const bot = data.bots.find((b) => b.id === id);
           const request = bot
@@ -4405,8 +4406,8 @@ export function createDesktopUI(host: DesktopHost) {
           busy = false;
           openSession(created.task_id);
           notice = error
-            ? `Session saved but could not start: ${error}`
-            : "Bot session started in your local workbench.";
+            ? `Outpost saved but could not start: ${error}`
+            : "Rover outpost started in your local workbench.";
         } finally {
           action.disabled = false;
         }
@@ -4429,7 +4430,7 @@ export function createDesktopUI(host: DesktopHost) {
       folders = [...folders.filter((f) => f.bot_id !== id), ...ownedFolders];
       const model = el(
         "select",
-        { class: "field-input", "aria-label": "Session model" },
+        { class: "field-input", "aria-label": "Outpost model" },
         el("option", { value: "" }, "Choose a model"),
         ...catalog.models.map((m) => {
           const option = el(
@@ -4464,7 +4465,7 @@ export function createDesktopUI(host: DesktopHost) {
         const picked = pickedModel();
         consentRow.hidden = !picked?.is_paid;
         terms.textContent = picked?.is_paid
-          ? `Approve ${picked.model_id}: $${picked.pricing.input_per_million_usd} input / $${picked.pricing.output_per_million_usd} output per million tokens; session limit $5.`
+          ? `Approve ${picked.model_id}: $${picked.pricing.input_per_million_usd} input / $${picked.pricing.output_per_million_usd} output per million tokens; outpost limit $5.`
           : "";
         action.disabled = !picked;
       };
@@ -4497,12 +4498,12 @@ export function createDesktopUI(host: DesktopHost) {
             "label",
             { class: "parent-skills" },
             all,
-            `All skills from parent bot (${parentInputs.length})`,
+            `All skills from parent rover (${parentInputs.length})`,
           ),
         );
       if (!available.length)
         picker.node.append(el("p", { class: "muted" }, "No available skills."));
-      const folder = folderSelect(id, "Session folder");
+      const folder = folderSelect(id, "Outpost folder");
       const checks = description?.checks ?? [];
       const hostChecks = el(
         "fieldset",
@@ -4612,11 +4613,11 @@ export function createDesktopUI(host: DesktopHost) {
       type: "search",
       class: "search-input page-search",
       placeholder: selectedBotId
-        ? "Search bot sessions…"
-        : "Search all sessions…",
+        ? "Search rover outposts…"
+        : "Search all outposts…",
       "aria-label": selectedBotId
-        ? "Search bot sessions"
-        : "Search all sessions",
+        ? "Search rover outposts"
+        : "Search all outposts",
       "data-focus": "page-search",
     });
     input.value = search;
@@ -4628,12 +4629,12 @@ export function createDesktopUI(host: DesktopHost) {
       "div",
       { class: "page-content" },
       pageHeader(
-        selectedBotId ? `${botName(selectedBotId)} sessions` : "My Sessions",
+        selectedBotId ? `${botName(selectedBotId)} outposts` : "My Outposts",
         selectedBotId
-          ? "Sessions created by this bot."
+          ? "Outposts created by this rover."
           : "Your drafts, chats, and workbench tasks.",
         button(
-          selectedBotId ? "New bot session" : "New session",
+          selectedBotId ? "New rover outpost" : "New outpost",
           () => newScopedSession(),
           "button primary",
           "plus",
@@ -4723,8 +4724,8 @@ export function createDesktopUI(host: DesktopHost) {
               el(
                 "div",
                 { class: "table-heading" },
-                el("span", {}, "Session"),
-                el("span", {}, "Bot"),
+                el("span", {}, "Outpost"),
+                el("span", {}, "Rover"),
                 el("span", {}, "Status"),
               ),
               ...list.map((s) => {
@@ -4760,12 +4761,12 @@ export function createDesktopUI(host: DesktopHost) {
                       b,
                       iconButton("Remove local copy", "close", () => {
                         const close = modal(
-                          "Remove local session copy?",
+                          "Remove local outpost copy?",
                           el(
                             "p",
                             {},
                             local.taskId || chat()?.id === s.id
-                              ? "This removes only the local draft and bot association. Workbench tasks and chat history are kept."
+                              ? "This removes only the local draft and rover association. Workbench tasks and chat history are kept."
                               : "This deletes the saved draft from this device.",
                           ),
                           button(
@@ -4792,11 +4793,11 @@ export function createDesktopUI(host: DesktopHost) {
             )
           : empty(
               "sessions",
-              search ? "No matching sessions" : "A fresh start",
+              search ? "No matching outposts" : "A fresh start",
               search
                 ? "Try a different search."
-                : "Start a session with any bot. Your work will be waiting right here.",
-              button("Start a session", () => newSession(), "button"),
+                : "Start an outpost with any rover. Your work will be waiting right here.",
+              button("Start an outpost", () => newSession(), "button"),
             ),
     );
   }
@@ -4838,7 +4839,7 @@ export function createDesktopUI(host: DesktopHost) {
               el(
                 "p",
                 {},
-                "Add an OpenRouter, OpenAI, Anthropic, Grok, DeepSeek, or other API key to start agent sessions and chat.",
+                "Add an OpenRouter, OpenAI, Anthropic, Grok, DeepSeek, or other API key to start agent outposts and chat.",
               ),
             ),
             button("Set up", () => navigate("settings"), "button"),
@@ -4857,12 +4858,12 @@ export function createDesktopUI(host: DesktopHost) {
               "p",
               {},
               t.status === "failed"
-                ? "Session failed · Review your model and session details"
-                : "Session paused · Your attention is needed",
+                ? "Outpost failed · Review your model and outpost details"
+                : "Outpost paused · Your attention is needed",
             ),
           ),
           button(
-            "Open session",
+            "Open outpost",
             () => {
               inspectorOpen = true;
               openSession(
@@ -4878,7 +4879,7 @@ export function createDesktopUI(host: DesktopHost) {
         ? empty(
             "needs",
             "You’re all caught up",
-            "When a session needs your attention, you’ll find it here.",
+            "When an outpost needs your attention, you’ll find it here.",
           )
         : null,
     );
@@ -5218,7 +5219,7 @@ export function createDesktopUI(host: DesktopHost) {
         el(
           "p",
           { class: "muted" },
-          "Connect OpenRouter, OpenAI, Anthropic, Grok (xAI), DeepSeek, or other providers for paid Chat and agent sessions. OpenRouter bills Chat usage separately from task budgets. Direct providers bill Chat to your provider account. Keys stay in the native desktop app, never in browser storage.",
+          "Connect OpenRouter, OpenAI, Anthropic, Grok (xAI), DeepSeek, or other providers for paid Chat and agent outposts. OpenRouter bills Chat usage separately from task budgets. Direct providers bill Chat to your provider account. Keys stay in the native desktop app, never in browser storage.",
         ),
         el(
           "div",
@@ -5281,11 +5282,11 @@ export function createDesktopUI(host: DesktopHost) {
           el(
             "div",
             {},
-            el("strong", {}, "Session permissions"),
+            el("strong", {}, "Outpost permissions"),
             el(
               "p",
               {},
-              "File edits and command execution are off by default. Review them before starting each session.",
+              "File edits and command execution are off by default. Review them before starting each outpost.",
             ),
           ),
         ),
@@ -5422,7 +5423,7 @@ export function createDesktopUI(host: DesktopHost) {
       el(
         "p",
         { class: "muted" },
-        "Links one project per local profile to a verified email. On other devices, choose the matching project before linking. MARS stores chat titles and messages, personal task requests, titles and status in the cloud. These may contain pasted code or bot instructions. Files, provider settings, drafts and running agents stay here.",
+        "Links one project per local profile to a verified email. On other devices, choose the matching project before linking. MARS stores chat titles and messages, personal task requests, titles and status in the cloud. These may contain pasted code or rover instructions. Files, provider settings, drafts and running agents stay here.",
       ),
     );
     if (on) {
@@ -5617,23 +5618,23 @@ export function createDesktopUI(host: DesktopHost) {
         : el(
             "p",
             { class: "muted" },
-            "This is a local profile, not an online account. Your bots, drafts, and preferences are saved on this device.",
+            "This is a local profile, not an online account. Your rovers, drafts, and preferences are saved on this device.",
           ),
     );
   }
   function helpPage() {
     const items = [
       [
-        "What is a bot?",
-        "A bot is a reusable name, role, and set of instructions. Create bots for code review, frontend work, or any other workflow. Instructions are included with each request you send.",
+        "What is a rover?",
+        "A rover is a reusable name, role, and set of instructions. Create rovers for code review, frontend work, or any other workflow. Instructions are included with each request you send.",
       ],
       [
-        "How do I start a session?",
-        "Choose a bot, write your request, and connect your model. Agent sessions run in your local workbench. Review file and command permissions before starting. Chat sends conversation messages to your connected model without file or tool access.",
+        "How do I start an outpost?",
+        "Choose a rover, write your request, and connect your model. Agent outposts run in your local workbench. Review file and command permissions before starting. Chat sends conversation messages to your connected model without file or tool access.",
       ],
       [
         "What does Needs you show?",
-        "Model setup and paused or failed agent sessions that need your attention. Session status comes from your local workbench, not a simulated activity feed.",
+        "Model setup and paused or failed agent outposts that need your attention. Outpost status comes from your local workbench, not a simulated activity feed.",
       ],
       [
         "What are mods?",
@@ -5641,15 +5642,15 @@ export function createDesktopUI(host: DesktopHost) {
       ],
       [
         "Does completed mean verified?",
-        "No. A completed agent session is not proof of correctness. Session details show changes and the host verification state. Only the workbench’s checks can report verified results.",
+        "No. A completed agent outpost is not proof of correctness. Outpost details show changes and the host verification state. Only the workbench’s checks can report verified results.",
       ],
       [
         "Where is my data stored?",
-        "Bots, drafts and appearance stay local. In Profile, you can opt in to sync chat history and personal task requests. API keys stay in native model settings.",
+        "Rovers, drafts and appearance stay local. In Profile, you can opt in to sync chat history and personal task requests. API keys stay in native model settings.",
       ],
       [
         "Keyboard shortcuts",
-        "Ctrl or ⌘ + K opens Sessions search. Ctrl or ⌘ + N starts a new session. Ctrl or ⌘ + Enter sends your request. Escape closes dialogs and the profile menu.",
+        "Ctrl or ⌘ + K opens Outposts search. Ctrl or ⌘ + N starts a new outpost. Ctrl or ⌘ + Enter sends your request. Escape closes dialogs and the profile menu.",
       ],
     ];
     return el(
@@ -5667,7 +5668,7 @@ export function createDesktopUI(host: DesktopHost) {
           el(
             "p",
             { class: "muted" },
-            "Bots, sessions, and a clear place for the things that need you.",
+            "Rovers, outposts, and a clear place for the things that need you.",
           ),
         ),
       ),
@@ -5678,7 +5679,7 @@ export function createDesktopUI(host: DesktopHost) {
           el("details", { class: "faq" }, el("summary", {}, q), el("p", {}, a)),
         ),
       ),
-      button("Start a session", () => newSession(), "button primary", "plus"),
+      button("Start an outpost", () => newSession(), "button primary", "plus"),
     );
   }
   function render(preserveDiff = false) {
