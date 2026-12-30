@@ -45,7 +45,12 @@ import type { ModelProviderRegistry } from "@mars/providers";
 import { loadModelRegistry } from "@mars/providers";
 import { ResearchError } from "@mars/research";
 import { ReviewRunner, type Turn } from "@mars/review";
-import { CommandError, type SkillOutcome, SkillStore } from "@mars/skills";
+import {
+  CommandError,
+  type SkillOutcome,
+  type SkillOutcomeFilter,
+  SkillStore,
+} from "@mars/skills";
 import {
   type RoutingRequest,
   type ServingAttestor,
@@ -499,6 +504,7 @@ async function fixture(
       | "checks"
       | "memoryProposals"
       | "skillOutcomes"
+      | "repository"
       | "browser"
       | "editFormats"
       | "gitHandoff"
@@ -535,6 +541,7 @@ async function fixture(
           usage: Partial<RuntimeOutcome["usage"]> = {},
         ) =>
           outcome.resolve({
+            ...(options.sessionFile ? { output_model_id: null } : {}),
             status,
             content: "fixture result",
             usage: {
@@ -5619,9 +5626,65 @@ test("a completed foreground task is recorded for review exactly once, bracketed
   expect(calls.filter((call) => call.kind === "record")).toHaveLength(1);
 });
 
+test("legacy answers cannot inherit a primary model after saved alternatives leave the route", async () => {
+  const f = await fixture();
+  const registry = (await f.routedRegistry(true)).extend({
+    routes: { default: ["fixture/free", "fixture/specialist"] },
+  });
+  const recorded: SkillOutcome[] = [];
+  const make = (models: typeof registry) =>
+    f.makeHost(models, undefined, undefined, undefined, undefined, undefined, {
+      skills: {
+        getRevision: async () => "skills-1",
+        list: async () => [skillRecord({ name: "greet", content: "Hello" })],
+      },
+      skillOutcomes: {
+        stats: () => new Map(),
+        record: (row) => {
+          recorded.push(row);
+        },
+      },
+    });
+  const host = await make(registry);
+  await host.create(context(), task());
+  await host.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+    required_checks: [
+      { kind: "file_content", path: "missing.txt", content: "ok" },
+    ],
+  });
+  const first = required(f.sessions[0]);
+  expect(first.options.fallbackModelIds).toEqual(["fixture/specialist"]);
+  first.finish("paused");
+  await first.disposed;
+  const paused = await host.inspect(context(), "task");
+  const replacement = await make(
+    registry.extend({ routes: { default: ["fixture/free"] } }),
+  );
+  await replacement.resume(context(), "task", paused.revision);
+  const second = required(f.sessions[1]);
+  expect(second.options.fallbackModelIds).toEqual([]);
+  second.finish("completed");
+  await second.disposed;
+  expect(recorded).toMatchObject([{ task_id: "task", model: null }]);
+  await replacement.close();
+});
+
 test("host verdicts credit the exact skill versions a task loaded, ranked by relevance to the task", async () => {
   const f = await fixture();
   const recorded: SkillOutcome[] = [];
+  const queries: (SkillOutcomeFilter | undefined)[] = [];
+  const dimensions = {
+    scope_key: JSON.stringify([
+      scope.owner_id,
+      scope.project_id,
+      scope.workspace_id,
+    ]),
+    repository: "fixture-repository",
+    workspace: scope.workspace_id,
+  };
   const skills: WorkbenchSkills = {
     getRevision: async () => "skills-1",
     list: async () => [
@@ -5644,8 +5707,12 @@ test("host verdicts credit the exact skill versions a task loaded, ranked by rel
     undefined,
     {
       skills,
+      repository: dimensions.repository,
       skillOutcomes: {
-        stats: () => new Map(),
+        stats: (filter) => {
+          queries.push(filter);
+          return new Map();
+        },
         record: (outcome) => {
           recorded.push(structuredClone(outcome));
         },
@@ -5701,6 +5768,9 @@ test("host verdicts credit the exact skill versions a task loaded, ranked by rel
     ["task-2", false],
   ]);
   expect(recorded.map((row) => row.cost_usd)).toEqual([0.75, null]);
+  expect(queries).toEqual([dimensions, dimensions]);
+  for (const row of recorded)
+    expect(row).toMatchObject({ ...dimensions, model: "fixture/free" });
   expect(recorded[0]?.skills.map((s) => s.name)).toEqual([
     "fixture-writing",
     "release-notes",
