@@ -33,6 +33,7 @@ import {
   VERIFICATION_SANDBOX_SETUP,
 } from "@mars/contracts";
 import { ensurePrivateStateDirectory } from "@mars/contracts/private-state";
+import { ExecutionLedger } from "@mars/execution/learning";
 import { createKnowledgeGraphService } from "@mars/knowledge-graph";
 import { createMemoryStore, type DurableMemoryStore } from "@mars/memory";
 import { vaultStatus } from "@mars/memory-vault";
@@ -235,6 +236,11 @@ export interface WorkbenchServiceOptions {
   specialists?: WorkbenchSpecialists;
   /** Verified per-model edit-format evidence; launches use the static default without it. */
   editFormats?: WorkbenchEditFormats;
+  /**
+   * Lets learned routing pick paid models from the default route. The
+   * registry's `allowPaid` policy and each task's budget still apply.
+   */
+  routePaidModels?: boolean;
   /** Task-scoped collaboration rooms; launches stay single-agent without it. */
   collaboration?: WorkbenchCollaboration;
   /** Service-owned rooms under private project state, not an RPC launch option. */
@@ -430,6 +436,7 @@ export async function createWorkbenchService(
   let memory: DurableMemoryStore | undefined;
   let review: ReviewRunner | undefined;
   let skillOutcomes: SkillOutcomeLedger | undefined;
+  let executions: ExecutionLedger | undefined;
   let curatorTimer: ReturnType<typeof setInterval> | undefined;
   let curating: Promise<unknown> | undefined;
   let repositoryMap: RepositoryMapProvider | undefined;
@@ -462,6 +469,7 @@ export async function createWorkbenchService(
       () => repositoryMap?.close(),
       () => memory?.close(),
       () => skillOutcomes?.close(),
+      () => executions?.close(),
       () => workspace?.close(),
       () => store.close(),
     ];
@@ -585,6 +593,7 @@ export async function createWorkbenchService(
     skillOutcomes = new SkillOutcomeLedger(
       join(outcomesRoot, "outcomes.sqlite"),
     );
+    executions = new ExecutionLedger(join(outcomesRoot, "executions.sqlite"));
     // The curator only marks idle skills stale or archives them (never
     // deletes, pinned skills exempt); a failed pass waits for the next one.
     const curate = () => {
@@ -787,6 +796,10 @@ export async function createWorkbenchService(
       memoryProposals: memory,
       skills,
       skillOutcomes,
+      learning: {
+        ledger: executions,
+        paidConsent: options.routePaidModels === true,
+      },
       skillOperator: { store: skills, ledger: skillOutcomes },
       ...(review ? { review } : {}),
       failureLearning: new FailureLearningStore({
