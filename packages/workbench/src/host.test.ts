@@ -1396,6 +1396,93 @@ test("host persists launch metadata, runs only through the runtime and publishes
   ).toBe(Buffer.from("fixture result").toString("base64"));
 });
 
+test("launch prioritizes a paraphrased fact beyond the snapshot cutoff", async () => {
+  const f = await fixture();
+  const target = "JWT access tokens expire after fifteen minutes.";
+  const input = task();
+  input.request = "/login";
+  const prompt = "How long until I have to log back in?";
+  const batches: number[] = [];
+  const memory = createMemoryStore({
+    rootDir: join(f.root, "memory"),
+    embedder: {
+      modelId: "fixture",
+      dimensions: 2,
+      async embed(texts) {
+        batches.push(texts.length);
+        return texts.map((text) =>
+          text === target || text === prompt
+            ? Float32Array.of(1, 0)
+            : Float32Array.of(0, 1),
+        );
+      },
+    },
+  });
+  cleanup.push(() => memory.close());
+  await memory.batch(
+    context(),
+    0,
+    Array.from({ length: 81 }, (_, i) => ({
+      operation: "add" as const,
+      entry: {
+        entry_id: `fact-${i}`,
+        scope,
+        target: "project" as const,
+        fact: i === 80 ? target : `Widget ${i} uses navy.`,
+        revision: 0,
+        source_event_ids: [],
+        observed_at: "2026-01-01T00:00:00Z",
+        verified_at: null,
+        supersedes: null,
+        deleted: false,
+      },
+    })),
+  );
+  const api = await f.makeHost(
+    undefined,
+    memory,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      conventions: {
+        commands: {
+          expand: () => ({
+            name: "login",
+            prompt,
+            command: {
+              name: "login",
+              path: ".mars/commands/login.md",
+              source: ".mars/commands",
+              body: prompt,
+              unsupported: [],
+            },
+          }),
+        },
+      },
+    },
+  );
+  await api.create(context(), input);
+  await api.start(context(), {
+    task_id: input.task_id,
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const session = required(f.sessions[0]);
+  const frozen = JSON.parse(
+    await readFile(join(session.options.stateDir, "launch.json"), "utf8"),
+  ).memory;
+  expect(batches).toEqual([82]);
+  expect(await memory.syncEmbeddings(context())).toBe(0);
+  expect(frozen.omitted_entries).toBeGreaterThan(0);
+  expect(JSON.parse(frozen.text)[0].fact).toBe(target);
+  expect(session.instructions[0]).toContain(target);
+  session.finish("completed");
+  await session.disposed;
+  await api.close();
+});
+
 test("memory is frozen privately once; resume does not replace it with later facts", async () => {
   const f = await fixture();
   const memory = createMemoryStore({ rootDir: join(f.root, "memory") });

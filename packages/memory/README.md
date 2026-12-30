@@ -1,6 +1,6 @@
 # @mars/memory
 
-Local durable evidence memory; no network, provider, model, agent loop, task or workspace service dependency. Oh My Pi journals remain authoritative; this package maintains a disposable derived index.
+Local durable evidence memory; offline by default, with no agent loop, task or workspace service dependency. Oh My Pi journals remain authoritative; this package maintains a disposable derived index.
 
 **WARNING: `delete(ctx)` hard-erases the OWNER-LEVEL PROFILE across ALL of that owner's projects, plus this project's project-wide memory, the context's own workspace overlay, and the journal index for the exact context scope. It is NOT project-only deletion.** Other workspace overlays and other exact journal scopes remain intact.
 
@@ -36,6 +36,27 @@ Corrections require the predecessor to have the **identical target and scope** (
 Hermes characterization: pinned upstream reference `7020ea3e96c3fdbc768c5296493e186df46f075b`; mirrored defaults 1375 profile / 2200 project, Unicode code-point lengths (not UTF-16 units), `\n§\n` fact joining, final-state batch budgets (including all workspace overlays), and frozen session-start snapshots. No Hermes source was copied. Budgets are configurable. Facts are trimmed, must be nonempty, and reject C0 controls except newline/tab, invisible/bidi controls, and the separator. Every new fact, patch, proposal rationale and proposal source also passes `scanThreat` (`src/threats.ts`, ported from the Hermes threat patterns; see `NOTICE`): prompt-injection/role-hijack phrases, exfiltration and C2 commands, credential reads, agent/MARS config modification, hardcoded secrets, and a completed invisible/default-ignorable Unicode denylist (soft hyphen, CGJ, ALM, Hangul fillers, Mongolian selectors, zero-width and bidi controls, line/paragraph separators, variation selectors, BOM, interlinear annotation, tag characters, C1 controls) checked both before and after NFKC normalization. A hit fails `invalid_input` with `details.threat`. The scanner is a denylist of known patterns, not a proof of safety; frozen context stays labelled untrusted.
 
 Search is deterministic FTS5 unicode61 keyword AND recall (underscore is a token character), with a small stopword list, bm25 then ID. It is not semantic retrieval. Current entries order by first commit then ID. `provenance(id)` visits the visible correction predecessor chain, then each entry's revisions oldest-first, then visible successors (deduplicated). Corrections tombstone predecessors atomically. Soft-deleted facts remain in provenance/export but not recall or dataset candidates.
+
+## Semantic retrieval
+
+With read approval, desktop task launches use the full snapshot when it fits. If facts compete for space, the workbench indexes changes and prioritizes matches to the request before filling remaining space in snapshot order. Existing launches retain their frozen context. Desktop packaging downloads and verifies the pinned Apache-2.0 MiniLM files at build time; the installed app runs them offline and does not load the model at startup. The packaged workbench embeds the expanded query and missing facts in one short-lived process while the execution SDK loads. Process exit releases native model memory; later recalls reload the model even when the facts are cached. The first prompt still waits for ranking if it finishes last.
+
+`retrieve(ctx, query, options?)` returns ranked hits with score breakdowns. Hybrid mode combines FTS5 BM25 (including an OR fallback for sparse exact matches), cosine similarity, evidence confidence and recency. Use `mode: "bm25"` for a lexical baseline or `mode: "semantic"` to omit lexical scoring. Owner-level profile memories are included by default; set `includeProfile: false` for project and visible workspace memories only.
+
+`maxChars` counts Unicode code points and `maxTokens` uses a conservative UTF-8 byte estimate, both for hit facts joined with `\n§\n`. Over-budget facts are skipped whole. Include any prompt framing or hit metadata in the caller's separate budget.
+
+`syncEmbeddings(ctx)` persists only missing or stale vectors for visible live facts and returns the number updated. Unless opted into write-through with `cacheEmbeddings: true`, reads reuse matching vectors or embed missing facts in memory without acquiring a writer lock. By default, the store uses a cached, pinned MiniLM model (384 dimensions, quantized ONNX inference on CPU). It never downloads model files implicitly. If the cached model cannot run, the entire operation retries with an offline subword embedder. Vectors from different models are never compared, and the fallback is lexical, not equivalent to neural paraphrase retrieval.
+
+To download and cache the model in `~/.cache/mars/embeddings`, run the held-out benchmark below or explicitly use `createNeuralEmbeddingProvider()`. The provider downloads model artifacts, but inference is local: queries and facts are not sent to Hugging Face. Hosts can use `createNeuralEmbeddingProvider({ cacheDir, localFilesOnly: true })` to select a different prepopulated cache and fail instead of falling back. To use a model server, pass `embedder: createHttpEmbeddingProvider({ baseUrl, model, dimensions, format: "ollama" })` (or `"openai"`). This sends queries and unindexed facts to that endpoint; configure only a server trusted with that content.
+
+Run the standalone quality benchmark from the repository root:
+
+```sh
+bun -e 'import { runRetrievalBenchmark } from "./packages/memory/src/index"; console.log(JSON.stringify(await runRetrievalBenchmark(), null, 2));'
+bun -e 'import { runHeldOutRetrievalBenchmark } from "./packages/memory/src/index"; console.log(JSON.stringify(await runHeldOutRetrievalBenchmark(), null, 2));'
+```
+
+The held-out benchmark uses 18 distinct query–memory pairs, frozen before scoring. Using the same ranking settings, BM25 and the PR #397 concept embedder each scored 4/18 Recall@3 and 0.1574 MRR; MiniLM hybrid scored 13/18 Recall@3 and 0.6528 MRR. These are results on this corpus, not an estimate for all workloads. After caching the model, set `MARS_TEST_NEURAL_EMBEDDINGS=1` when running tests to exercise real inference without network access.
 
 ## Proposals (background review)
 
@@ -76,4 +97,4 @@ Dropping derived history or reindexing fewer messages preserves dataset-use reco
 
 Hard erasure removes all covered history/FTS text and checkpoints/truncates WAL; content-free hashed exclusions prevent reindexing erased journal sessions/messages and reuse of forgotten memory IDs. Stream revisions persist so stale writers conflict. Delete covers exactly visible memory and journal rows, including profile across projects but no other workspace overlay. To avoid stale copies of erased evidence, any hard erasure invalidates all cached exports for that owner (a conservative cache eviction, not deletion of other scopes' database evidence). Exported copies already taken by callers, backups, filesystem snapshots and trained weights are outside this store's erasure boundary. The local SQLite/fsync durability model assumes a functioning local filesystem, not multi-host coordination. Host-private directory/symlink hardening is the host's responsibility.
 
-Not implemented: semantic retrieval, OpenClaw consolidation, external providers or automatic training/model retirement.
+Not implemented: OpenClaw consolidation or automatic training/model retirement.
