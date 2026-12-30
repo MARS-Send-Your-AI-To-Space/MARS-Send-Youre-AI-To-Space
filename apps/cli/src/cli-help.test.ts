@@ -90,6 +90,8 @@ test("nested help never requires credentials, opens stores or starts a job", () 
     "specialists evaluate",
     "bench learning",
     "bench edit-formats",
+    "bench tasks",
+    "bench mars-bench",
   ]) {
     const result = cli(...path.split(" "), "--help");
     expect(result.exit).toBe(0);
