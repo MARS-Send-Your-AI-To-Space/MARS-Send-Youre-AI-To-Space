@@ -3481,7 +3481,12 @@ export async function createWorkbenchHost(
             ? { combine: true as const }
             : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
-            ? { git_handoff: true as const }
+            ? {
+                git_handoff: true as const,
+                ...(describeOptions.include_git_attribution
+                  ? { git_attribution: true as const }
+                  : {}),
+              }
             : {}),
         },
         ...(options.checks?.length
@@ -4565,18 +4570,24 @@ export async function createWorkbenchHost(
         });
       });
     },
-    async gitHandoff(context, { action, ...params }) {
+    async gitHandoff(context, { action, attribution, ...params }) {
       checkContext(context);
       const handoff = options.gitHandoff;
       if (!handoff) throw new WorkbenchError("unavailable");
       return exclusiveCandidate(params.task_id, () =>
-        handoff(action, async () => {
-          const { exported } = await preparePatch(context, {
-            ...params,
-            review_handoff: true,
-          });
-          return exported.source_baseline === "matches" ? exported.patch : null;
-        }),
+        handoff(
+          action,
+          async () => {
+            const { exported } = await preparePatch(context, {
+              ...params,
+              review_handoff: true,
+            });
+            return exported.source_baseline === "matches"
+              ? exported.patch
+              : null;
+          },
+          attribution,
+        ),
       );
     },
     async restore(context, taskId, checkpointId, revision) {

@@ -64,6 +64,58 @@ const patch = (
       finalEol,
   );
 
+test.skipIf(process.platform !== "linux" || !Bun.which("gpg"))(
+  "MARS-only handoffs sign with the original committer's implicit OpenPGP key",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "mars-gpg-"));
+    const previous = process.env.GNUPGHOME;
+    const oldConfig = process.env.XDG_CONFIG_HOME;
+    const oldHome = process.env.HOME;
+    try {
+      process.env.GNUPGHOME = home;
+      process.env.HOME = home;
+      process.env.XDG_CONFIG_HOME = home;
+      const key = Bun.spawnSync([
+        "gpg",
+        "--homedir",
+        home,
+        "--batch",
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "--quick-generate-key",
+        "MARS test <mars@example.com>",
+        "ed25519",
+        "sign",
+        "1d",
+      ]);
+      if (key.exitCode !== 0) throw new Error(key.stderr.toString());
+      await repository(async (source, git) => {
+        git("config", "commit.gpgsign", "true");
+        git("config", "gpg.format", "openpgp");
+        const result = await createGitHandoff(source)(
+          "branch",
+          async () => patch(),
+          "mars_only",
+        );
+        if (result.status !== "committed") throw new Error(result.reason);
+        expect(git("log", "-1", "--format=%ce%n%G?%n%GS", result.commit)).toBe(
+          "mars@eulersmars.com\nG\nMARS test <mars@example.com>",
+        );
+      });
+    } finally {
+      if (previous === undefined) delete process.env.GNUPGHOME;
+      else process.env.GNUPGHOME = previous;
+      if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = oldConfig;
+      if (oldHome === undefined) delete process.env.HOME;
+      else process.env.HOME = oldHome;
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test("Git handoff does not fall back to an unsigned commit when signing is required", async () => {
   await repository(async (source, git) => {
     git("config", "commit.gpgsign", "true");
@@ -98,6 +150,50 @@ test("Git handoff commits exactly the patch on a new branch without touching HEA
     expect(git("status", "--porcelain")).toBe("");
   });
 });
+
+test.each([
+  {
+    mode: undefined,
+    name: "MARS test",
+    email: "mars@example.com",
+    body: "Co-Authored-By: MARS <mars@eulersmars.com>",
+  },
+  {
+    mode: "user_only" as const,
+    name: "MARS test",
+    email: "mars@example.com",
+    body: "",
+  },
+  {
+    mode: "mars_only" as const,
+    name: "MARS",
+    email: "mars@eulersmars.com",
+    body: "",
+  },
+])(
+  "Git handoff records the selected attribution ($mode)",
+  async ({ mode, name, email, body }) => {
+    await repository(async (source, git) => {
+      const handoff = createGitHandoff(source);
+      const result = mode
+        ? await handoff("branch", async () => patch(), mode)
+        : await handoff("branch", async () => patch());
+      if (result.status !== "committed") throw new Error(result.reason);
+      expect(
+        git("log", "-1", "--format=%an%n%ae%n%cn%n%ce%n%B", result.commit),
+      ).toBe(
+        [
+          name,
+          email,
+          name,
+          email,
+          "Apply MARS verified patch",
+          ...(body ? ["", body] : []),
+        ].join("\n"),
+      );
+    });
+  },
+);
 
 test("Git handoff refuses dirty, moved, or non-applying source without creating a branch", async () => {
   await repository(async (source, git) => {

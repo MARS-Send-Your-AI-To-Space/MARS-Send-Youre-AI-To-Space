@@ -770,8 +770,15 @@ export function createDesktopUI(host: DesktopHost) {
             include_paid_models: true,
             include_git_handoff: true,
             include_combine: true,
+            include_git_attribution: true,
           }).then(async (result) => {
-            if (result.ok) return result;
+            if (result.ok || result.error.kind !== "protocol") return result;
+            const combine = await bridge["workbench.describe"]({
+              include_paid_models: true,
+              include_git_handoff: true,
+              include_combine: true,
+            });
+            if (combine.ok) return combine;
             const handoff = await bridge["workbench.describe"]({
               include_paid_models: true,
               include_git_handoff: true,
@@ -3001,7 +3008,14 @@ export function createDesktopUI(host: DesktopHost) {
   async function gitHandoff(action: ParamsFor<"tasks.gitHandoff">["action"]) {
     const patch = currentReview()?.handoff;
     const handoff = host.marsWorkbench?.["tasks.gitHandoff"];
-    if (!patch || busy || !description?.capabilities.git_handoff || !handoff)
+    if (
+      !patch ||
+      busy ||
+      !description?.capabilities.git_handoff ||
+      !handoff ||
+      (!description.capabilities.git_attribution &&
+        data.gitAttribution === "mars_only")
+    )
       return;
     const generation = workspaceGeneration;
     busy = true;
@@ -3011,7 +3025,13 @@ export function createDesktopUI(host: DesktopHost) {
         : "Publishing a Git branch and opening a pull request…";
     render();
     try {
-      const response = await handoff({ ...patch, action });
+      const response = await handoff({
+        ...patch,
+        action,
+        ...(description.capabilities.git_attribution
+          ? { attribution: data.gitAttribution }
+          : {}),
+      });
       if (generation !== workspaceGeneration) return;
       if (!response.ok) throw new Error(response.error.message);
       const result = response.result;
@@ -3042,9 +3062,23 @@ export function createDesktopUI(host: DesktopHost) {
       !currentReview()?.handoff
     )
       return null;
+    const legacy = !description.capabilities.git_attribution;
+    if (legacy && data.gitAttribution === "mars_only")
+      return el(
+        "p",
+        { class: "muted" },
+        "Update the workbench or change Git attribution in Settings. This workbench only supports commits as the user.",
+      );
     return el(
       "div",
       { class: "stack" },
+      legacy && data.gitAttribution === "user_and_mars"
+        ? el(
+            "p",
+            { class: "muted" },
+            "This workbench commits as the user only. Update it to include MARS as co-author.",
+          )
+        : null,
       button(
         "Commit to Git branch",
         () => void gitHandoff("branch"),
@@ -5233,6 +5267,41 @@ export function createDesktopUI(host: DesktopHost) {
               "File edits and command execution are off by default. Review them before starting each session.",
             ),
           ),
+        ),
+      ),
+      el(
+        "section",
+        { class: "settings-section" },
+        el("h2", {}, "Git contributor attribution"),
+        el(
+          "p",
+          { class: "muted" },
+          "Choose who gets credit on commits created when you hand off verified patches to Git.",
+        ),
+        el(
+          "div",
+          { class: "git-attribution-options" },
+          ...(
+            [
+              ["user_and_mars", "User + MARS"],
+              ["user_only", "User only"],
+              ["mars_only", "MARS only"],
+            ] as const
+          ).map(([mode, label]) => {
+            const selected = data.gitAttribution === mode;
+            const control = button(
+              label,
+              () => {
+                data.gitAttribution = mode;
+                save();
+                render();
+              },
+              selected ? "button primary" : "button",
+            );
+            control.setAttribute("data-focus", `git-attribution-${mode}`);
+            control.setAttribute("aria-pressed", String(selected));
+            return control;
+          }),
         ),
       ),
       pilotDiagnostics as unknown as HTMLElement,
