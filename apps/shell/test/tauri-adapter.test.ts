@@ -168,6 +168,37 @@ test("Tauri exposes only the window's contract, preserves cloud null and scopes 
   expect(await login.window.marsLogin.submit("login", "user", "")).toBeNull();
 });
 
+test("Tauri native Workbench allowlist matches the desktop bridge contract", () => {
+  const commands = readFileSync(
+    new URL("../src-tauri/src/commands.rs", import.meta.url),
+    "utf8",
+  );
+  const allowlist = commands.match(
+    /const WORKBENCH_METHODS: &\[&str\] = &\[([\s\S]*?)\];/,
+  )?.[1];
+  const methods = Array.from(
+    allowlist?.matchAll(/"([^"]+)"/g) ?? [],
+    (match) => match[1],
+  );
+  expect(methods.sort()).toEqual([...BRIDGE_METHODS].sort());
+});
+
+test("Tauri routes proposal requests through the Workbench and validates replies", async () => {
+  const { window, calls, respond } = webview();
+  const params = { status: "pending" } as const;
+  respond({ ok: true, result: [] });
+  expect(
+    await window.marsWorkbench?.["memory.proposals.list"]?.(params),
+  ).toEqual({ ok: true, result: [] });
+  expect(calls).toEqual([
+    ["workbench_rpc", { payload: { method: "memory.proposals.list", params } }],
+  ]);
+  respond({ ok: true, result: {} });
+  await expect(
+    window.marsWorkbench?.["memory.proposals.list"]?.(params),
+  ).rejects.toMatchObject({ code: "invalid_response" });
+});
+
 test("reply validation follows the command and method, not just ok", async () => {
   const { window, respond } = webview();
   respond({ ok: true, result: [] });
