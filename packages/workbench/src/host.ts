@@ -39,7 +39,6 @@ import {
   isTerminalTaskStatus,
   JournalEntryIdsSchema,
   PatchExportSchema,
-  verificationStateFor,
   WorkbenchProviderSchema,
   WorkbenchVaultSchema,
 } from "@mars/contracts";
@@ -143,6 +142,7 @@ import {
   workbenchEvent,
 } from "./host-shared";
 import {
+  currentVerificationState,
   freezeRequiredChecks,
   patchSha256,
   RequiredCheckRejected,
@@ -323,6 +323,8 @@ export interface WorkbenchHostOptions {
   canExecute: boolean;
   /** Host-defined protected checks a client may select at Start by id. */
   checks?: readonly HostCheckDefinition[];
+  /** Re-read the operator's current check definitions before reusing evidence. */
+  loadCurrentChecks?: VerificationHost["loadCurrentChecks"];
   memory?: WorkbenchMemory;
   /** Operator surface for reviewed memory proposals (list/accept/reject/revert). */
   memoryProposals?: WorkbenchMemoryProposals;
@@ -801,7 +803,8 @@ export async function createWorkbenchHost(
     } catch {
       patch = null;
     }
-    const presentation = verificationStateFor(
+    const presentation = await currentVerificationState(
+      verificationHost,
       candidate?.revision ?? null,
       records,
       patch,
@@ -1540,7 +1543,14 @@ export async function createWorkbenchHost(
       ]);
     },
     ...(options.checks ? { checks: options.checks } : {}),
+    ...(options.loadCurrentChecks
+      ? { loadCurrentChecks: options.loadCurrentChecks }
+      : {}),
   };
+  const currentChecks = async () =>
+    options.loadCurrentChecks
+      ? options.loadCurrentChecks().catch(() => [])
+      : (options.checks ?? []);
   const run = (
     task: Task,
     workspace: WorkspaceRef,
@@ -3328,7 +3338,8 @@ export async function createWorkbenchHost(
       context,
       params.task_id,
     );
-    const presentation = verificationStateFor(
+    const presentation = await currentVerificationState(
+      verificationHost,
       candidate.revision,
       records,
       sha256,
@@ -3470,6 +3481,7 @@ export async function createWorkbenchHost(
           last_export_at: status.exported_at,
         });
       }
+      const checks = await currentChecks();
       const digest = options.image?.match(/@?(sha256:[a-f0-9]{64})$/)?.[1];
       return {
         scope: options.scope,
@@ -3489,9 +3501,7 @@ export async function createWorkbenchHost(
               }
             : {}),
         },
-        ...(options.checks?.length
-          ? { checks: summarizeHostChecks(options.checks) }
-          : {}),
+        ...(checks.length ? { checks: summarizeHostChecks(checks) } : {}),
         connectors: [],
         image: digest ? { digest } : null,
         ...(options.verificationReadiness
@@ -3815,7 +3825,7 @@ export async function createWorkbenchHost(
       try {
         requiredChecks = await freezeRequiredChecks(
           params.required_checks ?? [],
-          options.checks ?? [],
+          await currentChecks(),
           params.approvals.execute &&
             options.canExecute &&
             Boolean(options.workspace.runCheck),

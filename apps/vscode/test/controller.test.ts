@@ -1111,6 +1111,32 @@ describe("verified patch flow", () => {
     ctx.controller.dispose();
   });
 
+  test("host check drift overrides otherwise verified history", async () => {
+    const ctx = setup({ server: hostServer() });
+    ctx.server.tasks.set("task-1", makeTask({ status: "completed" }));
+    ctx.server.on("tasks.verification", () => ({
+      candidate: { ...workspace, revision: "rev-2" },
+      state: "stale",
+      record: verdict("rev-2"),
+      reasons: [],
+      records: [verdict("rev-2")],
+      patch_sha256: sha,
+    }));
+    await ctx.controller.handleMessage({ type: "ready" });
+    await ctx.controller.handleMessage({
+      type: "selectTask",
+      taskId: "task-1",
+    });
+    expect(ctx.last().selected?.verification?.state).toBe("stale");
+    await ctx.controller.handleMessage({
+      type: "exportPatch",
+      taskId: "task-1",
+    });
+    expect(ctx.server.methods()).not.toContain("tasks.export");
+    expect(ctx.saved).toHaveLength(0);
+    ctx.controller.dispose();
+  });
+
   test("export saves the exact verified bytes; a moved candidate is refused and the verdict re-asked", async () => {
     const ctx = setup({ server: hostServer() });
     ctx.server.tasks.set("task-1", makeTask({ status: "completed" }));

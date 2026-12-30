@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { applyPatch } from "@mars/codex-tools";
 import {
   type ChildLaunch,
@@ -85,7 +85,7 @@ import {
   type WorkbenchReview,
   type WorkspaceHost,
 } from "./host";
-import { HostCheckDefinitionSchema } from "./host-checks";
+import { HostCheckDefinitionSchema, loadHostChecks } from "./host-checks";
 import type { WorkbenchMemory } from "./memory-context";
 import { DescribeResultSchema, type DiffResult } from "./protocol.js";
 import type { WorkbenchResearch } from "./research-context";
@@ -502,6 +502,8 @@ async function fixture(
       | "providerStatus"
       | "vault"
       | "checks"
+      | "loadCurrentChecks"
+      | "verifiedExportsOnly"
       | "memoryProposals"
       | "skillOutcomes"
       | "repository"
@@ -7799,6 +7801,10 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
     overrides: Partial<WorkspaceHost> = {},
     sandbox = true,
     gitHandoff?: WorkbenchHostOptions["gitHandoff"],
+    verificationOptions: Pick<
+      WorkbenchHostOptions,
+      "loadCurrentChecks" | "verifiedExportsOnly"
+    > = {},
   ) =>
     f.makeHost(
       undefined,
@@ -7808,6 +7814,7 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
       undefined,
       undefined,
       {
+        ...verificationOptions,
         checks: [definition],
         canExecute: true,
         ...(gitHandoff ? { gitHandoff } : {}),
@@ -7842,6 +7849,7 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
   }
   return {
     f,
+    definition,
     testFile,
     runs,
     runCheck,
@@ -8290,6 +8298,134 @@ test("export returns the exact verified patch bytes and refuses a moved revision
     ),
   ).toBe(true);
   await api.close();
+});
+
+test.each([
+  "jest.config.ts",
+  "next.config.js",
+  "packages/web/next.config.js",
+  "packages/web/custom.config.ts",
+  ".eslintrc.json",
+  "answer.test.ts",
+  "src/foo_spec.js",
+  "tests/helper.ts",
+  "bunfig.toml",
+])(
+  "detected checks reject candidate-controlled test input %s before execution",
+  async (path) => {
+    const { f, definition, host, runs } = await hostCheckFixture();
+    const api = await host({}, true, undefined, {
+      loadCurrentChecks: async () => [
+        { ...definition, protect_test_inputs: true },
+      ],
+    });
+    f.diffFiles = [{ path, status: "modified", patch: "-1\n+2\n" }];
+    const view = await runHostCheckTask(f, api, "task", 0);
+    expect(view.state).toBe("failed");
+    expect(runs).toHaveLength(0);
+    await api.close();
+  },
+);
+
+test("new tasks freeze and run the latest operator command", async () => {
+  const { f, definition, host, runs } = await hostCheckFixture();
+  f.diffFiles = [
+    { path: "src/main/cloud-config.ts", status: "modified", patch: "-1\n+2\n" },
+  ];
+  let current = { ...definition, protect_test_inputs: true as const };
+  const api = await host({}, true, undefined, {
+    loadCurrentChecks: async () => [current],
+  });
+  current = {
+    ...current,
+    label: "Updated",
+    argv: ["bun", "test", "--bail"],
+  };
+  expect((await api.describe()).checks?.[0]?.label).toBe("Updated");
+  const view = await runHostCheckTask(f, api, "task", 0);
+  expect(view.state).toBe("verified");
+  expect(runs[0]?.argv).toEqual(current.argv);
+  await api.close();
+});
+
+test("changed or removed host check definitions make completed verification stale", async () => {
+  const { f, definition, host, runs, testFile } = await hostCheckFixture();
+  const checksFile = join(dirname(testFile), "host-checks.json");
+  const writeChecks = (checks: (typeof definition)[]) =>
+    writeFile(checksFile, JSON.stringify({ schema_version: 1, checks }));
+  const loadCurrentChecks = () => loadHostChecks(checksFile, f.root);
+  await writeChecks([definition]);
+  const patch = "-1\n+2\n";
+  f.diffFiles = [{ path: "sum.ts", status: "modified", patch }];
+  const open = (verifiedExportsOnly: boolean) =>
+    host(
+      {
+        async exportPatch(_context, workspace) {
+          return {
+            workspace,
+            patch: new TextEncoder().encode(patch),
+            files: 1,
+            round_trip: { status: "passed", reason: null },
+            unsupported: [],
+          };
+        },
+      },
+      true,
+      undefined,
+      { loadCurrentChecks, verifiedExportsOnly },
+    );
+  const api = await open(false);
+  const view = await runHostCheckTask(f, api, "task", 0);
+  expect(view.state).toBe("verified");
+  const params = {
+    task_id: "task",
+    expected_revision: required(view.candidate ?? undefined).revision,
+    expected_patch_sha256: required(view.patch_sha256 ?? undefined),
+  };
+  const handoff = { ...params, review_handoff: true as const };
+  expect((await api.export(context(), handoff)).verified).toBe(true);
+
+  const expectStale = async (reason: string) => {
+    const stale = await api.verification(context(), "task");
+    expect(stale).toMatchObject({
+      state: "stale",
+      reasons: [reason],
+      candidate: view.candidate,
+      patch_sha256: params.expected_patch_sha256,
+      record: view.record,
+    });
+    const evidence = await api.evidence(context(), "task", true);
+    expect(evidence.host_verification?.state).toBe("stale");
+    const ordinary = await api.export(context(), params);
+    expect(ordinary).toMatchObject({
+      verification: "stale",
+      verified: false,
+    });
+    await expect(api.export(context(), handoff)).rejects.toMatchObject({
+      code: "conflict",
+    });
+  };
+
+  const contents = await readFile(testFile);
+  await writeFile(testFile, "expect(false).toBe(true);\n");
+  await expectStale("Host check sum-test changed since verification.");
+  await rm(testFile);
+  await expectStale("Host check sum-test could not be resolved.");
+  await writeFile(testFile, contents);
+  await writeChecks([{ ...definition, argv: ["bun", "test", "--bail"] }]);
+  await expectStale("Host check sum-test changed since verification.");
+  await writeChecks([]);
+  await expectStale("Host check sum-test is no longer defined.");
+  await rm(checksFile);
+  await expectStale("Current host check definitions could not be loaded.");
+  await api.close();
+
+  const strict = await open(true);
+  await expect(strict.export(context(), params)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(runs).toHaveLength(1);
+  await strict.close();
 });
 
 test("Git handoff requires the verified revision, exact patch, round trip, and matching source", async () => {

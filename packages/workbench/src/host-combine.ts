@@ -203,7 +203,9 @@ export function taskCombiner(host: CombinationHost) {
       required.push(
         ...(await freezeRequiredChecks(
           extra.map((check_id) => ({ kind: "host_test", check_id })),
-          checks,
+          host.options.loadCurrentChecks
+            ? await host.options.loadCurrentChecks().catch(() => [])
+            : checks,
           params.approvals.execute,
         )),
       );

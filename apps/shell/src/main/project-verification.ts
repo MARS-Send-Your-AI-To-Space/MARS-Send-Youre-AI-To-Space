@@ -12,13 +12,17 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, matchesGlob } from "node:path";
 import {
   isInsideOrEqual,
   resolveForSafety,
 } from "@mars/contracts/path-containment";
+import { parse as parseYaml } from "yaml";
 import {
+  HostCheckDefinitionSchema,
+  hostCheckDigest,
   loadHostChecks,
+  type ResolvedHostCheck,
   resolveHostCheck,
 } from "../../../../packages/workbench/src/host-checks";
 import { projectRootIdentity } from "../runtime/project-root";
@@ -76,6 +80,25 @@ export interface ProjectDependenciesProposal {
   identity: string;
   packageJson: Buffer;
   dependencies: ProjectDependenciesInfo;
+}
+
+interface DetectedCommand {
+  id: string;
+  category: "test" | "lint" | "build";
+  label: string;
+  argv: string[];
+  sourceScript?: string;
+}
+
+export interface ProjectVerificationProposal {
+  identity: string;
+  environment: {
+    runtime: "bun" | "node" | "pnpm" | "yarn" | "python" | "rust" | "go";
+    label: string;
+    sandboxSupported: boolean;
+  };
+  checks: ResolvedHostCheck[];
+  commands: DetectedCommand[];
 }
 
 export interface InstalledProjectDependencies {
@@ -139,6 +162,146 @@ async function readPackage(source: string): Promise<Buffer> {
   return readRegularFile(join(source, "package.json"), manifestLimit);
 }
 
+export async function detectProjectVerification(
+  source: string,
+): Promise<ProjectVerificationProposal | null> {
+  const identity = projectRootIdentity(source);
+  if (!identity) return null;
+  const read = (name: string, limit = manifestLimit) =>
+    readRegularFile(join(source, name), limit).catch(() => undefined);
+  const commands: DetectedCommand[] = [];
+  const add = (
+    category: DetectedCommand["category"],
+    argv: string[],
+    sourceScript?: string,
+  ) => {
+    const action = { test: "tests", lint: "lint", build: "build" }[category];
+    commands.push({
+      id: `detected-${category}`,
+      category,
+      label: `Run ${action} (${argv.join(" ")})`,
+      argv,
+      ...(sourceScript ? { sourceScript } : {}),
+    });
+  };
+  const proposal = (
+    environment: ProjectVerificationProposal["environment"],
+    manifest?: { path: string; bytes: Buffer },
+  ): ProjectVerificationProposal | null => {
+    if (projectRootIdentity(source) !== identity) return null;
+    const checks = commands.map(({ id, label, argv }) => {
+      const path = manifest?.path;
+      const overlay = manifest
+        ? [{ path: manifest.path, data: new Uint8Array(manifest.bytes) }]
+        : [];
+      const definition = HostCheckDefinitionSchema.parse({
+        id,
+        label,
+        argv,
+        protect_test_inputs: true,
+        protected_files: path ? [{ path, source: path }] : [],
+      });
+      return {
+        definition,
+        overlay,
+        readonlyMounts: [],
+        sha256: hostCheckDigest(definition, overlay),
+      };
+    });
+    return { identity, environment, checks, commands };
+  };
+
+  const packageJson = await read("package.json");
+  if (packageJson) {
+    let manifest: unknown;
+    try {
+      manifest = JSON.parse(packageJson.toString("utf8"));
+    } catch {
+      manifest = null;
+    }
+    if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
+      const scripts = Object.getOwnPropertyDescriptor(
+        manifest,
+        "scripts",
+      )?.value;
+      if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) {
+        const script = (...names: string[]) =>
+          names.find((name) => {
+            const value = Object.getOwnPropertyDescriptor(scripts, name)?.value;
+            return typeof value === "string" && value.trim().length > 0;
+          });
+        const test = script("test", "test:unit");
+        const lint = script("lint", "typecheck", "check");
+        const build = script("build");
+        if (test) add("test", ["bun", "run", test], test);
+        if (lint) add("lint", ["bun", "run", lint], lint);
+        if (build) add("build", ["bun", "run", build], build);
+      }
+      if (commands.length) {
+        const lockfiles = [
+          ["bun.lock", "bun", "Bun"],
+          ["bun.lockb", "bun", "Bun"],
+          ["pnpm-lock.yaml", "pnpm", "pnpm"],
+          ["yarn.lock", "yarn", "Yarn"],
+        ] as const;
+        for (const [name, runtime, label] of lockfiles) {
+          if (await read(name, lockfileLimit))
+            return proposal(
+              { runtime, label, sandboxSupported: true },
+              { path: "package.json", bytes: packageJson },
+            );
+        }
+        return proposal(
+          { runtime: "node", label: "Node.js", sandboxSupported: true },
+          { path: "package.json", bytes: packageJson },
+        );
+      }
+    }
+  }
+  const pyproject = await read("pyproject.toml");
+  if (
+    pyproject ||
+    (await read("pytest.ini")) ||
+    (await read("setup.py")) ||
+    (await read("requirements.txt"))
+  ) {
+    add("test", ["pytest"]);
+    if (pyproject) {
+      const config = pyproject.toString("utf8").replace(/#[^\r\n]*/g, "");
+      if (/(?:^|[^-\w])ruff(?:$|[^-\w])/m.test(config))
+        add("lint", ["ruff", "check", "."]);
+      if (/^[ \t]*\[build-system\][ \t]*\r?$/m.test(config))
+        add("build", ["python3", "-m", "build"]);
+    }
+    return proposal(
+      { runtime: "python", label: "Python", sandboxSupported: false },
+      pyproject ? { path: "pyproject.toml", bytes: pyproject } : undefined,
+    );
+  }
+
+  const cargo = await read("Cargo.toml");
+  if (cargo) {
+    add("test", ["cargo", "test"]);
+    add("lint", ["cargo", "clippy", "--all-targets"]);
+    add("build", ["cargo", "build"]);
+    return proposal(
+      { runtime: "rust", label: "Rust", sandboxSupported: false },
+      { path: "Cargo.toml", bytes: cargo },
+    );
+  }
+  const go = await read("go.mod");
+  if (go) {
+    add("test", ["go", "test", "./..."]);
+    add("lint", ["go", "vet", "./..."]);
+    add("build", ["go", "build", "./..."]);
+    return proposal(
+      { runtime: "go", label: "Go", sandboxSupported: false },
+      { path: "go.mod", bytes: go },
+    );
+  }
+  return null;
+}
+
 async function detectLockfile(
   source: string,
 ): Promise<ProjectDependencyLockfile | undefined> {
@@ -195,6 +358,11 @@ async function detectWorkspaceManifests(
 ): Promise<ProjectWorkspaceManifest[]> {
   const patterns = readWorkspacePatterns(parsed);
   if (patterns.length === 0) return [];
+  const excluded = patterns
+    .filter((pattern) => pattern.startsWith("!"))
+    .map((pattern) =>
+      pattern.slice(1).replace(/^\.\//, "").replace(/\/+$/, ""),
+    );
   const seen = new Map<string, Buffer>();
   const addMember = async (segments: string[]) => {
     if (seen.size >= maxWorkspaceManifests) return;
@@ -205,7 +373,13 @@ async function detectWorkspaceManifests(
       if (!(await isRealDirectory(current))) return;
     }
     const relPath = `${segments.join("/")}/package.json`;
-    if (seen.has(relPath)) return;
+    if (
+      seen.has(relPath) ||
+      excluded.some((pattern) =>
+        matchesGlob(relPath, `${pattern}/package.json`),
+      )
+    )
+      return;
     try {
       const bytes = await readRegularFile(
         join(current, "package.json"),
@@ -231,9 +405,12 @@ async function detectWorkspaceManifests(
       continue;
     if (trimmed.includes("\\") || trimmed.includes("\0")) continue;
     const parts = trimmed.split("/");
-    const lastPart = parts[parts.length - 1];
-    if (lastPart === "*" || lastPart === "**") {
-      const parentSegments = parts.slice(0, -1);
+    const firstGlob = parts.findIndex((part) => /[*?{[]/.test(part));
+    if (firstGlob !== -1) {
+      const parentSegments = parts.slice(0, firstGlob);
+      const rest = parts.slice(firstGlob);
+      const maxDepth = rest.includes("**") ? rest.length + 3 : rest.length;
+      if (maxDepth > 32) continue;
       if (!parentSegments.every(isSafeWorkspaceSegment)) continue;
       let parentDir = source;
       let validParent = true;
@@ -261,8 +438,13 @@ async function detectWorkspaceManifests(
           if (entry.name === ".git" || !isSafeWorkspaceSegment(entry.name))
             continue;
           const nextSegments = [...segments, entry.name];
-          await addMember(nextSegments);
-          if (lastPart === "**" && depth < 4) {
+          if (matchesGlob(nextSegments.join("/"), trimmed))
+            await addMember(nextSegments);
+          if (
+            depth < maxDepth &&
+            (rest.includes("**") ||
+              matchesGlob(entry.name, rest[depth - 1] ?? ""))
+          ) {
             await walk(join(dir, entry.name), nextSegments, depth + 1);
           }
         }
@@ -347,7 +529,40 @@ export async function detectProjectDependencies(
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     return undefined;
   const manifest = parsed as Record<string, unknown>;
-  const workspaceManifests = await detectWorkspaceManifests(source, manifest);
+  const lockfile = await detectLockfile(source);
+  let workspaceManifests = await detectWorkspaceManifests(source, manifest);
+  if (
+    !readWorkspacePatterns(manifest).length &&
+    (!lockfile || lockfile.name === "pnpm-lock.yaml")
+  ) {
+    const yaml = await readRegularFile(
+      join(source, "pnpm-workspace.yaml"),
+      manifestLimit,
+    ).catch(() => undefined);
+    if (yaml) {
+      try {
+        const config: unknown = parseYaml(yaml.toString("utf8"), {
+          maxAliasCount: 32,
+        });
+        const patterns = readWorkspacePatterns({ workspaces: config });
+        workspaceManifests = await detectWorkspaceManifests(source, {
+          workspaces: patterns,
+        });
+        // Bun installs from the private staging directory, not the pnpm checkout.
+        if (workspaceManifests.length)
+          packageJson = Buffer.from(
+            JSON.stringify({
+              ...manifest,
+              workspaces: workspaceManifests.map((member) =>
+                dirname(member.path),
+              ),
+            }),
+          );
+      } catch {
+        // Unsupported workspace YAML must not discard root dependencies.
+      }
+    }
+  }
   let depCount = countDeclaredDependencies(manifest);
   for (const member of workspaceManifests) {
     try {
@@ -360,7 +575,6 @@ export async function detectProjectDependencies(
       // Already validated above.
     }
   }
-  const lockfile = await detectLockfile(source);
   const dependencies: ProjectDependenciesInfo = {
     declared: depCount > 0 || workspaceManifests.length > 0,
     count: depCount,

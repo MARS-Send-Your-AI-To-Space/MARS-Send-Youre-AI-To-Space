@@ -14,6 +14,8 @@ import {
   type VerificationCheckResult,
   type VerificationEvidenceRecord,
   VerificationEvidenceRecordSchema,
+  type VerificationPresentation,
+  verificationStateFor,
   type WorkspaceRef,
 } from "@mars/contracts";
 import type { RuntimeSession } from "@mars/execution";
@@ -175,6 +177,7 @@ export interface VerificationHost {
     };
   /** Host-defined protected checks; resolved again at verification time. */
   checks?: readonly HostCheckDefinition[];
+  loadCurrentChecks?: () => Promise<readonly HostCheckDefinition[]>;
   scrubOutput?(
     context: RequestContext,
     taskId: string,
@@ -530,7 +533,10 @@ async function runHostTestCheck(
     duration_ms: Math.max(0, Date.now() - began),
     ...extra,
   });
-  const definition = host.checks?.find((entry) => entry.id === check.check_id);
+  const definitions = host.loadCurrentChecks
+    ? await host.loadCurrentChecks().catch(() => [])
+    : host.checks;
+  const definition = definitions?.find((entry) => entry.id === check.check_id);
   if (!definition)
     return result(
       "inconclusive",
@@ -549,6 +555,11 @@ async function runHostTestCheck(
     return result(
       "inconclusive",
       `Host check ${check.check_id} changed since launch`,
+    );
+  if (definition.protect_test_inputs && !patch)
+    return result(
+      "inconclusive",
+      "Cannot inspect candidate changes to test inputs",
     );
   const touched = (patch?.paths ?? []).filter((path) =>
     checkOwnsPath(definition, path, host.workspace.checkPathPlatform),
@@ -649,6 +660,51 @@ async function runHostTestCheck(
         : `Verifier unavailable for host check ${check.check_id}`,
     );
   }
+}
+
+export async function currentVerificationState(
+  host: VerificationHost,
+  revision: string | null,
+  records: readonly VerificationEvidenceRecord[],
+  digest: string | null,
+): Promise<VerificationPresentation> {
+  const presentation = verificationStateFor(revision, records, digest);
+  const record = presentation.record;
+  if (presentation.state !== "verified" || !record) return presentation;
+  const hostTests = record.checks.filter((check) => check.kind === "host_test");
+  if (!hostTests.length) return presentation;
+
+  const stale = (...reasons: string[]): VerificationPresentation => ({
+    state: "stale",
+    record,
+    reasons,
+  });
+  let definitions: readonly HostCheckDefinition[] | undefined;
+  try {
+    definitions = host.loadCurrentChecks
+      ? await host.loadCurrentChecks()
+      : host.checks;
+  } catch {
+    return stale("Current host check definitions could not be loaded.");
+  }
+  const reasons = new Set<string>();
+  for (const check of hostTests) {
+    const id = check.check_id ?? check.path;
+    const definition = definitions?.find((entry) => entry.id === id);
+    if (!definition) {
+      reasons.add(`Host check ${id} is no longer defined.`);
+      continue;
+    }
+    try {
+      const current = await resolveHostCheck(definition);
+      // Host test results store the frozen definition digest as expected_sha256.
+      if (current.sha256 !== check.expected_sha256)
+        reasons.add(`Host check ${id} changed since verification.`);
+    } catch {
+      reasons.add(`Host check ${id} could not be resolved.`);
+    }
+  }
+  return reasons.size ? stale(...reasons) : presentation;
 }
 
 export async function verificationRecords(

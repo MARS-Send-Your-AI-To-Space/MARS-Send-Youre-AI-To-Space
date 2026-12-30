@@ -49,6 +49,8 @@ export const HostCheckDefinitionSchema = z
     label: z.string().min(1).max(200),
     description: z.string().max(1024).optional(),
     argv: z.array(z.string().min(1).max(4096)).min(1).max(64),
+    /** Reject candidate edits to test discovery inputs, including newly added tests. */
+    protect_test_inputs: z.literal(true).optional(),
     /** Written over the candidate copy; the candidate's own bytes at these paths never run. */
     protected_files: z
       .array(
@@ -219,11 +221,24 @@ export async function resolveHostCheck(
       return { target: entry.path, source };
     }),
   );
-  const digest = sha256(
+  return {
+    definition,
+    sha256: hostCheckDigest(definition, overlay),
+    overlay,
+    readonlyMounts,
+  };
+}
+
+export function hostCheckDigest(
+  definition: HostCheckDefinition,
+  overlay: ResolvedHostCheck["overlay"],
+): string {
+  return sha256(
     JSON.stringify({
       id: definition.id,
       argv: definition.argv,
       exclude_paths: definition.exclude_paths,
+      ...(definition.protect_test_inputs ? { protect_test_inputs: true } : {}),
       timeout_ms: definition.timeout_ms,
       protected_files: overlay.map((file) => ({
         path: file.path,
@@ -241,7 +256,24 @@ export async function resolveHostCheck(
         : {}),
     }),
   );
-  return { definition, sha256: digest, overlay, readonlyMounts };
+}
+
+function testInput(path: string): boolean {
+  const parts = path.toLowerCase().split("/");
+  const file = parts.pop() ?? "";
+  return (
+    parts.some((part) =>
+      /^(?:__tests__|tests?|specs?|fixtures?|__fixtures__|__snapshots__|scripts|node_modules)$/.test(
+        part,
+      ),
+    ) ||
+    /(?:^|[._-])(?:test|spec|tests|specs|conftest)(?:[._-]|$)/.test(file) ||
+    // Runner names are open-ended. Use an imported check for narrower ownership.
+    file.includes(".config.") ||
+    /^(?:\.[\w-]+rc(?:\..*)?|package\.json|bunfig\.toml|[tj]sconfig.*\.json|pytest\.ini|pyproject\.toml|setup\.cfg|\.env(?:\..*)?)$/.test(
+      file,
+    )
+  );
 }
 
 /** True when `path` is one the check owns: protected, readonly-mounted, or excluded from the copy. */
@@ -252,6 +284,7 @@ export function checkOwnsPath(
 ): boolean {
   const key = workspacePathKey(path, platform);
   return (
+    (definition.protect_test_inputs && testInput(key)) ||
     definition.protected_files.some(
       (entry) => workspacePathKey(entry.path, platform) === key,
     ) ||

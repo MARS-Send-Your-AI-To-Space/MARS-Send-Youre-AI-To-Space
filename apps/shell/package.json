@@ -26,6 +26,7 @@
     "@mars/ui-core": "workspace:*",
     "@mars/workbench": "workspace:*",
     "diff": "8.0.4",
+    "yaml": "2.8.3",
     "zod": "3.25.76",
     "zod-to-json-schema": "3.24.6"
   },
