@@ -112,6 +112,10 @@
     "folders.reorder",
     "folders.delete",
     "folders.assign_session",
+    "chatUiMold.get",
+    "chatUiMold.update",
+    "chatUiMold.undo",
+    "chatUiMold.reset",
   ];
   const team = [
     "team.state",

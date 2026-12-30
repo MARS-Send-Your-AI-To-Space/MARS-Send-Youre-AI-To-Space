@@ -1,4 +1,5 @@
 import {
+  ChatUiMoldRecordSchema,
   JournalResultSchema,
   PatchExportSchema,
   ReviewVerificationViewSchema,
@@ -79,6 +80,10 @@ export const ParamsSchema = {
   "folders.reorder": paramsSchema("folders.reorder"),
   "folders.delete": paramsSchema("folders.delete"),
   "folders.assign_session": paramsSchema("folders.assign_session"),
+  "chatUiMold.get": paramsSchema("chatUiMold.get"),
+  "chatUiMold.update": paramsSchema("chatUiMold.update"),
+  "chatUiMold.undo": paramsSchema("chatUiMold.undo"),
+  "chatUiMold.reset": paramsSchema("chatUiMold.reset"),
 } satisfies ParamsByMethod;
 
 export const ResultSchema = {
@@ -114,6 +119,10 @@ export const ResultSchema = {
   "folders.reorder": z.array(SessionFolderSchema).max(10_000),
   "folders.delete": z.object({ deleted: z.literal(true) }).strict(),
   "folders.assign_session": TaskSchema,
+  "chatUiMold.get": ChatUiMoldRecordSchema,
+  "chatUiMold.update": ChatUiMoldRecordSchema,
+  "chatUiMold.undo": ChatUiMoldRecordSchema,
+  "chatUiMold.reset": ChatUiMoldRecordSchema,
 } satisfies Record<BridgeMethod, z.ZodTypeAny>;
 
 export type ParsedParams<M extends BridgeMethod> = z.infer<

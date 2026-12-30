@@ -61,6 +61,10 @@ const WORKBENCH_METHODS: &[&str] = &[
     "folders.reorder",
     "folders.delete",
     "folders.assign_session",
+    "chatUiMold.get",
+    "chatUiMold.update",
+    "chatUiMold.undo",
+    "chatUiMold.reset",
 ];
 const TEAM_METHODS: &[&str] = &[
     "team.state",

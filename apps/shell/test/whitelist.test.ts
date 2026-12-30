@@ -275,5 +275,6 @@ test("read method names are server RPC discriminators", () => {
     "skills.proposals.list",
 
     "folders.list",
+    "chatUiMold.get",
   ]);
 });
