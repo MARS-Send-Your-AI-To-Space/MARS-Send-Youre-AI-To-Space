@@ -25,6 +25,7 @@ import {
 import { createLoopbackTransport } from "../src/main/transport";
 import { buildShell } from "./build";
 import { buildUpstream } from "./build-upstream";
+import { stageMemoryModel } from "./memory-model";
 import { stagePackagedNativeAddons } from "./native-addons";
 
 const shell = resolve(import.meta.dir, "..");
@@ -117,6 +118,7 @@ async function stageWorkbench(resources: string, scratch: string) {
   await buildUpstream(
     join(runtime, "apps", "shell", "src", "runtime", "catalog"),
   );
+  await stageMemoryModel(runtime, bundledBunName);
   await smokeWorkbench(runtime, scratch);
 }
 

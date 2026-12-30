@@ -1,5 +1,7 @@
 # HANDOFF
 
+Background review now links both memory and skill proposals to their originating task. A verified task and a follow-up after restart exercise review, approval and reuse over loopback HTTP in `packages/workbench/src/learning-integration.test.ts`; the model responses are scripted, not from an external provider.
+
 Failed protected host checks now record compact, scrubbed diagnostic feedback separately from verdicts and review log tails. Write-approved runs can repair and recheck the candidate under the original budget; repeated diagnostics or three repair turns stop the loop. Repository maps prioritize explicit paths and code identifiers, and stale replace/patch errors include bounded excerpts to guide a retry without changing the atomic match rules. `bun scripts/measure-agent-context.ts` exercises ranking, recovery, and the existing budget-aware compaction offline.
 
 A reviewed restart replays the frozen launch instruction only if the bound journal has no user turn. Tasks interrupted before binding remain cancel-only, and recovery still safeguards uncertain actions and queued steering after dispatch.
@@ -40,6 +42,10 @@ Bot-created tasks carry durable bot ownership, folder, model, and skill metadata
 ## Desktop: read-only chat artifacts
 
 Fork PR #26’s viewer is ported onto the canonical Gen UI parser and desktop layout. Completed reply fences open a read-only Markdown, JSON, or code pane; verified task files use the same preview. JSON preserves literals and duplicate keys, and only bounded plain-text clipboard writes are exposed. See [Shell](documentation/SHELL.md).
+
+## Desktop: Rust shell packaging for Linux and Windows
+
+`bun run --cwd apps/shell package:tauri:linux` builds a `.deb` and AppImage, and `package:tauri:windows` builds NSIS and MSI installers, each carrying Bun and the workbench (`documentation/SHELL.md`). Unsigned and unpublished; CI does not build them. Linux was verified on Ubuntu 22.04, including deb upgrade and rollback. The Windows installers have not been built or run on Windows. Both Tauri and Electron Windows installers use the product name `MARS`, so settle side-by-side installation before releasing either.
 
 ## Milestone 1: verified patch through VS Code (branch `devin/1794199219-m1-verified-patch`, base `09d8a01`)
 

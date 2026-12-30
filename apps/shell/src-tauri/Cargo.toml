@@ -7,19 +7,30 @@ edition = "2021"
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tauri = "2"
-
-[dev-dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+open = "5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+regex = "1"
+rusty-leveldb = { version = "4.0.2", default-features = false }
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }
 objc2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", features = ["windows-native"] }
 dunce = "1"

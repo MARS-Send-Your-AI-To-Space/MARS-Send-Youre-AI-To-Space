@@ -148,7 +148,43 @@ export function createBridge(options: BridgeOptions): Bridge {
         if (!parsedResult.success) return bridgeFailure("protocol");
         const result: unknown = parsedResult.data;
         const requestParams = parsedParams.data as Record<string, unknown>;
-        if (method === "tasks.list") {
+        if (
+          method === "memory.proposals.list" ||
+          method === "skills.proposals.list"
+        ) {
+          const proposals = result as ResultFor<
+            "memory.proposals.list" | "skills.proposals.list"
+          >;
+          const seen = new Set<string>();
+          for (const item of proposals) {
+            if (
+              seen.has(item.proposal_id) ||
+              ("scope" in item && !sameScope(item.scope, scope)) ||
+              (requestParams.status !== undefined &&
+                item.status !== requestParams.status) ||
+              (requestParams.task_id !== undefined &&
+                item.task_id !== requestParams.task_id)
+            )
+              return bridgeFailure("protocol");
+            seen.add(item.proposal_id);
+          }
+        } else if (
+          method === "memory.proposals.accept" ||
+          method === "skills.proposals.accept" ||
+          method === "memory.proposals.reject" ||
+          method === "skills.proposals.reject"
+        ) {
+          const item = result as ResultFor<
+            "memory.proposals.accept" | "skills.proposals.accept"
+          >;
+          if (
+            item.proposal_id !== requestParams.proposal_id ||
+            item.status !==
+              (method.endsWith(".reject") ? "rejected" : "accepted") ||
+            ("scope" in item && !sameScope(item.scope, scope))
+          )
+            return bridgeFailure("protocol");
+        } else if (method === "tasks.list") {
           const ids = new Set<string>();
           for (const task of result as Task[]) {
             if (!scopeForTask(task, scope) || ids.has(task.task_id))

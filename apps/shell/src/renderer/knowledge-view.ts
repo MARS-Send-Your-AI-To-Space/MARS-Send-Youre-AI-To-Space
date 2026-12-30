@@ -5,7 +5,7 @@ import { knowledgeSvg as svg } from "./knowledge-svg";
 import { untrusted } from "./untrusted";
 import type { ShellState } from "./view";
 
-type KnowledgeState = Pick<
+type KnowledgeState = { onReviewLearning?: () => void } & Pick<
   ShellState,
   | "tasks"
   | "selectedTask"
@@ -488,6 +488,13 @@ export function renderKnowledge(
     view.kind = filter.value ?? "all";
     draw();
   });
+  const review = h(
+    doc,
+    "button",
+    { type: "button", class: "button" },
+    "Review learning",
+  );
+  review.addEventListener("click", () => state.onReviewLearning?.());
   const refresh = h(
     doc,
     "button",
@@ -560,6 +567,7 @@ export function renderKnowledge(
       search,
       filter,
       refresh,
+      state.onReviewLearning ? review : null,
     ),
     h(
       doc,

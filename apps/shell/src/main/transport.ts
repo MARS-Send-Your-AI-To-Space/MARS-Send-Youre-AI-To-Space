@@ -118,6 +118,7 @@ export function createLoopbackTransport(options: {
             authorization: `Bearer ${options.token}`,
             "content-type": "application/json",
             accept: "application/json",
+            "x-mars-skill-task-id": "1",
           },
           body: JSON.stringify(request),
           signal: controller.signal,

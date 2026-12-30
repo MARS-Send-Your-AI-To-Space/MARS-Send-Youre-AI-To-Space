@@ -45,7 +45,12 @@ import type { ModelProviderRegistry } from "@mars/providers";
 import { loadModelRegistry } from "@mars/providers";
 import { ResearchError } from "@mars/research";
 import { ReviewRunner, type Turn } from "@mars/review";
-import { CommandError, type SkillOutcome, SkillStore } from "@mars/skills";
+import {
+  CommandError,
+  type SkillOutcome,
+  type SkillOutcomeFilter,
+  SkillStore,
+} from "@mars/skills";
 import {
   type RoutingRequest,
   type ServingAttestor,
@@ -499,6 +504,7 @@ async function fixture(
       | "checks"
       | "memoryProposals"
       | "skillOutcomes"
+      | "repository"
       | "browser"
       | "editFormats"
       | "gitHandoff"
@@ -535,6 +541,7 @@ async function fixture(
           usage: Partial<RuntimeOutcome["usage"]> = {},
         ) =>
           outcome.resolve({
+            ...(options.sessionFile ? { output_model_id: null } : {}),
             status,
             content: "fixture result",
             usage: {
@@ -1394,6 +1401,93 @@ test("host persists launch metadata, runs only through the runtime and publishes
     (await api.artifact(context(), "task", required(completed.artifacts[0])))
       .data_base64,
   ).toBe(Buffer.from("fixture result").toString("base64"));
+});
+
+test("launch prioritizes a paraphrased fact beyond the snapshot cutoff", async () => {
+  const f = await fixture();
+  const target = "JWT access tokens expire after fifteen minutes.";
+  const input = task();
+  input.request = "/login";
+  const prompt = "How long until I have to log back in?";
+  const batches: number[] = [];
+  const memory = createMemoryStore({
+    rootDir: join(f.root, "memory"),
+    embedder: {
+      modelId: "fixture",
+      dimensions: 2,
+      async embed(texts) {
+        batches.push(texts.length);
+        return texts.map((text) =>
+          text === target || text === prompt
+            ? Float32Array.of(1, 0)
+            : Float32Array.of(0, 1),
+        );
+      },
+    },
+  });
+  cleanup.push(() => memory.close());
+  await memory.batch(
+    context(),
+    0,
+    Array.from({ length: 81 }, (_, i) => ({
+      operation: "add" as const,
+      entry: {
+        entry_id: `fact-${i}`,
+        scope,
+        target: "project" as const,
+        fact: i === 80 ? target : `Widget ${i} uses navy.`,
+        revision: 0,
+        source_event_ids: [],
+        observed_at: "2026-01-01T00:00:00Z",
+        verified_at: null,
+        supersedes: null,
+        deleted: false,
+      },
+    })),
+  );
+  const api = await f.makeHost(
+    undefined,
+    memory,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      conventions: {
+        commands: {
+          expand: () => ({
+            name: "login",
+            prompt,
+            command: {
+              name: "login",
+              path: ".mars/commands/login.md",
+              source: ".mars/commands",
+              body: prompt,
+              unsupported: [],
+            },
+          }),
+        },
+      },
+    },
+  );
+  await api.create(context(), input);
+  await api.start(context(), {
+    task_id: input.task_id,
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+  });
+  const session = required(f.sessions[0]);
+  const frozen = JSON.parse(
+    await readFile(join(session.options.stateDir, "launch.json"), "utf8"),
+  ).memory;
+  expect(batches).toEqual([82]);
+  expect(await memory.syncEmbeddings(context())).toBe(0);
+  expect(frozen.omitted_entries).toBeGreaterThan(0);
+  expect(JSON.parse(frozen.text)[0].fact).toBe(target);
+  expect(session.instructions[0]).toContain(target);
+  session.finish("completed");
+  await session.disposed;
+  await api.close();
 });
 
 test("memory is frozen privately once; resume does not replace it with later facts", async () => {
@@ -5532,9 +5626,65 @@ test("a completed foreground task is recorded for review exactly once, bracketed
   expect(calls.filter((call) => call.kind === "record")).toHaveLength(1);
 });
 
+test("legacy answers cannot inherit a primary model after saved alternatives leave the route", async () => {
+  const f = await fixture();
+  const registry = (await f.routedRegistry(true)).extend({
+    routes: { default: ["fixture/free", "fixture/specialist"] },
+  });
+  const recorded: SkillOutcome[] = [];
+  const make = (models: typeof registry) =>
+    f.makeHost(models, undefined, undefined, undefined, undefined, undefined, {
+      skills: {
+        getRevision: async () => "skills-1",
+        list: async () => [skillRecord({ name: "greet", content: "Hello" })],
+      },
+      skillOutcomes: {
+        stats: () => new Map(),
+        record: (row) => {
+          recorded.push(row);
+        },
+      },
+    });
+  const host = await make(registry);
+  await host.create(context(), task());
+  await host.start(context(), {
+    task_id: "task",
+    expected_revision: 0,
+    approvals: { read: true, write: false, execute: false },
+    required_checks: [
+      { kind: "file_content", path: "missing.txt", content: "ok" },
+    ],
+  });
+  const first = required(f.sessions[0]);
+  expect(first.options.fallbackModelIds).toEqual(["fixture/specialist"]);
+  first.finish("paused");
+  await first.disposed;
+  const paused = await host.inspect(context(), "task");
+  const replacement = await make(
+    registry.extend({ routes: { default: ["fixture/free"] } }),
+  );
+  await replacement.resume(context(), "task", paused.revision);
+  const second = required(f.sessions[1]);
+  expect(second.options.fallbackModelIds).toEqual([]);
+  second.finish("completed");
+  await second.disposed;
+  expect(recorded).toMatchObject([{ task_id: "task", model: null }]);
+  await replacement.close();
+});
+
 test("host verdicts credit the exact skill versions a task loaded, ranked by relevance to the task", async () => {
   const f = await fixture();
   const recorded: SkillOutcome[] = [];
+  const queries: (SkillOutcomeFilter | undefined)[] = [];
+  const dimensions = {
+    scope_key: JSON.stringify([
+      scope.owner_id,
+      scope.project_id,
+      scope.workspace_id,
+    ]),
+    repository: "fixture-repository",
+    workspace: scope.workspace_id,
+  };
   const skills: WorkbenchSkills = {
     getRevision: async () => "skills-1",
     list: async () => [
@@ -5557,8 +5707,12 @@ test("host verdicts credit the exact skill versions a task loaded, ranked by rel
     undefined,
     {
       skills,
+      repository: dimensions.repository,
       skillOutcomes: {
-        stats: () => new Map(),
+        stats: (filter) => {
+          queries.push(filter);
+          return new Map();
+        },
         record: (outcome) => {
           recorded.push(structuredClone(outcome));
         },
@@ -5614,6 +5768,9 @@ test("host verdicts credit the exact skill versions a task loaded, ranked by rel
     ["task-2", false],
   ]);
   expect(recorded.map((row) => row.cost_usd)).toEqual([0.75, null]);
+  expect(queries).toEqual([dimensions, dimensions]);
+  for (const row of recorded)
+    expect(row).toMatchObject({ ...dimensions, model: "fixture/free" });
   expect(recorded[0]?.skills.map((s) => s.name)).toEqual([
     "fixture-writing",
     "release-notes",

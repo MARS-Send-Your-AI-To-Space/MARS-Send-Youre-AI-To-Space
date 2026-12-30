@@ -1,15 +1,14 @@
-const login = (
-  globalThis as typeof globalThis & {
-    marsLogin: {
-      enrolling: boolean;
-      submit(
-        action: string,
-        name: string,
-        password: string,
-      ): Promise<string | null>;
-    };
+import type { DesktopHostLoginApi } from "../shared/desktop-host";
+import { loginReply } from "../shared/tauri-replies";
+
+window.__MARS_BIND__?.(loginReply);
+
+declare global {
+  interface Window {
+    readonly marsLogin: DesktopHostLoginApi;
   }
-).marsLogin;
+}
+const login = window.marsLogin;
 function required<T extends HTMLElement = HTMLElement>(selector: string) {
   const element = document.querySelector<T>(selector);
   if (!element) throw new Error("Missing account field: " + selector);
@@ -34,7 +33,7 @@ function update() {
       "Choose a password with at least 12 characters."
     : "Open your workspace on this device.";
   submit.textContent = title;
-  toggle.hidden = login.enrolling;
+  toggle.hidden = login.enrolling || login.singleAccount === true;
   toggle.textContent = creating ? "Back to sign in" : "Create another account";
   password.autocomplete = creating ? "new-password" : "current-password";
   password.minLength = creating ? 12 : 1;
@@ -75,4 +74,3 @@ form.addEventListener("submit", async (event) => {
   }
 });
 update();
-export {};
