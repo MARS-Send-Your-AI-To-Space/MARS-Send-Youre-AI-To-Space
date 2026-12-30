@@ -418,6 +418,7 @@ export interface SkillMutationOptions {
 export interface SkillProposal {
   id: string;
   source: string;
+  task_id?: string;
   ops: SkillOperation[];
   rationale: string;
   expectedRevision: string;
@@ -444,7 +445,12 @@ export interface SkillProposalService {
   list(): Promise<SkillRecord[]>;
   getRevision(): Promise<string>;
   submitProposal(
-    input: { source: string; ops: SkillOperation[]; rationale: string },
+    input: {
+      source: string;
+      ops: SkillOperation[];
+      rationale: string;
+      task_id?: string;
+    },
     options?: SkillMutationOptions,
   ): Promise<SkillProposal>;
 }

@@ -60,6 +60,7 @@ function proposalView(
   return {
     proposal_id: proposal.id,
     source: proposal.source,
+    ...(proposal.task_id === undefined ? {} : { task_id: proposal.task_id }),
     review_id: reviewIdFromSource(proposal.source) ?? null,
     rationale: proposal.rationale,
     status: proposal.status,

@@ -271,6 +271,9 @@ test("read method names are server RPC discriminators", () => {
     "tasks.journal",
     "models.list",
     "skills.list",
+    "memory.proposals.list",
+    "skills.proposals.list",
+
     "folders.list",
   ]);
 });

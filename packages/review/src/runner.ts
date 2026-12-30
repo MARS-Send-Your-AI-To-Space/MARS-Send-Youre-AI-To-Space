@@ -39,7 +39,7 @@ export interface TranscriptMessage {
 }
 export interface Turn {
   sessionId: string;
-  /** Host task the turn belongs to; memory proposals it yields are linked to it. */
+  /** Host task the turn belongs to; proposals it yields are linked to it. */
   taskId?: string;
   origin: TurnOrigin;
   iterations: number;
@@ -461,7 +461,14 @@ export class ReviewRunner {
           });
         } else {
           const submitted = await this.deps.skills.submitProposal(
-            { source, rationale: proposal.rationale, ops: proposal.ops },
+            {
+              source,
+              rationale: proposal.rationale,
+              ops: proposal.ops,
+              ...(turn.taskId && turn.taskId.length <= MAX_TASK_LINK_LENGTH
+                ? { task_id: turn.taskId }
+                : {}),
+            },
             {
               actor: "@mars/review",
               source,

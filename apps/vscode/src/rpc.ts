@@ -177,6 +177,7 @@ export class HttpRpcTransport<
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
           accept: "application/json",
+          "x-mars-skill-task-id": "1",
         },
         body: JSON.stringify(body),
         signal: controller.signal,
