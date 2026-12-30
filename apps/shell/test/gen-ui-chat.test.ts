@@ -31,6 +31,16 @@ test("ordinary punctuation does not stall a streaming answer", () => {
   expect(deltas.join("")).toBe("Review: x = 3. ");
 });
 
+test("quoted prose resumes streaming at the closing quote", () => {
+  const chunks: string[] = [];
+  const send = chatDeltaFilter([], (chunk) => chunks.push(chunk));
+  send('Choose "New ');
+  expect(chunks).toEqual([]);
+  send('chat" now. ');
+  send("Next. ");
+  expect(chunks).toEqual(['Choose "New chat" now. ', "Next. "]);
+});
+
 test("closed shell examples and subsequent prose stream before finalization", () => {
   for (const example of [
     "```bash\necho done\n```\n",
@@ -129,6 +139,7 @@ test("streamed redaction matches the complete reply at every cut, even inside ca
 
 test("credential contexts survive arbitrary delta cuts, including whitespace and escaped JSON", () => {
   for (const value of [
+    '"token" : "opaque-canary"\n',
     "hello token = opaque-canary\n",
     "hello X-API-Key: opaque-canary\n",
     "hello OPENAI_API_KEY = opaque-canary\n",

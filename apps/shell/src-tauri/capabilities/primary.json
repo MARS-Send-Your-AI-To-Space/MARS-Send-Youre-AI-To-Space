@@ -1,0 +1,25 @@
+{
+  "identifier": "primary",
+  "webviews": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-workbench-rpc",
+    "allow-assistant-request",
+    "allow-assistant-setup",
+    "allow-team-chat-call",
+    "allow-patch-handoff-save",
+    "allow-ide-call",
+    "allow-pilot-diagnostics-request",
+    "allow-welcome-claim",
+    "allow-welcome-present",
+    "allow-welcome-finish",
+    "allow-menu-act",
+    "allow-set-desktop-theme",
+    "allow-extensions-call",
+    "allow-account-call",
+    "allow-cloud-request",
+    "allow-profile-electron-import-status",
+    "allow-profile-import-electron"
+  ]
+}

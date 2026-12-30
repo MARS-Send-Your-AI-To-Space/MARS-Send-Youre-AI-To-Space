@@ -1587,6 +1587,9 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
       expect(
         await cdp.evaluate("document.body.textContent.includes('Wrong turn')"),
       ).toBe(false);
+      const stopButton =
+        "Array.from(document.querySelectorAll('.composer-submit button')).find(b => b.textContent === 'Stop')";
+      expect(await cdp.evaluate("!!" + stopButton)).toBe(false);
       await cdp.evaluate("window.marsUITest.finishTurn()");
       await waitForCondition(
         cdp,
@@ -1629,6 +1632,31 @@ test.skipIf(!CAN_RUN_ELECTRON_XVFB)(
           action: { componentId: "diff", event: "accept" },
         },
       });
+
+      await cdp.evaluate(`(() => {
+        window.marsUITest.enableCancel();
+        const input = document.querySelector('.composer-input');
+        input.value = 'Keep this draft';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const consent = document.querySelector('[data-focus=chat-consent]');
+        consent.checked = true;
+        consent.dispatchEvent(new Event('change', { bubbles: true }));
+        document.querySelector('[data-send]').click();
+      })()`);
+      await waitForCondition(
+        cdp,
+        "!!" + stopButton,
+        "Stop during a cancellable turn",
+      );
+      await cdp.evaluate(stopButton + ".click()");
+      await waitForCondition(
+        cdp,
+        "document.querySelector('.notice')?.textContent.includes('Reply stopped.') && !document.querySelector('.gen-skeleton') && !!document.querySelector('[data-send]')",
+        "stopping discards the partial reply",
+      );
+      expect(
+        await cdp.evaluate("document.querySelector('.composer-input').value"),
+      ).toBe("Keep this draft");
 
       await cdp.evaluate(
         `document.querySelector('[data-session-id="fixture-completed-verified"]').click()`,

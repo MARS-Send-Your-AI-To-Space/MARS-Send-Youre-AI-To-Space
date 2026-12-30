@@ -1,5 +1,5 @@
+import type { DesktopHost } from "../shared/desktop-host";
 import type {
-  PilotDiagnosticsApi,
   PilotDiagnosticsRequest,
   PilotDiagnosticsState,
 } from "../shared/pilot-diagnostics";
@@ -7,7 +7,7 @@ import { h, type ShellDocument } from "./dom";
 
 export function renderPilotDiagnostics(
   doc: ShellDocument,
-  api: PilotDiagnosticsApi | undefined,
+  api: DesktopHost["pilotDiagnostics"] | undefined,
 ) {
   const toggle = h(doc, "input", {
     type: "checkbox",
@@ -59,6 +59,10 @@ export function renderPilotDiagnostics(
       const result = await api.request(request);
       if (current !== sequence) return;
       state = result;
+      if (!state) {
+        display("Pilot diagnostics are unavailable.");
+        return;
+      }
       display(
         state.message ??
           (!state.available
