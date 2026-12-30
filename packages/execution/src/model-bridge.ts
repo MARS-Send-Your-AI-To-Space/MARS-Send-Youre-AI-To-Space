@@ -295,6 +295,7 @@ export interface ModelBridgeOptions {
   fallbackModelIds?: readonly string[];
   onFallback?(summary: string, targetModelId?: string): Promise<void>;
   onFallbackUsed?(modelId: string): Promise<void>;
+  onOutputModel?(modelId: string): void;
   budget: Budget;
   ledger: BudgetLedger;
   persistLedger(ledger: BudgetLedger): Promise<void>;
@@ -522,7 +523,7 @@ export function createModelBridge(options: ModelBridgeOptions) {
         signal.throwIfAborted();
         const router = sessionRouter ?? createRouter();
         let reservation: Awaited<ReturnType<typeof reserveAttempt>> | undefined;
-        let pendingFallback: string | undefined;
+        let pendingModel: string | undefined;
         let textIndex = -1;
         let emittedText = "";
         let textBytes = 0;
@@ -549,8 +550,8 @@ export function createModelBridge(options: ModelBridgeOptions) {
                 streamOptions,
               );
               signal.throwIfAborted();
+              pendingModel = target.id;
               if (sessionRouter && target.id !== model.id) {
-                pendingFallback = target.id;
                 const from =
                   lastFailure ??
                   (sizingModel !== selected
@@ -590,12 +591,14 @@ export function createModelBridge(options: ModelBridgeOptions) {
           // An attempted switch isn't authorship. Record the first output before
           // the SDK can act on it, including a tool call that delegates review.
           if (
-            pendingFallback &&
+            pendingModel &&
             (event.type === "tool-call" || event.type === "text-delta")
           ) {
-            await options.onFallbackUsed?.(pendingFallback);
+            if (sessionRouter && pendingModel !== model.id)
+              await options.onFallbackUsed?.(pendingModel);
+            options.onOutputModel?.(pendingModel);
             signal.throwIfAborted();
-            pendingFallback = undefined;
+            pendingModel = undefined;
           }
           const { before, inputRate, outputRate, maxTokens } = reservation;
           if (event.type === "text-delta") {

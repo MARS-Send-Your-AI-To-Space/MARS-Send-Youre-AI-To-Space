@@ -25,11 +25,11 @@ import { desktopBuild, desktopVersion } from "../shared/build-info";
 import { CHAT_CONSENT_LABEL, CHAT_MODEL_ID } from "../shared/chat-model";
 import type { ClipboardApi } from "../shared/clipboard";
 import {
-  type CloudApi,
   type CloudRequest,
   type CloudState,
   providerLabels,
 } from "../shared/cloud";
+import type { DesktopHost as HostContract } from "../shared/desktop-host";
 import type { IdeApi } from "../shared/ide";
 import type { MenuAction, MenuApi } from "../shared/menu";
 import type {
@@ -40,7 +40,6 @@ import type {
   ShellBridge,
 } from "../shared/methods";
 import type { PatchHandoffApi } from "../shared/patch-handoff";
-import type { PilotDiagnosticsApi } from "../shared/pilot-diagnostics";
 import type { TeamChatBridgeApi } from "../shared/team-chat";
 import type { WelcomeApi } from "../shared/welcome";
 import { type ArtifactView, loadTaskArtifact } from "./artifact-data";
@@ -110,17 +109,21 @@ type Page =
 export type DesktopHost = {
   document: Document;
   marsWorkbench?: ShellBridge;
+  marsAppearance?: {
+    setTheme(theme: ReturnType<typeof desktopTheme>): Promise<void>;
+  };
   marsAssistant?: AssistantApi;
   marsClipboard?: ClipboardApi;
   marsExtensions?: ExtensionsApi;
   marsIde?: IdeApi;
   marsMenu?: MenuApi;
   marsAccount?: AccountApi;
-  marsCloud?: CloudApi;
+  marsCloud?: HostContract["cloud"];
   marsWelcome?: WelcomeApi;
   marsTeamChat?: TeamChatBridgeApi;
   marsPatchHandoff?: PatchHandoffApi;
-  marsPilotDiagnostics?: PilotDiagnosticsApi;
+  marsPilotDiagnostics?: HostContract["pilotDiagnostics"];
+  marsElectronImport?: HostContract["electronImport"];
   localStorage?: Pick<Storage, "getItem" | "setItem">;
   matchMedia?: (query: string) => MediaQueryList;
   addEventListener(
@@ -174,11 +177,16 @@ export function createDesktopUI(host: DesktopHost) {
     storageAvailable = false;
   }
   const scheme = host.matchMedia?.(DARK_SCHEME);
-  const applyTheme = () =>
-    doc.documentElement.setAttribute(
-      "data-theme",
-      desktopTheme(data, scheme?.matches),
-    );
+  let publishedTheme: ReturnType<typeof desktopTheme> | undefined;
+  const applyTheme = () => {
+    const theme = desktopTheme(data, scheme?.matches);
+    doc.documentElement.setAttribute("data-theme", theme);
+    if (!host.marsAppearance || publishedTheme === theme) return;
+    publishedTheme = theme;
+    void host.marsAppearance.setTheme(theme).catch(() => {
+      if (publishedTheme === theme) publishedTheme = undefined;
+    });
+  };
   scheme?.addEventListener("change", applyTheme);
   let page: Page = "home";
   let pilotDiagnostics: ShellElement | undefined;
@@ -209,7 +217,7 @@ export function createDesktopUI(host: DesktopHost) {
   let profileOpen = false;
   let accountName: string | null | undefined;
   const accounts = host.marsAccount;
-  let cloud: CloudState | undefined;
+  let cloud: CloudState | null | undefined;
   let browserSignIn = false;
   let syncing = false;
   let lastSync = 0;
@@ -328,6 +336,7 @@ export function createDesktopUI(host: DesktopHost) {
         prompt: string;
         view: StreamRenderer;
         buffered: string;
+        stopping?: boolean;
       }
     | undefined;
   let chatFrame: number | undefined;
@@ -531,6 +540,7 @@ export function createDesktopUI(host: DesktopHost) {
     stash();
     if (next !== page) artifactPane = undefined;
     page = next;
+    if (next === "settings") void checkImport();
     // Team follows the current session, not a previous Knowledge selection.
     if (next === "team") clearContext();
     profileOpen = false;
@@ -760,8 +770,15 @@ export function createDesktopUI(host: DesktopHost) {
             include_paid_models: true,
             include_git_handoff: true,
             include_combine: true,
+            include_git_attribution: true,
           }).then(async (result) => {
-            if (result.ok) return result;
+            if (result.ok || result.error.kind !== "protocol") return result;
+            const combine = await bridge["workbench.describe"]({
+              include_paid_models: true,
+              include_git_handoff: true,
+              include_combine: true,
+            });
+            if (combine.ok) return combine;
             const handoff = await bridge["workbench.describe"]({
               include_paid_models: true,
               include_git_handoff: true,
@@ -1254,6 +1271,11 @@ export function createDesktopUI(host: DesktopHost) {
         consent: true,
       });
       if (disposed || generation !== workspaceGeneration) return;
+      if (!result.ok && result.error === "Reply stopped.") {
+        notice = "Reply stopped.";
+        chatConsent = false;
+        return;
+      }
       if (!result.ok) throw new Error(result.error);
       chats = result.sessions;
       configured = result.configured;
@@ -1327,6 +1349,11 @@ export function createDesktopUI(host: DesktopHost) {
           consent: true,
         });
         if (disposed || generation !== workspaceGeneration) return;
+        if (!r.ok && r.error === "Reply stopped.") {
+          notice = "Reply stopped.";
+          chatConsent = false;
+          return;
+        }
         if (!r.ok) throw new Error(r.error);
         chats = r.sessions;
         configured = r.configured;
@@ -2008,14 +2035,24 @@ export function createDesktopUI(host: DesktopHost) {
     }
     render();
   }
-  const act = (action: MenuAction) => {
+  function dispatchMenu(action: MenuAction) {
+    void host.marsMenu?.act(action).catch(() => {
+      if (disposed) return;
+      notice = "This menu action is unavailable in the current desktop host.";
+      render();
+    });
+  }
+
+  function act(action: MenuAction) {
     menuOpen = "";
     extensionMenuOpen = false;
     refreshMenuBar();
-    void host.marsMenu?.act(action);
-  };
+    dispatchMenu(action);
+  }
+
   function menuBar() {
     if (!host.marsMenu) return null;
+
     const platform =
       doc.defaultView?.navigator?.platform ??
       doc.defaultView?.navigator?.userAgent ??
@@ -2391,7 +2428,24 @@ export function createDesktopUI(host: DesktopHost) {
     }
     return controls;
   }
+  async function stopReply(pending: NonNullable<typeof pendingChat>) {
+    const assistant = host.marsAssistant;
+    if (pendingChat !== pending || pending.stopping || !assistant?.cancel)
+      return;
+    pending.stopping = true;
+    render();
+    try {
+      if (await assistant.cancel(pending.turnId)) return;
+    } catch {
+      if (pendingChat === pending && !disposed)
+        notice = "Could not stop the reply. Try again.";
+    }
+    if (pendingChat !== pending || disposed) return;
+    pending.stopping = false;
+    render();
+  }
   function composer() {
+    const pending = pendingChat?.id === sessionId ? pendingChat : undefined;
     const input = el("textarea", {
       class: "composer-input",
       rows: "3",
@@ -2471,7 +2525,15 @@ export function createDesktopUI(host: DesktopHost) {
             "div",
             { class: "composer-submit" },
             button("Save draft", saveDraft, "text-button"),
-            submit,
+            pending && typeof host.marsAssistant?.cancel === "function"
+              ? button(
+                  pending.stopping ? "Stopping…" : "Stop",
+                  () => void stopReply(pending),
+                  "button",
+                  undefined,
+                  pending.stopping,
+                )
+              : submit,
           ),
         ),
       ),
@@ -2964,7 +3026,14 @@ export function createDesktopUI(host: DesktopHost) {
   async function gitHandoff(action: ParamsFor<"tasks.gitHandoff">["action"]) {
     const patch = currentReview()?.handoff;
     const handoff = host.marsWorkbench?.["tasks.gitHandoff"];
-    if (!patch || busy || !description?.capabilities.git_handoff || !handoff)
+    if (
+      !patch ||
+      busy ||
+      !description?.capabilities.git_handoff ||
+      !handoff ||
+      (!description.capabilities.git_attribution &&
+        data.gitAttribution === "mars_only")
+    )
       return;
     const generation = workspaceGeneration;
     busy = true;
@@ -2974,7 +3043,13 @@ export function createDesktopUI(host: DesktopHost) {
         : "Publishing a Git branch and opening a pull request…";
     render();
     try {
-      const response = await handoff({ ...patch, action });
+      const response = await handoff({
+        ...patch,
+        action,
+        ...(description.capabilities.git_attribution
+          ? { attribution: data.gitAttribution }
+          : {}),
+      });
       if (generation !== workspaceGeneration) return;
       if (!response.ok) throw new Error(response.error.message);
       const result = response.result;
@@ -3005,9 +3080,23 @@ export function createDesktopUI(host: DesktopHost) {
       !currentReview()?.handoff
     )
       return null;
+    const legacy = !description.capabilities.git_attribution;
+    if (legacy && data.gitAttribution === "mars_only")
+      return el(
+        "p",
+        { class: "muted" },
+        "Update the workbench or change Git attribution in Settings. This workbench only supports commits as the user.",
+      );
     return el(
       "div",
       { class: "stack" },
+      legacy && data.gitAttribution === "user_and_mars"
+        ? el(
+            "p",
+            { class: "muted" },
+            "This workbench commits as the user only. Update it to include MARS as co-author.",
+          )
+        : null,
       button(
         "Commit to Git branch",
         () => void gitHandoff("branch"),
@@ -3654,6 +3743,258 @@ export function createDesktopUI(host: DesktopHost) {
     const response = await promise;
     if (!response.ok) throw new Error(response.error.message);
     return response.result;
+  }
+  function reviewLearning() {
+    const bridge = host.marsWorkbench;
+    const body = el("div", { class: "learning-review" });
+    const refresh = button("Refresh", () => void load());
+    const labels = {
+      pending: "Pending",
+      accepted: "Approved",
+      rejected: "Rejected",
+    };
+    type Status = keyof typeof labels;
+    let status: Status = "pending";
+    const filters = el("div", {
+      class: "learning-filters",
+      role: "group",
+      "aria-label": "Proposal status",
+    });
+    const tabs = (["pending", "accepted", "rejected"] as const).map((value) => {
+      const tab = button(
+        labels[value],
+        () => {
+          if (value === status) return;
+          status = value;
+          void load();
+        },
+        "learning-filter",
+      );
+      filters.append(tab);
+      return { value, tab };
+    });
+    const close = modal(
+      "Review learning",
+      el(
+        "div",
+        {},
+        el(
+          "p",
+          { class: "muted" },
+          "Review untrusted content before approving.",
+        ),
+        filters,
+        body,
+      ),
+      refresh,
+      "Close",
+    );
+    type Proposal = ResultFor<
+      "memory.proposals.accept" | "skills.proposals.accept"
+    >;
+    let resolving = 0;
+    function setBusy(busy: boolean) {
+      refresh.disabled = busy;
+      for (const { value, tab } of tabs) {
+        tab.disabled = busy;
+        tab.setAttribute("aria-pressed", String(status === value));
+      }
+    }
+    function card(item: Proposal) {
+      const kind = "gate" in item ? "Skill" : "Memory";
+      const origin = tasks.find((t) => t.task_id === item.task_id);
+      const badge = el("span", { class: "status-pill", role: "status" });
+      function mark(value: Status) {
+        badge.dataset.state = value;
+        badge.textContent = labels[value];
+      }
+      if (item.status === "reverted") return el("div", {});
+      mark(item.status);
+      const section = el(
+        "article",
+        {},
+        el("header", {}, el("h3", {}, kind), badge),
+        origin
+          ? button(
+              sessionTitle(origin),
+              () => {
+                close();
+                openSession(origin.task_id);
+              },
+              "learning-origin",
+              "sessions",
+            )
+          : el(
+              "p",
+              { class: "muted" },
+              item.task_id
+                ? "Original session unavailable"
+                : "No linked session",
+            ),
+        el("p", {}, item.rationale),
+        ...item.operations.map((op) => {
+          if ("operation" in op && op.operation === "add")
+            return el(
+              "div",
+              { class: "learning-content" },
+              el(
+                "strong",
+                {},
+                op.entry.target === "project"
+                  ? "Project memory"
+                  : "Profile memory",
+              ),
+              el("p", {}, op.entry.fact),
+            );
+          if ("op" in op && op.content !== undefined)
+            return el(
+              "div",
+              { class: "learning-content" },
+              el("strong", {}, `${op.op} · ${op.name}`),
+              el("pre", {}, op.content),
+            );
+          return el(
+            "pre",
+            { class: "learning-content" },
+            JSON.stringify(op, null, 2),
+          );
+        }),
+        el(
+          "details",
+          {},
+          el("summary", {}, "Source details"),
+          el("p", {}, `Task: ${item.task_id ?? "Not linked"}`),
+          el("p", {}, `Source: ${item.source}`),
+        ),
+      );
+      if (item.reason)
+        section.append(el("p", { class: "muted" }, `Reason: ${item.reason}`));
+      if (item.status !== "pending") return section;
+      const gated = "gate" in item && !item.gate.cleared;
+      if ("gate" in item)
+        section.append(
+          el(
+            "p",
+            { class: "muted" },
+            `Skill gate: ${item.gate.summary}${gated ? ". Approval requires an override." : ""}`,
+          ),
+        );
+      const controls = el("div", { class: "learning-controls" });
+      const actions = el("div", { class: "learning-actions" });
+      const error = el("p", { role: "alert", class: "error" });
+      const reason = el("input", { type: "text", maxlength: "1024" });
+      const reject = button("Reject", () => confirmReason(true));
+      const approve = button(
+        gated ? "Override & approve" : "Approve",
+        () => (gated ? confirmReason(false) : void resolve(false)),
+        "button primary",
+      );
+      function reset() {
+        error.textContent = "";
+        reason.value = "";
+        actions.replaceChildren(reject, approve);
+        controls.replaceChildren(actions, error);
+      }
+      function confirmReason(rejecting: boolean) {
+        const prompt = rejecting
+          ? "Reason for rejection"
+          : "Reason for approving without a passing gate";
+        reason.setAttribute("aria-label", prompt);
+        error.textContent = "";
+        actions.replaceChildren(
+          button("Cancel", () => {
+            reset();
+            reject.focus();
+          }),
+          button(
+            rejecting ? "Confirm rejection" : "Confirm override",
+            () => void resolve(rejecting),
+            "button primary",
+          ),
+        );
+        controls.replaceChildren(
+          el("label", {}, prompt, reason),
+          actions,
+          error,
+        );
+        reason.focus();
+      }
+      async function resolve(rejecting: boolean) {
+        const explanation = reason.value.trim();
+        if ((rejecting || gated) && !explanation) {
+          error.textContent = "Enter a reason to continue.";
+          reason.focus();
+          return;
+        }
+        resolving++;
+        setBusy(true);
+        const buttons = Array.from(actions.querySelectorAll("button"));
+        for (const node of buttons) node.disabled = true;
+        reason.disabled = true;
+        error.textContent = "";
+        try {
+          const params = { proposal_id: item.proposal_id };
+          if (rejecting) {
+            const rejection = { ...params, reason: explanation };
+            if ("gate" in item)
+              await rpcValue(bridge?.["skills.proposals.reject"]?.(rejection));
+            else
+              await rpcValue(bridge?.["memory.proposals.reject"]?.(rejection));
+          } else if ("gate" in item) {
+            await rpcValue(
+              bridge?.["skills.proposals.accept"]?.({
+                ...params,
+                ...(gated ? { without_gate_reason: explanation } : {}),
+              }),
+            );
+          } else await rpcValue(bridge?.["memory.proposals.accept"]?.(params));
+          mark(rejecting ? "rejected" : "accepted");
+          controls.remove();
+          if (rejecting)
+            section.append(
+              el("p", { class: "muted" }, `Reason: ${explanation}`),
+            );
+        } catch (err) {
+          error.textContent = reportError(err);
+          for (const node of buttons) node.disabled = false;
+          reason.disabled = false;
+        } finally {
+          setBusy(--resolving > 0);
+        }
+      }
+      reset();
+      section.append(controls);
+      return section;
+    }
+    async function load() {
+      setBusy(true);
+      body.textContent = "Loading proposals…";
+      try {
+        const results = await Promise.allSettled([
+          rpcValue(bridge?.["memory.proposals.list"]?.({ status })),
+          rpcValue(bridge?.["skills.proposals.list"]?.({ status })),
+        ]);
+        body.replaceChildren();
+        for (const [index, result] of results.entries()) {
+          if (result.status === "fulfilled") {
+            for (const item of result.value) body.append(card(item));
+          } else {
+            body.append(
+              el(
+                "p",
+                { role: "alert" },
+                `${index === 0 ? "Memory" : "Skills"}: ${reportError(result.reason)}`,
+              ),
+            );
+          }
+        }
+        if (!body.childElementCount)
+          body.textContent = `No ${labels[status].toLowerCase()} proposals.`;
+      } finally {
+        setBusy(false);
+      }
+    }
+    void load();
   }
   function reportError(error: unknown) {
     return error instanceof Error
@@ -4698,6 +5039,136 @@ export function createDesktopUI(host: DesktopHost) {
           ),
     );
   }
+  let importReady = false;
+  let importLogin = false;
+  let importPending = false;
+  let importMessage = "";
+  function importError(error: unknown) {
+    switch (error) {
+      case "electronRunning":
+        return "Quit MARS (Electron), then check again.";
+      case "electronNotFound":
+        return "No Electron profile found on this device.";
+      case "electronNeedsRecovery":
+        return "Open MARS (Electron) and quit it normally to finish saving your chats.";
+      case "invalidElectronProfile":
+        return "MARS couldn’t read the Electron profile. Check the original app before retrying.";
+      case "electronLoginRequired":
+        return "Check your Electron username and password, then try again.";
+      case "historyFull":
+        return "Import would exceed the 100-chat limit in a project. No changes were made.";
+      case "destinationUnavailable":
+        return "Can’t save to this profile. Check disk space and permissions.";
+      case "rollbackFailed":
+        return "MARS couldn’t restore this profile. Stop and contact support before retrying.";
+      case "forbidden":
+        return "Import is only available in the main MARS window.";
+      default:
+        return "Couldn’t confirm the import status. Check again.";
+    }
+  }
+  async function checkImport() {
+    const api = host.marsElectronImport;
+    if (!api || importPending) return;
+    importPending = true;
+    importReady = false;
+    importMessage = "Checking for an Electron profile…";
+    if (page === "settings") render();
+    try {
+      const { state } = await api.status();
+      importLogin = state === "loginRequired";
+      importReady = state === "ready" || importLogin;
+      importMessage = importReady
+        ? "Electron profile found."
+        : importError(state === "notFound" ? "electronNotFound" : state);
+    } catch (error) {
+      importMessage = importError(error);
+    } finally {
+      importPending = false;
+      if (!disposed && page === "settings") render();
+    }
+  }
+  function startImport() {
+    if (!importReady) return void checkImport();
+    if (!importLogin) return void importElectron();
+    const name = field("Electron username", "", 40);
+    const password = field("Electron password", "", 256);
+    password.input.setAttribute("type", "password");
+    password.input.setAttribute("autocomplete", "off");
+    const submit = () => {
+      const login = {
+        name: name.input.value.trim(),
+        password: password.input.value,
+      };
+      close();
+      void importElectron(login);
+    };
+    const body = el(
+      "div",
+      {},
+      el(
+        "p",
+        { class: "muted" },
+        "Verify your local Electron account to import its data. MARS won’t save your password or sign you in.",
+      ),
+      name.node,
+      password.node,
+    );
+    const close = modal(
+      "Unlock Electron profile",
+      body,
+      button("Import profile", submit, "button primary"),
+      "Cancel",
+      () => {
+        password.input.value = "";
+      },
+    );
+    name.input.focus();
+  }
+  async function importElectron(login?: { name: string; password: string }) {
+    const api = host.marsElectronImport;
+    if (!api || busy || !importReady || importPending) return;
+    busy = true;
+    importPending = true;
+    importMessage = "Importing from Electron…";
+    render();
+    try {
+      const result = await api.importProfile(login);
+      if (disposed) return;
+      const { chatsImported, uiPreferences } = result;
+      const summary = [
+        chatsImported === 0
+          ? "No new chats."
+          : `Imported ${chatsImported} new chat${chatsImported === 1 ? "" : "s"}.`,
+      ];
+      if (uiPreferences && !data.electronThemeImported) {
+        data.appearance = uiPreferences.appearance;
+        data.mods = uiPreferences.mods;
+        data.electronThemeImported = true;
+        save();
+        summary.push(
+          storageAvailable
+            ? "Applied appearance."
+            : "Appearance couldn’t be saved.",
+        );
+      }
+      if (result.layoutImported)
+        summary.push("Window size applies on restart.");
+      if (result.modelSettingsImported)
+        summary.push("Imported model settings.");
+      importMessage = summary.join(" ");
+    } catch (error) {
+      importReady = false;
+      importMessage = importError(error);
+    } finally {
+      busy = false;
+      importPending = false;
+      if (!disposed) {
+        render();
+        if (importReady) void refresh();
+      }
+    }
+  }
   function settingsPage() {
     pilotDiagnostics ??= renderPilotDiagnostics(
       shellDoc,
@@ -4714,6 +5185,29 @@ export function createDesktopUI(host: DesktopHost) {
         button("Appearance", () => navigate("customize"), "text-button"),
         button("Profile", () => navigate("profile"), "text-button"),
       ),
+      host.marsElectronImport &&
+        el(
+          "section",
+          { class: "settings-section" },
+          el("h2", {}, "Import from MARS (Electron)"),
+          el(
+            "p",
+            { class: "muted" },
+            "Copy chats, appearance and model settings from this device. The original stays unchanged. Re-enter API keys and sign in again.",
+          ),
+          el(
+            "div",
+            { class: "setting-row" },
+            el("p", { role: "status" }, importMessage),
+            button(
+              importReady ? "Import profile" : "Check again",
+              startImport,
+              "button",
+              undefined,
+              importPending || busy,
+            ),
+          ),
+        ),
       el(
         "section",
         { class: "settings-section" },
@@ -4791,6 +5285,41 @@ export function createDesktopUI(host: DesktopHost) {
               "File edits and command execution are off by default. Review them before starting each session.",
             ),
           ),
+        ),
+      ),
+      el(
+        "section",
+        { class: "settings-section" },
+        el("h2", {}, "Git contributor attribution"),
+        el(
+          "p",
+          { class: "muted" },
+          "Choose who gets credit on commits created when you hand off verified patches to Git.",
+        ),
+        el(
+          "div",
+          { class: "git-attribution-options" },
+          ...(
+            [
+              ["user_and_mars", "User + MARS"],
+              ["user_only", "User only"],
+              ["mars_only", "MARS only"],
+            ] as const
+          ).map(([mode, label]) => {
+            const selected = data.gitAttribution === mode;
+            const control = button(
+              label,
+              () => {
+                data.gitAttribution = mode;
+                save();
+                render();
+              },
+              selected ? "button primary" : "button",
+            );
+            control.setAttribute("data-focus", `git-attribution-${mode}`);
+            control.setAttribute("aria-pressed", String(selected));
+            return control;
+          }),
         ),
       ),
       pilotDiagnostics as unknown as HTMLElement,
@@ -5195,6 +5724,7 @@ export function createDesktopUI(host: DesktopHost) {
                     ? (renderKnowledge(shellDoc, {
                         tasks: workbenchAvailable ? tasks : [],
                         knowledge,
+                        onReviewLearning: reviewLearning,
                         ...(contextTask ? { selectedTask: contextTask } : {}),
                         ...(contextError ? { eventsError: contextError } : {}),
                         onInspectContext: (id) => void inspectContext(id),
@@ -5321,7 +5851,7 @@ export function createDesktopUI(host: DesktopHost) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
       if (host.marsMenu) {
         event.preventDefault();
-        void host.marsMenu.act("open-project");
+        dispatchMenu("open-project");
       }
     }
     if (event.key === "Escape" && (profileOpen || menuOpen)) {
@@ -5346,12 +5876,14 @@ export function createDesktopUI(host: DesktopHost) {
         refreshMenuBar();
       }
     });
-  host.marsAssistant?.onWorkbenchChanged?.(() => {
+  const stopWorkbench = host.marsAssistant?.onWorkbenchChanged?.(() => {
     stash();
     closeComparison();
     workspaceGeneration++;
     doc
-      .querySelector(".modal-overlay:has(.bot-composer, .folder-dialog)")
+      .querySelector(
+        ".modal-overlay:has(.bot-composer, .folder-dialog, .learning-review)",
+      )
       ?.remove();
     clearPendingChat();
     resetActivity();
@@ -5411,6 +5943,7 @@ export function createDesktopUI(host: DesktopHost) {
     scheme?.removeEventListener("change", applyTheme);
     clearInterval(timer);
     polling.dispose();
+    stopWorkbench?.();
     stopExtensions?.();
     stopChatDeltas?.();
     clearPendingChat();

@@ -71,6 +71,7 @@ export const DescribeResultSchema = z
         execute: z.boolean(),
         checkpoint: z.boolean(),
         git_handoff: z.literal(true).optional(),
+        git_attribution: z.literal(true).optional(),
         combine: z.literal(true).optional(),
       })
       .strict(),
@@ -81,6 +82,7 @@ export const DescribeOptionsSchema = z
   .object({
     include_paid_models: z.literal(true).optional(),
     include_git_handoff: z.literal(true).optional(),
+    include_git_attribution: z.literal(true).optional(),
     include_combine: z.literal(true).optional(),
   })
   .strict();
@@ -241,10 +243,20 @@ export const ExportParamsSchema = z
   .strict();
 export type ExportParams = z.infer<typeof ExportParamsSchema>;
 
+export const GitAttributionSchema = z.enum([
+  "user_only",
+  "user_and_mars",
+  "mars_only",
+]);
+export type GitAttribution = z.infer<typeof GitAttributionSchema>;
+
 export const GitHandoffParamsSchema = ExportParamsSchema.omit({
   review_handoff: true,
   review_destination: true,
-}).extend({ action: z.enum(["branch", "pull_request"]) });
+}).extend({
+  action: z.enum(["branch", "pull_request"]),
+  attribution: GitAttributionSchema.optional(),
+});
 export type GitHandoffParams = z.infer<typeof GitHandoffParamsSchema>;
 
 export const GitHandoffResultSchema = z.discriminatedUnion("status", [
@@ -424,6 +436,7 @@ export const SkillProposalViewSchema = z
   .object({
     proposal_id: id,
     source: opaque,
+    task_id: z.string().min(1).max(1024).optional(),
     /** Background review that produced it; `skills.reviews.undo` takes this id. */
     review_id: id.nullable(),
     rationale: z.string(),

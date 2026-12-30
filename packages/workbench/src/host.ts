@@ -154,7 +154,7 @@ import {
 import { journalHasUserTurn, projectJournal, readJournalFile } from "./journal";
 import {
   type FrozenMemorySchema,
-  freezeMemory,
+  freezeRankedMemory,
   recallHistory,
   serializedBytes,
   type WorkbenchMemory,
@@ -312,6 +312,7 @@ export interface WorkbenchHostOptions {
     >
   >;
   scope: Scope;
+  repository?: string;
   workspaceLabel: string;
   stateRoot: string;
   store: DurableTaskStore;
@@ -672,6 +673,22 @@ export async function createWorkbenchHost(
     }
   };
   const launchLocation: LaunchLocation = { root, scope: options.scope };
+  const skillOutcomeContext = {
+    scope_key: JSON.stringify([
+      options.scope.owner_id,
+      options.scope.project_id,
+      options.scope.workspace_id,
+    ]),
+    repository: options.repository ?? options.scope.project_id,
+    // The provider's per-task checkout id is not the shared host workspace.
+    workspace:
+      options.scope.workspace_id ??
+      options.repository ??
+      options.workspaceLabel,
+  };
+  (options.skillOperator?.ledger ?? options.skillOutcomes)?.bindScopeHistory?.(
+    skillOutcomeContext,
+  );
   const taskState = (task: Task) => taskStateDir(launchLocation, task.task_id);
   const classifyModel = (modelId: string) => {
     const model = options.registry.getModel(modelId);
@@ -1446,23 +1463,30 @@ export async function createWorkbenchHost(
   };
   // Every host verdict on a task that froze skills is credited, including tasks
   // that loaded none: those are the baseline each skill is compared against.
-  const creditSkills = async (task: Task, verified: boolean) => {
+  const creditSkills = async (
+    task: Task,
+    verified: boolean,
+    outputModel?: string | null,
+  ) => {
     if (!options.skillOutcomes) return;
     try {
       const launch = await readLaunchIfPresent(launchLocation, task);
       // Launches frozen before selection existed name skills without their
       // content hashes; crediting them as "no skills" would skew the baseline.
       const selection = launch?.skills?.selection;
-      if (!selection) return;
+      if (!launch || !selection) return;
       const usage = await options.store
         .eventUsage(internalContext(options.scope), task.task_id)
         .catch(() => null);
+      // Only the frozen launch knows which alternatives existed before recovery.
+      const pinned =
+        !launch.fallback_model_ids?.length && !launch.model_rebinds?.length;
+      const model = outputModel ?? (pinned ? launch.model_id : null);
       await options.skillOutcomes.record({
-        scope_key: JSON.stringify([
-          options.scope.owner_id,
-          options.scope.project_id,
-          options.scope.workspace_id,
-        ]),
+        ...skillOutcomeContext,
+        model,
+        model_version:
+          model === launch.model_id ? (launch.model_version ?? null) : null,
         task_id: task.task_id,
         skills: selection.map(({ name, sha256 }) => ({
           name,
@@ -1699,7 +1723,11 @@ export async function createWorkbenchHost(
           // passing one as a success, any other as a failure. Unverified runs
           // (no required checks) never reach the positive path.
           if (status === "completed" && verdict)
-            await creditSkills(current, verdict.verified);
+            await creditSkills(
+              current,
+              verdict.verified,
+              outcome.output_model_id,
+            );
           if (status === "completed" && reviewable && verdict)
             recordReviewTurn(
               task.task_id,
@@ -2804,6 +2832,7 @@ export async function createWorkbenchHost(
         rebound: {
           ...launch,
           model_id: model.id,
+          model_version: undefined,
           model_classification: classifyModel(model.id) ?? undefined,
           routing,
           model_rebinds: [...history, rebind],
@@ -2815,15 +2844,25 @@ export async function createWorkbenchHost(
     context: RequestContext,
     approvals: Approvals,
     prompt: LaunchPrompt,
+    query: string,
   ): Promise<LaunchStage<z.infer<typeof FrozenMemorySchema>>> => {
     let memory: z.infer<typeof FrozenMemorySchema> | undefined;
     if (options.memory && approvals.read) {
       try {
-        memory = freezeMemory(
+        memory = await freezeRankedMemory(
+          options.memory,
           context,
-          await options.memory.snapshot(context),
+          query,
           prompt.instruction,
           prompt.remainingCapacity,
+          options.runtimeFactory
+            ? undefined
+            : () => {
+                // Load the SDK during inference, without opening a session or sending a prompt.
+                void loadExecutionRuntime()
+                  .then((runtime) => runtime.loadAgentSdk())
+                  .catch(() => {});
+              },
         );
       } catch {
         throw new WorkbenchError("unavailable");
@@ -2859,7 +2898,7 @@ export async function createWorkbenchHost(
     try {
       // Outcome evidence only reorders skills; without it ranking is relevance-only.
       const stats = await Promise.resolve()
-        .then(() => options.skillOutcomes?.stats())
+        .then(() => options.skillOutcomes?.stats(skillOutcomeContext))
         .catch(() => undefined);
       skills = await freezeCurrentSkills(
         source,
@@ -3099,6 +3138,7 @@ export async function createWorkbenchHost(
         options.conventions?.repositorySkills,
       ),
       skillOutcomes: options.skillOutcomes,
+      skillOutcomeFilter: skillOutcomeContext,
       start: (context, params) => startSession(context, params),
       completion: (taskId) => jobs.get(taskId)?.completion,
     });
@@ -3252,6 +3292,7 @@ export async function createWorkbenchHost(
     }),
     options.conventions?.repositorySkills,
     () => options.skillOperator,
+    skillOutcomeContext,
   );
   const checked =
     <A extends unknown[], R>(
@@ -3452,7 +3493,12 @@ export async function createWorkbenchHost(
             ? { combine: true as const }
             : {}),
           ...(describeOptions?.include_git_handoff && options.gitHandoff
-            ? { git_handoff: true as const }
+            ? {
+                git_handoff: true as const,
+                ...(describeOptions.include_git_attribution
+                  ? { git_attribution: true as const }
+                  : {}),
+              }
             : {}),
         },
         ...(checks.length ? { checks: summarizeHostChecks(checks) } : {}),
@@ -3846,10 +3892,15 @@ export async function createWorkbenchHost(
         ),
         botSessions: model.capabilities.tools,
       });
-      const memory = await freezeLaunchMemory(context, params.approvals, {
-        instruction: baseInstruction,
-        remainingCapacity: capacity,
-      });
+      const memory = await freezeLaunchMemory(
+        context,
+        params.approvals,
+        {
+          instruction: baseInstruction,
+          remainingCapacity: capacity,
+        },
+        request.slice(0, 4096),
+      );
       const skills = await freezeLaunchSkills(
         params.approvals,
         memory.prompt,
@@ -4529,18 +4580,24 @@ export async function createWorkbenchHost(
         });
       });
     },
-    async gitHandoff(context, { action, ...params }) {
+    async gitHandoff(context, { action, attribution, ...params }) {
       checkContext(context);
       const handoff = options.gitHandoff;
       if (!handoff) throw new WorkbenchError("unavailable");
       return exclusiveCandidate(params.task_id, () =>
-        handoff(action, async () => {
-          const { exported } = await preparePatch(context, {
-            ...params,
-            review_handoff: true,
-          });
-          return exported.source_baseline === "matches" ? exported.patch : null;
-        }),
+        handoff(
+          action,
+          async () => {
+            const { exported } = await preparePatch(context, {
+              ...params,
+              review_handoff: true,
+            });
+            return exported.source_baseline === "matches"
+              ? exported.patch
+              : null;
+          },
+          attribution,
+        ),
       );
     },
     async restore(context, taskId, checkpointId, revision) {

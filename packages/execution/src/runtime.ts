@@ -926,6 +926,8 @@ export function resolveSystemPrompt(override: string | undefined): string {
 export type RuntimeFailureCode = ModelFailureCode | "sdk_error" | "no_response";
 
 export interface RuntimeOutcome {
+  /** Last model to emit output, not the SDK binding. Null for ambiguous legacy replays. */
+  output_model_id?: string | null;
   /** Durable run boundary, reused if the host died while publishing the result. */
   checkpoint_id?: string;
   /** No prompt was dispatched; retain queued instructions until inspection. */
@@ -953,6 +955,8 @@ function historyEntry(entry: ReturnType<SessionManager["getEntries"]>[number]) {
   return { type, id, parentId, timestamp, message: { role, content } };
 }
 
+export const loadAgentSdk = () => import("@oh-my-pi/pi-coding-agent");
+
 export async function openRuntimeSession(options: RuntimeSessionOptions) {
   const {
     AuthStorage,
@@ -960,7 +964,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     ModelRegistry,
     SessionManager,
     Settings,
-  } = await import("@oh-my-pi/pi-coding-agent");
+  } = await loadAgentSdk();
   const task = TaskSchema.parse(options.task);
   const readSummary = ReadSummaryOptionsSchema.parse(options.readSummary ?? {});
   const systemPrompt = resolveSystemPrompt(options.systemPromptOverride);
@@ -1158,6 +1162,12 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
     fallbackModelIds:
       options.fallbackModelIds ??
       (options.modelId ? [] : executionFallbacks(options.registry, selected)),
+    onOutputModel(id) {
+      if (activeRun && activeRun.outputModel !== id) {
+        manager.appendCustomEntry("mars.output_model", id);
+        activeRun.outputModel = id;
+      }
+    },
     ...(options.onFallbackUsed
       ? { onFallbackUsed: options.onFallbackUsed }
       : {}),
@@ -1417,6 +1427,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
   }
   const expectedTools = () => customTools.map((tool) => tool.name).sort();
   interface RunTurns {
+    outputModel?: string;
     replyId: string | undefined;
     capped: AssistantMessage | undefined;
     sdkFailed: boolean;
@@ -1601,7 +1612,15 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
         }
         repairPending = repair;
         const restored = checkpoints.begin(repair);
-        if (restored) return { ...restored, usage: { ...ledger } };
+        if (restored)
+          return {
+            ...restored,
+            output_model_id:
+              restored.status === "completed"
+                ? (restored.output_model_id ?? null)
+                : null,
+            usage: { ...ledger },
+          };
         if (!session) throw new Error("Execution runtime is unavailable.");
         await session.prompt(instruction);
         await observations;
@@ -1650,6 +1669,7 @@ export async function openRuntimeSession(options: RuntimeSessionOptions) {
           status,
           checkpoint_id,
           content: clean(content),
+          output_model_id: run.outputModel ?? null,
           usage: { ...ledger },
           ...(status === "failed"
             ? {

@@ -26,6 +26,23 @@ fn spec(script: &str) -> WorkbenchSpec {
 }
 
 #[test]
+fn runs_the_runtime_bundled_in_the_workbench_resources() {
+    let resources = tempdir().unwrap();
+    let name = if cfg!(windows) { "bun.exe" } else { "bun" };
+    fs::write(resources.path().join(name), "").unwrap();
+    let bundled = WorkbenchSpec::bun(resources.path().to_owned());
+    assert_eq!(bundled.program, resources.path().join(name));
+    assert_eq!(bundled.cwd, resources.path());
+    assert_eq!(
+        bundled.args[1],
+        resources
+            .path()
+            .join("apps/shell/src/runtime/workbench.ts")
+            .into_os_string()
+    );
+}
+
+#[test]
 fn starts_a_healthy_child_after_json_init_and_gracefully_stops_on_eof() {
     let mut spec = spec(WAIT_FOR_EOF);
     spec.init = Some(json!({ "state": "test-state" }));

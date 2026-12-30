@@ -359,9 +359,17 @@ function errorCode(error: unknown): RpcErrorCode {
   return "internal_error";
 }
 
+// Older clients strictly decode every list entry and mutation response.
+function skillResponse(proposal: SkillProposalView, includeTask: boolean) {
+  if (includeTask) return proposal;
+  const { task_id: _, ...legacy } = proposal;
+  return legacy;
+}
+
 async function dispatch(
   api: WorkbenchOperations,
   request: RpcRequest,
+  includeTask: boolean,
 ): Promise<unknown> {
   if (request.method === "workbench.describe")
     return DescribeResultSchema.parse(await api.describe(request.params));
@@ -574,18 +582,24 @@ async function dispatch(
       return skillList.parse(await api.skills(context));
     case "skills.proposals.list":
       if (!api.skillProposals) throw new WorkbenchError("unavailable");
-      return skillProposalList.parse(
-        await api.skillProposals(context, request.params),
-      );
+      return skillProposalList
+        .parse(await api.skillProposals(context, request.params))
+        .map((proposal) => skillResponse(proposal, includeTask));
     case "skills.proposals.accept":
       if (!api.acceptSkillProposal) throw new WorkbenchError("unavailable");
-      return SkillProposalViewSchema.parse(
-        await api.acceptSkillProposal(context, request.params),
+      return skillResponse(
+        SkillProposalViewSchema.parse(
+          await api.acceptSkillProposal(context, request.params),
+        ),
+        includeTask,
       );
     case "skills.proposals.reject":
       if (!api.rejectSkillProposal) throw new WorkbenchError("unavailable");
-      return SkillProposalViewSchema.parse(
-        await api.rejectSkillProposal(context, request.params),
+      return skillResponse(
+        SkillProposalViewSchema.parse(
+          await api.rejectSkillProposal(context, request.params),
+        ),
+        includeTask,
       );
     case "skills.reviews.undo":
       if (!api.undoSkillReview) throw new WorkbenchError("unavailable");
@@ -793,7 +807,11 @@ export function serveWorkbench(options: WorkbenchServerOptions) {
           parsed.data.method === "tasks.changes"
         )
           server.timeout(request, 120);
-        const result = await dispatch(options.api, parsed.data);
+        const result = await dispatch(
+          options.api,
+          parsed.data,
+          request.headers.get("x-mars-skill-task-id") === "1",
+        );
         validateResult(parsed.data, result, scope);
         const body = JSON.stringify({ result });
         if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES)

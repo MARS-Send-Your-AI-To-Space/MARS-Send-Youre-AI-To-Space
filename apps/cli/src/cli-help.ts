@@ -60,7 +60,7 @@ const subcommands: Partial<Record<Command, string[]>> = {
   ],
   datasets: ["build"],
   specialists: ["evaluate"],
-  bench: ["edit-formats", "learning"],
+  bench: ["edit-formats", "learning", "tasks", "mars-bench"],
 };
 
 const rootHelp = [
@@ -144,6 +144,10 @@ export function helpOutput(
     const name = helpSubcommand(topic, options);
     if (topic === "bench" && name === "learning")
       return usage.LEARNING_BENCH_USAGE;
+    if (topic === "bench" && name === "tasks")
+      return usage.MARS_BENCH_TASKS_USAGE;
+    if (topic === "bench" && name === "mars-bench")
+      return usage.MARS_BENCH_USAGE;
     return commands[topic][1];
   }
   return undefined;
