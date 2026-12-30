@@ -482,7 +482,10 @@ export class SkillOutcomeLedger {
   }
 
   /** A single evidence source per query; ranking defaults to host observations. */
-  stats(filter: SkillOutcomeFilter = {}): Map<string, SkillOutcomeView> {
+  stats(
+    filter: SkillOutcomeFilter = {},
+    targetVersion?: { name: string; sha256: string; since: number },
+  ): Map<string, SkillOutcomeView> {
     const rows = this.outcomes({
       ...filter,
       evidence_source: filter.evidence_source ?? "observational",
@@ -494,9 +497,20 @@ export class SkillOutcomeLedger {
       { all: Attribution; versions: Map<string, Attribution> }
     >();
     for (const row of rows) {
+      if (
+        targetVersion &&
+        (row.recorded_at < targetVersion.since ||
+          row.skills.some(
+            (skill) =>
+              skill.name === targetVersion.name &&
+              skill.sha256 !== targetVersion.sha256,
+          ))
+      )
+        continue;
       countLoad(total, row.verified);
       if (!row.skills.length) countLoad(noSkills, row.verified);
       for (const skill of row.skills) {
+        if (targetVersion && skill.name !== targetVersion.name) continue;
         const entry = perSkill.get(skill.name) ?? {
           all: newAttribution(),
           versions: new Map<string, Attribution>(),
