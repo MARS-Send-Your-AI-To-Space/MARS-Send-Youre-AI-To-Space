@@ -85,7 +85,11 @@ import {
   type WorkbenchReview,
   type WorkspaceHost,
 } from "./host";
-import { HostCheckDefinitionSchema, loadHostChecks } from "./host-checks";
+import {
+  HOST_CHECK_PATCH_CONTEXT_PATH,
+  HostCheckDefinitionSchema,
+  loadHostChecks,
+} from "./host-checks";
 import type { WorkbenchMemory } from "./memory-context";
 import { DescribeResultSchema, type DiffResult } from "./protocol.js";
 import type { WorkbenchResearch } from "./research-context";
@@ -7825,7 +7829,11 @@ test("a child whose specialist routing fails records the fallback as task eviden
   await api.close();
 });
 
-async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
+async function hostCheckFixture(
+  hostScope?: RequestContext["scope"],
+  appliesToPaths: string[] = [],
+  patchContext = false,
+) {
   const f = await fixture(undefined, hostScope);
   const dir = await mkdtemp(join(tmpdir(), "mars-host-checks-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -7837,8 +7845,14 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
     argv: ["bun", "test", "tests/sum.test.ts"],
     protected_files: [{ path: "tests/sum.test.ts", source: testFile }],
     exclude_paths: ["bunfig.toml"],
+    applies_to_paths: appliesToPaths,
+    ...(patchContext ? { patch_context: true } : {}),
   });
-  const runs: { argv: readonly string[]; overlay: string[] }[] = [];
+  const runs: {
+    argv: readonly string[];
+    overlay: string[];
+    overlayText: Record<string, string>;
+  }[] = [];
   let exitCode = 0;
   const host = (
     overrides: Partial<WorkspaceHost> = {},
@@ -7872,9 +7886,13 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
     workspace: WorkspaceRef,
     request: Parameters<NonNullable<WorkspaceHost["runCheck"]>>[2],
   ) {
+    const decoder = new TextDecoder();
     runs.push({
       argv: request.argv,
       overlay: request.overlay.map((file) => file.path),
+      overlayText: Object.fromEntries(
+        request.overlay.map((file) => [file.path, decoder.decode(file.data)]),
+      ),
     });
     return {
       workspace,
@@ -7936,6 +7954,74 @@ test("host check ownership follows the check copy platform, not the workbench ho
     expect(runs).toHaveLength(checkPathPlatform === "linux" ? 1 : 0);
     await api.close();
   }
+});
+
+test("path-scoped host checks are skipped only when the patch touches none of their declared paths", async () => {
+  const { f, runs, host } = await hostCheckFixture(undefined, ["src/"]);
+  const api = await host();
+  f.diffFiles = [
+    { path: "docs/readme.md", status: "modified", patch: "-old\n+new\n" },
+  ];
+  const skipped = await runHostCheckTask(f, api, "task-docs", 0);
+  expect(skipped).toMatchObject({ state: "verified" });
+  expect(skipped.record).toMatchObject({ verdict: "passed", verified: true });
+  expect(skipped.record?.checks[0]).toMatchObject({
+    status: "skipped",
+  });
+  expect(skipped.record?.checks[0]?.exit_code).toBeUndefined();
+  expect(skipped.record?.checks[0]?.reason).toContain("not applicable");
+  expect(runs).toHaveLength(0);
+
+  f.diffFiles = [{ path: "src/sum.ts", status: "modified", patch: "-a\n+b\n" }];
+  const applicable = await runHostCheckTask(f, api, "task-src", 1);
+  expect(applicable).toMatchObject({ state: "verified" });
+  expect(applicable.record?.checks[0]).toMatchObject({
+    status: "passed",
+    exit_code: 0,
+  });
+  expect(runs).toHaveLength(1);
+  await api.close();
+});
+
+test("patch-context host checks receive trusted metadata and candidate spoofing fails before execution", async () => {
+  const { f, runs, host } = await hostCheckFixture(undefined, [], true);
+  const api = await host();
+  f.diffFiles = [{ path: "src/sum.ts", status: "modified", patch: "-a\n+b\n" }];
+  const view = await runHostCheckTask(f, api, "task-context", 0);
+  expect(view).toMatchObject({ state: "verified" });
+  expect(runs).toHaveLength(1);
+  const text = required(runs[0]).overlayText[HOST_CHECK_PATCH_CONTEXT_PATH];
+  if (!text) throw new Error("Missing patch-context overlay");
+  const metadata = JSON.parse(text) as {
+    schema_version: number;
+    check_id: string;
+    patch_sha256: string;
+    changed_paths: string[];
+  };
+  const patchSha256 = view.record?.patch_sha256;
+  if (!patchSha256) throw new Error("Missing verified patch digest");
+  expect(metadata).toEqual({
+    schema_version: 1,
+    check_id: "sum-test",
+    patch_sha256: patchSha256,
+    changed_paths: ["src/sum.ts"],
+  });
+
+  f.diffFiles = [
+    {
+      path: HOST_CHECK_PATCH_CONTEXT_PATH,
+      status: "modified",
+      patch: "+forged\n",
+    },
+  ];
+  const spoofed = await runHostCheckTask(f, api, "task-spoof", 1);
+  expect(spoofed).toMatchObject({ state: "failed" });
+  expect(spoofed.record?.checks[0]).toMatchObject({ status: "failed" });
+  expect(spoofed.record?.checks[0]?.reason).toContain(
+    "Candidate changed paths owned by host check",
+  );
+  expect(runs).toHaveLength(1);
+  await api.close();
 });
 
 test("combining verified candidates requires new approval and reruns their shared check exactly once", async () => {
@@ -8156,7 +8242,7 @@ test("a protected host check binds its verdict to the exact patch bytes; a faili
     status: "passed",
     exit_code: 0,
   });
-  expect(runs[0]).toEqual({
+  expect(runs[0]).toMatchObject({
     argv: ["bun", "test", "tests/sum.test.ts"],
     overlay: ["tests/sum.test.ts"],
   });
@@ -8456,6 +8542,8 @@ test("changed or removed host check definitions make completed verification stal
   await expectStale("Host check sum-test could not be resolved.");
   await writeFile(testFile, contents);
   await writeChecks([{ ...definition, argv: ["bun", "test", "--bail"] }]);
+  await expectStale("Host check sum-test changed since verification.");
+  await writeChecks([{ ...definition, applies_to_paths: ["src/"] }]);
   await expectStale("Host check sum-test changed since verification.");
   await writeChecks([]);
   await expectStale("Host check sum-test is no longer defined.");
