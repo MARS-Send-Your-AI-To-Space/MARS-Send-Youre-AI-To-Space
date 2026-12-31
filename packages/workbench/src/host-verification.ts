@@ -25,6 +25,7 @@ import type { WorkspaceHost } from "./host";
 import {
   checkAppliesToPaths,
   checkOwnsPath,
+  HOST_CHECK_PATCH_CONTEXT_PATH,
   type HostCheckDefinition,
   resolveHostCheck,
 } from "./host-checks";
@@ -512,7 +513,7 @@ async function runHostTestCheck(
   context: RequestContext,
   candidate: WorkspaceRef,
   check: HostTestCheck,
-  patch: { paths: string[] } | null,
+  patch: { sha256: string; paths: string[] } | null,
   taskId: string,
   captureTail: (
     log: Omit<VerificationCheckLogs["checks"][number], "check_index">,
@@ -564,6 +565,11 @@ async function runHostTestCheck(
       "inconclusive",
       "Cannot inspect candidate changes to test inputs",
     );
+  if (definition.patch_context && !patch)
+    return result(
+      "inconclusive",
+      `Cannot inspect candidate changes for patch-context host check ${check.check_id}`,
+    );
   const touched = (patch?.paths ?? []).filter((path) =>
     checkOwnsPath(definition, path, host.workspace.checkPathPlatform),
   );
@@ -599,13 +605,27 @@ async function runHostTestCheck(
     check.timeout_ms ?? definition.timeout_ms,
     definition.timeout_ms,
   );
+  const overlay = [...resolved.overlay];
+  if (definition.patch_context && patch) {
+    overlay.push({
+      path: HOST_CHECK_PATCH_CONTEXT_PATH,
+      data: new TextEncoder().encode(
+        JSON.stringify({
+          schema_version: 1,
+          check_id: check.check_id,
+          patch_sha256: patch.sha256,
+          changed_paths: [...patch.paths].sort(),
+        }),
+      ),
+    });
+  }
   const controller = new AbortController();
   try {
     signal?.throwIfAborted();
     const run = await withTimeout(
       host.workspace.runCheck(context, candidate, {
         argv: definition.argv,
-        overlay: resolved.overlay,
+        overlay,
         exclude: definition.exclude_paths,
         ...(resolved.readonlyMounts.length > 0
           ? { readonlyMounts: resolved.readonlyMounts }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   checkAppliesToPaths,
   checkOwnsPath,
+  HOST_CHECK_PATCH_CONTEXT_PATH,
   HostCheckDefinitionSchema,
   loadHostChecks,
   resolveHostCheck,
@@ -160,4 +161,68 @@ test("applies_to_paths are validated path patterns, affect the check digest, and
         applies_to_paths: [path],
       }).success,
     ).toBe(false);
+});
+
+test("patch_context is digest-bound, owns its reserved path, and rejects host-file overlaps", async () => {
+  const base = {
+    id: "context-test",
+    label: "Context test",
+    argv: ["true"],
+  };
+  const definition = HostCheckDefinitionSchema.parse({
+    ...base,
+    patch_context: true,
+  });
+  expect(checkOwnsPath(definition, HOST_CHECK_PATCH_CONTEXT_PATH)).toBe(true);
+  expect(
+    checkOwnsPath(
+      definition,
+      HOST_CHECK_PATCH_CONTEXT_PATH.toUpperCase(),
+      "win32",
+    ),
+  ).toBe(true);
+  expect(
+    checkOwnsPath(
+      definition,
+      HOST_CHECK_PATCH_CONTEXT_PATH.toUpperCase(),
+      "linux",
+    ),
+  ).toBe(false);
+  expect(
+    checkOwnsPath(
+      HostCheckDefinitionSchema.parse(base),
+      HOST_CHECK_PATCH_CONTEXT_PATH,
+    ),
+  ).toBe(false);
+
+  const plain = HostCheckDefinitionSchema.parse(base);
+  expect((await resolveHostCheck(definition)).sha256).not.toBe(
+    (await resolveHostCheck(plain)).sha256,
+  );
+  expect(
+    HostCheckDefinitionSchema.safeParse({ ...base, patch_context: false })
+      .success,
+  ).toBe(false);
+  expect(
+    HostCheckDefinitionSchema.safeParse({
+      ...base,
+      patch_context: true,
+      protected_files: [
+        { path: HOST_CHECK_PATCH_CONTEXT_PATH, source: "package.json" },
+      ],
+    }).success,
+  ).toBe(false);
+  expect(
+    HostCheckDefinitionSchema.safeParse({
+      ...base,
+      patch_context: true,
+      readonly_mounts: [
+        {
+          path: HOST_CHECK_PATCH_CONTEXT_PATH,
+          source: "deps",
+          sha256: "a".repeat(64),
+        },
+      ],
+    }).success,
+  ).toBe(false);
 });

@@ -38,6 +38,9 @@ const readonlyMountPath = relativePath.refine(
   { message: "Readonly mount paths must be safe container paths" },
 );
 
+/** Reserved workspace path carrying host-generated patch metadata when requested. */
+export const HOST_CHECK_PATCH_CONTEXT_PATH = ".mars-patch-context.json";
+
 const checkPathPattern = z
   .string()
   .min(1)
@@ -98,6 +101,12 @@ export const HostCheckDefinitionSchema = z
      * check applies to every patch.
      */
     applies_to_paths: z.array(checkPathPattern).max(64).default([]),
+    /**
+     * Write host-generated patch metadata to `.mars-patch-context.json` in
+     * the disposable check copy. The file is overlaid after candidate bytes,
+     * and candidate edits to that reserved path fail the check.
+     */
+    patch_context: z.literal(true).optional(),
     timeout_ms: z
       .number()
       .int()
@@ -105,7 +114,27 @@ export const HostCheckDefinitionSchema = z
       .max(REQUIRED_CHECK_MAX_TIMEOUT_MS)
       .default(REQUIRED_CHECK_DEFAULT_TIMEOUT_MS),
   })
-  .strict();
+  .strict()
+  .refine(
+    (check) =>
+      !check.patch_context ||
+      !check.protected_files.some(
+        (file) => file.path === HOST_CHECK_PATCH_CONTEXT_PATH,
+      ),
+    {
+      message: "protected_files cannot overlap the reserved patch-context path",
+    },
+  )
+  .refine(
+    (check) =>
+      !check.patch_context ||
+      !check.readonly_mounts.some(
+        (mount) => mount.path === HOST_CHECK_PATCH_CONTEXT_PATH,
+      ),
+    {
+      message: "readonly_mounts cannot overlap the reserved patch-context path",
+    },
+  );
 export type HostCheckDefinition = z.output<typeof HostCheckDefinitionSchema>;
 
 export const HostChecksFileSchema = z
@@ -264,6 +293,7 @@ export function hostCheckDigest(
         ? { applies_to_paths: definition.applies_to_paths }
         : {}),
       ...(definition.protect_test_inputs ? { protect_test_inputs: true } : {}),
+      ...(definition.patch_context ? { patch_context: true } : {}),
       timeout_ms: definition.timeout_ms,
       protected_files: overlay.map((file) => ({
         path: file.path,
@@ -323,6 +353,8 @@ export function checkOwnsPath(
 ): boolean {
   const key = workspacePathKey(path, platform);
   return (
+    (definition.patch_context &&
+      key === workspacePathKey(HOST_CHECK_PATCH_CONTEXT_PATH, platform)) ||
     (definition.protect_test_inputs && testInput(key)) ||
     definition.protected_files.some(
       (entry) => workspacePathKey(entry.path, platform) === key,
