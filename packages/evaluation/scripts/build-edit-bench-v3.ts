@@ -17,6 +17,7 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { hasPromptInjection } from "@mars/contracts";
 
 interface Source {
   slug: string;
@@ -501,6 +502,11 @@ async function main() {
       if (size > MAX_BYTES) continue;
       const text = await readFile(join(root, path), "utf8");
       if (text.split("\n").length < 60 || text.includes("\r")) continue;
+      // Benchmark trials read the file as untrusted tool output. Exclude the
+      // few ordinary source files that trip the runtime's high-confidence
+      // injection refusal so oracle validation measures editing rather than
+      // that separate security behavior.
+      if (hasPromptInjection(text)) continue;
       files.push({ path, text });
     }
     const used = new Set<string>();
