@@ -23,6 +23,7 @@ import { type DurableTaskStore, formatVerificationFeedback } from "@mars/tasks";
 import type { CheckRunRequest, CheckRunResult } from "@mars/workspaces";
 import type { WorkspaceHost } from "./host";
 import {
+  checkAppliesToPaths,
   checkOwnsPath,
   type HostCheckDefinition,
   resolveHostCheck,
@@ -380,7 +381,9 @@ export async function verifyCandidate(
       verdict,
       verified:
         verdict === "passed" &&
-        checks.every((check) => check.status === "passed"),
+        checks.every(
+          (check) => check.status === "passed" || check.status === "skipped",
+        ),
       checks,
       reasons,
       diagnostics,
@@ -569,6 +572,24 @@ async function runHostTestCheck(
       "failed",
       `Candidate changed paths owned by host check ${check.check_id}: ${touched.slice(0, 10).join(", ")}`,
     );
+  if (definition.applies_to_paths.length) {
+    if (!patch)
+      return result(
+        "inconclusive",
+        `Cannot inspect candidate changes for path-scoped host check ${check.check_id}`,
+      );
+    if (
+      !checkAppliesToPaths(
+        definition,
+        patch.paths,
+        host.workspace.checkPathPlatform,
+      )
+    )
+      return result(
+        "skipped",
+        `Host check ${check.check_id} is not applicable: the candidate changed none of its declared paths`,
+      );
+  }
   if (!host.workspace.runCheck)
     return result(
       "inconclusive",

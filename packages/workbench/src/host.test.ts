@@ -7825,7 +7825,10 @@ test("a child whose specialist routing fails records the fallback as task eviden
   await api.close();
 });
 
-async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
+async function hostCheckFixture(
+  hostScope?: RequestContext["scope"],
+  appliesToPaths: string[] = [],
+) {
   const f = await fixture(undefined, hostScope);
   const dir = await mkdtemp(join(tmpdir(), "mars-host-checks-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
@@ -7837,6 +7840,7 @@ async function hostCheckFixture(hostScope?: RequestContext["scope"]) {
     argv: ["bun", "test", "tests/sum.test.ts"],
     protected_files: [{ path: "tests/sum.test.ts", source: testFile }],
     exclude_paths: ["bunfig.toml"],
+    applies_to_paths: appliesToPaths,
   });
   const runs: { argv: readonly string[]; overlay: string[] }[] = [];
   let exitCode = 0;
@@ -7936,6 +7940,33 @@ test("host check ownership follows the check copy platform, not the workbench ho
     expect(runs).toHaveLength(checkPathPlatform === "linux" ? 1 : 0);
     await api.close();
   }
+});
+
+test("path-scoped host checks are skipped only when the patch touches none of their declared paths", async () => {
+  const { f, runs, host } = await hostCheckFixture(undefined, ["src/"]);
+  const api = await host();
+  f.diffFiles = [
+    { path: "docs/readme.md", status: "modified", patch: "-old\n+new\n" },
+  ];
+  const skipped = await runHostCheckTask(f, api, "task-docs", 0);
+  expect(skipped).toMatchObject({ state: "verified" });
+  expect(skipped.record).toMatchObject({ verdict: "passed", verified: true });
+  expect(skipped.record?.checks[0]).toMatchObject({
+    status: "skipped",
+  });
+  expect(skipped.record?.checks[0]?.exit_code).toBeUndefined();
+  expect(skipped.record?.checks[0]?.reason).toContain("not applicable");
+  expect(runs).toHaveLength(0);
+
+  f.diffFiles = [{ path: "src/sum.ts", status: "modified", patch: "-a\n+b\n" }];
+  const applicable = await runHostCheckTask(f, api, "task-src", 1);
+  expect(applicable).toMatchObject({ state: "verified" });
+  expect(applicable.record?.checks[0]).toMatchObject({
+    status: "passed",
+    exit_code: 0,
+  });
+  expect(runs).toHaveLength(1);
+  await api.close();
 });
 
 test("combining verified candidates requires new approval and reruns their shared check exactly once", async () => {

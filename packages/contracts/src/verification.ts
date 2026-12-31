@@ -100,6 +100,21 @@ export const VerificationVerdictSchema = z.enum([
 ]);
 export type VerificationVerdict = z.infer<typeof VerificationVerdictSchema>;
 
+/**
+ * Per-check outcome. `skipped` is distinct from `passed`: a path-scoped host
+ * check was not applicable to the candidate patch, but because applicability
+ * is part of the host-defined requirement it does not block verification.
+ */
+export const VerificationCheckStatusSchema = z.enum([
+  "passed",
+  "failed",
+  "inconclusive",
+  "skipped",
+]);
+export type VerificationCheckStatus = z.infer<
+  typeof VerificationCheckStatusSchema
+>;
+
 export const VerificationCandidateSchema = z
   .object({
     workspace_id: z.string().min(1).max(256),
@@ -120,7 +135,7 @@ export const VerificationCheckResultSchema = z
     output_sha256: sha256.optional(),
     expected_sha256: sha256,
     observed_sha256: sha256.nullable(),
-    status: VerificationVerdictSchema,
+    status: VerificationCheckStatusSchema,
     reason: z.string().max(1024).nullable(),
     duration_ms: z.number().int().nonnegative(),
   })
@@ -134,7 +149,8 @@ export const VERIFICATION_EVIDENCE_OPERATION = "verification.verdict";
 /**
  * The persisted verdict for one run against one candidate revision, appended
  * to the task's events as `tool.completed` by `@mars/workbench`. `verified`
- * is true only when every required check passed for exactly `candidate`.
+ * is true only when every required check passed—or was explicitly skipped as
+ * not applicable by a host-declared path scope—for exactly `candidate`.
  * `candidate` is null only when the host could not acquire the candidate
  * revision at all; such a record is always `inconclusive` and carries no
  * check results.
@@ -171,10 +187,12 @@ export const VerificationEvidenceRecordSchema = z
       (record.candidate !== null &&
         record.verdict === "passed" &&
         record.checks.length >= 1 &&
-        record.checks.every((check) => check.status === "passed")),
+        record.checks.every(
+          (check) => check.status === "passed" || check.status === "skipped",
+        )),
     {
       message:
-        "verified is exactly: a candidate, verdict passed and every required check passed",
+        "verified is exactly: a candidate, verdict passed and every required check passed or was not applicable",
     },
   )
   .refine(
@@ -188,7 +206,14 @@ export const VerificationEvidenceRecordSchema = z
   )
   .refine((record) => record.candidate === null || record.checks.length >= 1, {
     message: "A verdict on a candidate needs at least one check result",
-  });
+  })
+  .refine(
+    (record) =>
+      record.checks.every(
+        (check) => check.status !== "skipped" || check.kind === "host_test",
+      ),
+    { message: "Only host_test checks can be skipped as not applicable" },
+  );
 export type VerificationEvidenceRecord = z.infer<
   typeof VerificationEvidenceRecordSchema
 >;

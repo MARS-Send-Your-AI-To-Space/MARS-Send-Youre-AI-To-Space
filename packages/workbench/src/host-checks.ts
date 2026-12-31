@@ -38,6 +38,21 @@ const readonlyMountPath = relativePath.refine(
   { message: "Readonly mount paths must be safe container paths" },
 );
 
+const checkPathPattern = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    (path) =>
+      !path.includes("\\") &&
+      relativePath.safeParse(path.endsWith("/") ? path.slice(0, -1) : path)
+        .success,
+    {
+      message:
+        "Check path patterns are relative exact paths or directory prefixes ending in /",
+    },
+  );
+
 /**
  * A protected check the host operator defines. Clients and the model only
  * ever see `id`, `label` and `description`; the command and the protected
@@ -76,6 +91,13 @@ export const HostCheckDefinitionSchema = z
       .default([]),
     /** Removed from the candidate copy (exact paths, or directory prefixes ending in `/`). */
     exclude_paths: z.array(z.string().min(1).max(1024)).max(64).default([]),
+    /**
+     * Candidate paths this check verifies (exact paths, or directory prefixes
+     * ending in `/`). When present and the patch touches none of them, the
+     * check is recorded as not applicable instead of rerun. Absent means the
+     * check applies to every patch.
+     */
+    applies_to_paths: z.array(checkPathPattern).max(64).default([]),
     timeout_ms: z
       .number()
       .int()
@@ -238,6 +260,9 @@ export function hostCheckDigest(
       id: definition.id,
       argv: definition.argv,
       exclude_paths: definition.exclude_paths,
+      ...(definition.applies_to_paths.length > 0
+        ? { applies_to_paths: definition.applies_to_paths }
+        : {}),
       ...(definition.protect_test_inputs ? { protect_test_inputs: true } : {}),
       timeout_ms: definition.timeout_ms,
       protected_files: overlay.map((file) => ({
@@ -274,6 +299,20 @@ function testInput(path: string): boolean {
       file,
     )
   );
+}
+
+/** True when a path-scoped check applies to at least one changed path. */
+export function checkAppliesToPaths(
+  definition: HostCheckDefinition,
+  paths: readonly string[],
+  platform = process.platform,
+): boolean {
+  if (!definition.applies_to_paths.length) return true;
+  const matches = workspaceExclusionMatcher(
+    definition.applies_to_paths,
+    platform,
+  );
+  return paths.some(matches);
 }
 
 /** True when `path` is one the check owns: protected, readonly-mounted, or excluded from the copy. */

@@ -148,6 +148,28 @@ describe("verificationStateFor", () => {
         .success,
     ).toBe(false);
   });
+  test("a skipped host test can satisfy a path-scoped requirement without claiming it ran", () => {
+    const pass = record("r1", "passed", "2026-11-03T00:00:00Z");
+    const skipped = {
+      ...pass.checks[0],
+      kind: "host_test" as const,
+      path: "sum-test",
+      check_id: "sum-test",
+      status: "skipped" as const,
+      reason: "Not applicable to the candidate patch",
+    };
+    const verified = VerificationEvidenceRecordSchema.safeParse({
+      ...pass,
+      checks: [skipped],
+    });
+    expect(verified.success).toBe(true);
+    expect(
+      VerificationEvidenceRecordSchema.safeParse({
+        ...pass,
+        checks: [{ ...skipped, kind: "file_content" }],
+      }).success,
+    ).toBe(false);
+  });
   test("required checks are relative normalised paths with an expectation", () => {
     expect(
       RequiredCheckSchema.safeParse({

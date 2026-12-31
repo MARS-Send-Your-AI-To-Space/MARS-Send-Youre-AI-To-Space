@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkOwnsPath, loadHostChecks, resolveHostCheck } from "./host-checks";
+import {
+  checkAppliesToPaths,
+  checkOwnsPath,
+  HostCheckDefinitionSchema,
+  loadHostChecks,
+  resolveHostCheck,
+} from "./host-checks";
 
 let root: string;
 
@@ -108,4 +114,50 @@ test("loadHostChecks and resolveHostCheck resolve readonly_mounts, bind their di
       readonly_mounts: [{ path: "vendor", source: depsDir, sha256: digestA }],
     }),
   ).rejects.toThrow("overlaps a protected file");
+});
+
+test("applies_to_paths are validated path patterns, affect the check digest, and match exact files or directory prefixes", async () => {
+  const base = {
+    id: "scoped-test",
+    label: "Scoped test",
+    argv: ["true"],
+  };
+  const definition = HostCheckDefinitionSchema.parse({
+    ...base,
+    applies_to_paths: ["src/", "README.md"],
+  });
+  expect(checkAppliesToPaths(definition, ["src/feature.ts"])).toBe(true);
+  expect(checkAppliesToPaths(definition, ["README.md"])).toBe(true);
+  expect(checkAppliesToPaths(definition, ["srcfile.ts"])).toBe(false);
+  expect(checkAppliesToPaths(definition, ["docs/readme.md"])).toBe(false);
+  expect(
+    checkAppliesToPaths({ ...definition, applies_to_paths: [] }, [
+      "docs/readme.md",
+    ]),
+  ).toBe(true);
+  expect(checkAppliesToPaths(definition, ["SRC/feature.ts"], "win32")).toBe(
+    true,
+  );
+  expect(checkAppliesToPaths(definition, ["SRC/feature.ts"], "linux")).toBe(
+    false,
+  );
+
+  const unscoped = HostCheckDefinitionSchema.parse(base);
+  expect((await resolveHostCheck(definition)).sha256).not.toBe(
+    (await resolveHostCheck(unscoped)).sha256,
+  );
+  expect((await resolveHostCheck(unscoped)).sha256).toBe(
+    (
+      await resolveHostCheck(
+        HostCheckDefinitionSchema.parse({ ...base, applies_to_paths: [] }),
+      )
+    ).sha256,
+  );
+  for (const path of ["../src/", "/src/", "src//", ".", "src\\file.ts"])
+    expect(
+      HostCheckDefinitionSchema.safeParse({
+        ...base,
+        applies_to_paths: [path],
+      }).success,
+    ).toBe(false);
 });
