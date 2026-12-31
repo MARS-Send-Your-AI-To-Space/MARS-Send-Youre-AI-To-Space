@@ -8488,6 +8488,8 @@ test("changed or removed host check definitions make completed verification stal
   await writeFile(testFile, contents);
   await writeChecks([{ ...definition, argv: ["bun", "test", "--bail"] }]);
   await expectStale("Host check sum-test changed since verification.");
+  await writeChecks([{ ...definition, applies_to_paths: ["src/"] }]);
+  await expectStale("Host check sum-test changed since verification.");
   await writeChecks([]);
   await expectStale("Host check sum-test is no longer defined.");
   await rm(checksFile);
