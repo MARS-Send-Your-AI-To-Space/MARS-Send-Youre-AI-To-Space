@@ -8,6 +8,8 @@ const commands = {
   models: ["List, configure and test model providers", usage.MODELS_USAGE],
   serve: ["Start a local workbench", usage.SERVE_USAGE],
   base: ["Connect or host remote machine workers", usage.BASE_USAGE],
+  worker: ["Pair and run a Bases worker on this computer", usage.WORKER_USAGE],
+  bases: ["Host Bases or run a self-hosted relay", usage.BASES_USAGE],
   parallel: [
     "Compare model answers in isolated worktrees",
     usage.PARALLEL_USAGE,
@@ -32,6 +34,8 @@ const commandList = `Commands: ${Object.keys(commands).join(", ")}.`;
 
 const subcommands: Partial<Record<Command, string[]>> = {
   base: ["start", "hub"],
+  worker: ["start", "stop"],
+  bases: ["host", "relay"],
   models: ["list", "providers", "add-provider", "add", "discover", "test"],
   commands: ["list", "expand"],
   vault: ["export", "import", "status"],

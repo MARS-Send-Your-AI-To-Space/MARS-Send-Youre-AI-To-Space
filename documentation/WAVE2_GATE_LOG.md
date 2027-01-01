@@ -299,3 +299,31 @@ pairing, worker, execute and conformance suites pass, including wrong-pin, lost-
 stop-everything and no-secret checks, but two real local processes do not attach yet and
 no worker binary is built. G1–G2 remain blocked by G0. Wave 2 therefore does not close
 B1–B2; those carry into the start of Wave 3.
+
+## Addendum — Wave 3 BASES-1 (1 January 2027)
+
+This addendum does not rewrite the history above. BASES-1 now addresses the Wave 2
+carry-forward for Bases B1 and B2 and adds B3 relay/installer/Windows build work.
+Evidence: `packages/workbench/src/bases/{framing,transport,host-service,worker-runtime,process-runner,relay,session-hello,state-store}.ts`,
+`apps/cli/src/{worker,bases,worker-entry}.ts`, `scripts/{build-worker.sh,install-worker.sh,verify-worker-artifact.ts,worker-artifacts.ts}`,
+and tests `framing.test.ts` (12), `transport.test.ts` (8), `process-runner.test.ts` (7),
+`relay.test.ts` (8), `attach.e2e.test.ts` (13, including all 12 required assertions),
+`scripts/worker-artifacts.test.ts` (7), plus the unchanged offline Bases suites (156
+pass, 1 skip, 0 fail in `bun test packages/workbench/src/bases`). Audit follow-ups added
+regression coverage for elevated `full` policy refused on resume, `job_cancel` during
+an open local-consent prompt, and oversized >256 KiB file refusal. Two real local
+processes now attach over pinned TLS 1.3 on loopback: the spawned `mars worker start`
+CLI process pairs with `HostBaseService` (run in the test process), burns the join key,
+shows the same safety phrase, asks for folder consent and requests, enforces policy,
+runs approved commands through the bounded process runner, stops everything, revokes
+and reconnects with a fresh session. Worker builds compile for Linux x64/arm64, macOS
+x64/arm64 and Windows x64 with signed manifest checksums; no binaries are committed.
+
+Remaining limits: host/worker runtime attach directly with pinned TLS (the relay
+library/CLI is tested end to end on loopback, but the CLI/join-line switch to relay is
+not wired); macOS and Windows binaries were compiled and verified but not run on those
+OSes; no production signing keys, macOS notarization, Windows Authenticode, hosted relay
+service, B4 picker, B5 Docker sandbox, SSH attach or Colab. B1 and B2 are met with notes
+on Linux; B3 is **partial** (relay library/CLI tested, host/worker runtime/join-line
+wiring not done; Windows build target is build-only) as described in
+[WAVE3_GATE_LOG.md](WAVE3_GATE_LOG.md).

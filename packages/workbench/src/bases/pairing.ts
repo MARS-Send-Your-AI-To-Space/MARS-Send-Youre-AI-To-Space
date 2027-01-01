@@ -1211,6 +1211,202 @@ export function pairWithHost(options: PairWithHostOptions): PairingResult {
 }
 
 // ---------------------------------------------------------------------------
+// Small exported crypto helpers reused by session hello and the relay
+// ---------------------------------------------------------------------------
+
+/** X25519 shared secret (32 bytes) from a private key and peer public key (SPKI base64url). */
+export function x25519SharedSecret(
+  privateKey: string,
+  peerPublicKey: string,
+): Buffer {
+  try {
+    return agreementSecret(privateKey, peerPublicKey);
+  } catch {
+    throw new BasePairingError("invalid_key");
+  }
+}
+
+/** Sign UTF-8 text with an Ed25519 identity private key (PKCS8 base64url). */
+export function signWithIdentity(privateKey: string, message: string): string {
+  const signature = sign(
+    null,
+    Buffer.from(message, "utf8"),
+    ed25519PrivateKey(privateKey),
+  );
+  return signature.toString("base64url");
+}
+
+/** Verify an Ed25519 identity signature over UTF-8 text. False on any failure. */
+export function verifyWithIdentity(
+  publicKey: string,
+  message: string,
+  signature: string,
+): boolean {
+  if (
+    typeof signature !== "string" ||
+    !/^[A-Za-z0-9_-]{16,256}$/.test(signature)
+  )
+    return false;
+  try {
+    return verify(
+      null,
+      Buffer.from(message, "utf8"),
+      ed25519PublicKey(publicKey),
+      Buffer.from(signature, "base64url"),
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface VerifyPairAcceptOptions {
+  parsed: ParsedJoinLine;
+  request: {
+    worker_public_key: string;
+    worker_agreement_public_key: string;
+  };
+  /** Ephemeral X25519 private key used in the pair request (PKCS8 base64url). */
+  workerAgreementPrivateKey: string;
+  accept: {
+    proto?: unknown;
+    base_id?: unknown;
+    session_id?: unknown;
+    base_name?: unknown;
+    host_public_key?: unknown;
+    host_agreement_public_key?: unknown;
+    safety_phrase?: unknown;
+    signature?: unknown;
+  };
+  /** Host public key from the pin-verified TLS certificate. */
+  hostPublicKey: string;
+  /** Stored host public key from an earlier pairing, when present. */
+  expectedHostPublicKey?: string;
+}
+
+export type VerifyPairAcceptResult =
+  | {
+      ok: true;
+      base_id: string;
+      session_id: string;
+      base_name: string;
+      safety_phrase: string;
+      session_key: string;
+      host_public_key: string;
+      host_agreement_public_key: string;
+    }
+  | { ok: false; error: PairingErrorCode; message: string };
+
+/**
+ * Worker side of pairing after the host's `pair_accept` arrives over the
+ * pinned TLS 1.3 channel: verify the pinned host key, the transcript
+ * signature and the derived safety phrase, then derive the session key.
+ */
+export function verifyPairAccept(
+  options: VerifyPairAcceptOptions,
+): VerifyPairAcceptResult {
+  const deny = (error: PairingErrorCode): VerifyPairAcceptResult => ({
+    ok: false,
+    error,
+    message: PAIRING_ERROR_MESSAGES[error],
+  });
+  if (!verifyHostPin(options.hostPublicKey, options.parsed.pin)) {
+    return deny("host_pin_mismatch");
+  }
+  if (
+    options.expectedHostPublicKey !== undefined &&
+    options.expectedHostPublicKey !== options.hostPublicKey
+  ) {
+    return deny("host_key_changed");
+  }
+  const raw = options.accept;
+  if (!raw || typeof raw !== "object") return deny("invalid_request");
+  if (raw.proto !== "mars-base/1") return deny("invalid_request");
+  const {
+    base_id,
+    session_id,
+    base_name,
+    host_public_key,
+    host_agreement_public_key,
+    safety_phrase,
+    signature,
+  } = raw;
+  if (
+    typeof base_id !== "string" ||
+    !BASE_ID_RE.test(base_id) ||
+    typeof session_id !== "string" ||
+    session_id.length < 8 ||
+    session_id.length > 128 ||
+    typeof base_name !== "string" ||
+    !BASE_NAME_RE.test(base_name) ||
+    typeof host_public_key !== "string" ||
+    typeof host_agreement_public_key !== "string" ||
+    typeof safety_phrase !== "string" ||
+    typeof signature !== "string"
+  ) {
+    return deny("invalid_request");
+  }
+  if (host_public_key !== options.hostPublicKey) return deny("bad_signature");
+  let signatureOk = false;
+  try {
+    const transcript = pairingTranscript({
+      base_id,
+      session_id,
+      base_name,
+      join_key_sha256: hashJoinKey(options.parsed.key),
+      host_public_key,
+      host_agreement_public_key,
+      worker_public_key: options.request.worker_public_key,
+      worker_agreement_public_key: options.request.worker_agreement_public_key,
+      safety_phrase,
+    });
+    signatureOk = verify(
+      null,
+      Buffer.from(transcript, "utf8"),
+      ed25519PublicKey(host_public_key),
+      Buffer.from(signature, "base64url"),
+    );
+  } catch {
+    signatureOk = false;
+  }
+  if (!signatureOk) return deny("bad_signature");
+
+  let localPhrase: string;
+  let sessionKey: string;
+  try {
+    const shared = agreementSecret(
+      options.workerAgreementPrivateKey,
+      host_agreement_public_key,
+    );
+    localPhrase = deriveSafetyPhrase({
+      joinKey: options.parsed.key,
+      workerAgreementPublicKey: options.request.worker_agreement_public_key,
+      hostAgreementPublicKey: host_agreement_public_key,
+      baseName: base_name,
+    });
+    sessionKey = deriveSessionKey({
+      sharedSecret: shared,
+      sessionId: session_id,
+      baseId: base_id,
+    });
+  } catch (error) {
+    return deny(error instanceof BasePairingError ? error.code : "invalid_key");
+  }
+  if (!confirmSafetyPhrase(localPhrase, safety_phrase)) {
+    return deny("safety_phrase_mismatch");
+  }
+  return {
+    ok: true,
+    base_id,
+    session_id,
+    base_name,
+    safety_phrase,
+    session_key: sessionKey,
+    host_public_key,
+    host_agreement_public_key,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Folder consent, policy, revoke
 // ---------------------------------------------------------------------------
 
@@ -1234,16 +1430,30 @@ function normalizeBasicPath(path: string): string {
   }
   let norm = posix.normalize(path);
   if (norm.length > 1 && norm.endsWith("/")) norm = norm.slice(0, -1);
-  if (norm === "/") throw new BasePairingError("invalid_folder");
   return norm;
 }
 
-function assertGrantablePath(path: string): string {
+export interface GrantFolderOptions {
+  /**
+   * Allow the home directory or `/` only after the worker terminal asked the
+   * person to type the exact full path. Callers must never set this by default.
+   */
+  allowSensitive?: boolean;
+}
+
+function assertGrantablePath(
+  path: string,
+  options: GrantFolderOptions = {},
+): string {
   const norm = normalizeBasicPath(path);
   const home = posix.normalize(homedir());
-  // Never grant the home directory, the whole disk, or an ancestor of home.
-  if (norm === home || home.startsWith(`${norm}/`)) {
-    throw new BasePairingError("invalid_folder");
+  const sensitive =
+    norm === "/" || norm === home || home.startsWith(`${norm}/`);
+  if (sensitive) {
+    const typed =
+      options.allowSensitive === true && (norm === "/" || norm === home);
+    if (!typed) throw new BasePairingError("invalid_folder");
+    return norm;
   }
   const segments = norm.split("/").filter(Boolean);
   for (const segment of segments) {
@@ -1270,11 +1480,12 @@ export function grantFolder(
   path: string,
   mode: "ro" | "rw",
   nowIso: string,
+  options: GrantFolderOptions = {},
 ): PairedBaseRecord {
   assertActive(record);
   if (mode !== "ro" && mode !== "rw")
     throw new BasePairingError("invalid_folder");
-  const norm = assertGrantablePath(path);
+  const norm = assertGrantablePath(path, options);
   if (record.folders.some((folder) => folder.path === norm)) {
     throw new BasePairingError("invalid_folder");
   }

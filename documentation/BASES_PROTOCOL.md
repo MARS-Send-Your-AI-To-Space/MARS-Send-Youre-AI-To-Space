@@ -220,6 +220,26 @@ Secret values are zeroized after use. Error text names a field, never its value.
 - Unknown `type` is a protocol error. Unknown extra fields are ignored. Enums with an
   unknown value fail closed.
 
+**Wave 3 BASES-1 wire resolution.** Control frames use canonical CBOR (shortest
+integers, definite lengths only, sorted map keys, no floats or tags, max nesting 16,
+max map items 8192, max array items 65536, max text/byte string 1 MiB); duplicate keys,
+trailing bytes, non-canonical encodings and unknown enum values fail closed. Before the
+session key is installed, a frame is 4-byte big-endian length + canonical CBOR
+`ControlFrame` (plain). After pairing, control frames are sealed CBOR envelopes
+`{k: "c", v: 1, sid, seq, type, n, c}` where `n` is a fresh 16-byte nonce, `c` is
+AES-256-GCM ciphertext+tag over the canonical CBOR `ControlFrame`, and associated data
+is the canonical CBOR array `["control", sid, seq, type]`. Chunk frames use the sealed
+envelope `{k: "f", v: 1, sid, seq, req_id, offset, sha256, final, n, c}`: `c` encrypts
+the raw chunk bytes with AES-256-GCM under a fresh 16-byte nonce, associated data is
+the canonical CBOR array `["chunk", sid, seq, req_id, offset, sha256, final]`, `sha256`
+is the SHA-256 of the raw chunk bytes, and `final` marks the last chunk. Chunk data is
+at most 256 KiB and a chunk frame at most 320 KiB (`MAX_CHUNK_FRAME_BYTES`). Sequence
+numbers start at 0 for each side per session, strictly increase, and old `session_id` or
+replayed/lower `seq` frames are dropped. Transport caps are 32 in-flight requests per
+Base, 1 GiB per file and 4 GiB per session transferred. The worker file API itself is
+stricter: `BaseWorkspace` caps each text file read/write at 256 KiB (see section 6 and
+section 12 resolution).
+
 ### 4.3 Relay (B3)
 
 For Bases outside the local network, a small MARS relay forwards bytes between host and
@@ -237,6 +257,33 @@ stays supported without the relay.
   host makes the next ticket and the live channel fail at once.
 - The join line carries the relay address in place of `--host` in B3. The pin check and
   the one-time join key are unchanged.
+
+**Wave 3 BASES-1 implementation detail.** The relay is implemented as a library
+(`RelayServer`, `RelayPeer`, `RelayTicketIssuer`, `createRelayTicket` /
+`verifyRelayTicket`, `RelayTunnel`) plus the `mars bases relay` process. Host and worker
+peers dial TLS 1.3 to the relay; relay control messages are 4-byte big-endian length +
+canonical CBOR maps (max 1,500,000 bytes), with no plaintext, plus 1024-byte end-to-end
+hello frames (4-byte length + JSON public `HelloFields`, public keys only) exchanged
+inside the channel. A ticket is a CBOR map
+`{v: 1, base_id, channel_id, exp, host_public_key, signature}` (no `iat`; `exp` is Unix
+epoch milliseconds; `channel_id` is 32 random hex chars). The Ed25519 signature covers
+the JSON transcript `[1,"mars-relay-ticket-v1",base_id,channel_id,exp,host_public_key]`;
+default TTL is 60 s (max 10 min). The relay verifies signature, allowed host key and
+expiry on both peer joins and refuses forged, tampered, expired or wrong-host tickets.
+After pairing, data flows in padded AES-256-GCM buckets of exactly 1 KiB, 16 KiB,
+256 KiB or 1 MiB (fresh 96-bit nonce per frame; per-channel key derived via X25519
+HelloFields plus HKDF; fixed bucket sizes hide payload length inside the bucket). The
+relay logs only `{at, event, channel_id?, role?, size_bucket?}` where `at` is rounded to
+a 5 s coarse bucket and `event` is one of `open|paired|data|close|reject|revoke`; it
+never sees payload bytes, keys, paths, commands or file names. Host revocation calls the
+relay/issuer revocation path synchronously, closes the live channel at once and makes
+all future tickets fail. The relay process persists its TLS identity under `--state`
+(default `~/.mars/relay`) with a `0700` directory and `0600` file when `--state` is
+given (in-memory identity when omitted); `--host-key` supplies the host public keys
+that the relay accepts (at least one is required). **Current limit:** `HostBaseService`
+and `WorkerRuntime` still attach directly with pinned TLS; `RelayPeer` is the working
+host/worker relay transport and is tested end to end on loopback, but the CLI/join-line
+switch to relay addressing is not wired (see WAVE3_GATE_LOG.md, B3 partial).
 
 ### 4.4 Heartbeat, reconnect, replay protection
 
@@ -279,10 +326,16 @@ Every Execute action asks first. The approval card shows:
 - `timeout_secs` (default 120, max 3600) and output cap (default 1 MiB stdout+stderr),
 - Base name and policy in force.
 
-Approval tokens are single-use, random 128-bit values bound to
-`(session_id, request_hash)`, where `request_hash = SHA-256(canonical(argv, cwd, env_diff, timeout_secs, stdin_sha256))`.
-The worker recomputes the hash and burns the token before spawn. A token reused, expired
-(5 min), or valid for a different request is refused with `exec_denied`.
+Approval tokens are single-use, random 256-bit values (`32` random bytes, base64url)
+bound to `(session_id, request_hash)`, where `request_hash = SHA-256(canonical JSON of
+{session_id, request_id, argv, command, cwd, env_diff, timeout_secs, output_cap, purpose, stdin_sha256})`
+with undefined optional fields omitted. The worker recomputes the hash and burns the
+token before spawn. A token reused, expired (5 min), or valid for a different request is
+refused with `exec_denied` (`approval_already_used` on reuse). `timeout_secs` defaults to
+120 and is capped at 3600; output cap defaults to 1 MiB stdout+stderr. `Optional "Ask on
+this computer"` is opt-in with `ask_local` / `MARS_WORKER_ASK_LOCAL=1`; the terminal
+prompt only accepts explicit `y`/`yes`, and no answer, EOF or non-interactive stdin
+denies.
 
 Limits enforced by the worker: wall time, output size (truncate with a clear marker), CPU and memory where the OS allows, no new interactive login, bounded stdin. The desktop has one button: **Stop everything on this Base**. Local `Ctrl+C` works always.
 
@@ -338,7 +391,50 @@ request. `W→H` is worker to host; `H→W` is host to worker.
 | `error` | both | `req_id?, code, message` | `message` never contains secrets or paths outside grants |
 
 `fs_list`, `fs_read` and `fs_write` are capped: at most 32 in-flight requests per Base,
-1 MiB per control frame, 1 GiB per file, 4 GiB per session transferred.
+1 MiB per control frame, 1 GiB per file, 4 GiB per session transferred at the transport
+layer.
+
+**File size resolution.** `BaseWorkspace` reads and diffs whole text files in memory
+and caps each file read/write at 256 KiB (`MAX_FILE_BYTES`). `worker-runtime.ts` and
+`host-service.ts` enforce that cap and refuse larger files with the fixed message
+"The file is larger than the 256 KiB limit." The framing layer still enforces the 1 GiB
+per-file / 4 GiB per-session transport caps and 256 KiB chunks. This is stricter than
+the original 1 GiB per-file target; raising it requires a streaming `BaseWorkspace`
+and is recorded in section 12.
+
+**Wave 3 BASES-1 frame corrections.** Actual frames add `policy_ack` (W→H:
+`base_id, policy, ok`), `fs_diff` (H→W: `req_id, grant_id, rel_path, depth`),
+`fs_tree` (H→W: `req_id, grant_id`), `fs_snapshot` / `fs_restore` (H→W: `req_id,
+snapshot_id?`), `exec_pending` (W→H: `req_id`), and `stop_all` (H→W, cancels all
+requests and jobs; worker closes the channel and exits). `pair_accept` carries
+`client_cert`, `client_key` and expiry inside the pin-verified TLS 1.3 pairing channel
+(the key is never logged or written to records; the worker stores it under
+`MARS_WORKER_HOME/keys` with `0700`/`0600`); `pair_request` includes `base_name` and
+`cwd`. `fs_result` carries `ok` plus whichever of `entries`, `data`/`sha256`/`size`,
+`sha256`/`tree_hash`/`changed`/`bytes`, `files`, `tree_hash`, `snapshot_id` apply, or
+`error` (one fixed code from `WORKER_ERRORS`). `exec_request` carries `grant_id`,
+`request_id`, `argv`, `cwd`, `env_diff`, `timeout_secs`, `output_cap`, `purpose` and
+`stdin_sha256`; only an empty stdin (`sha256` of zero bytes) is accepted, with a 64 KiB
+runner stdin bound. `exec_output` includes `stream`, `seq`, base64 `data` split into
+bounded chunks, and on the final frame `done`, `exit_code`, `cancelled`, `timed_out` and
+`duration_ms`. `exec_denied` includes `reason` and optional plain `detail`;
+`heartbeat` includes `ts` and role; `error` uses fixed code/message strings and never
+paths outside grants or secrets. The file diff/tree/snapshot endpoints stay available
+through `HostBaseService` and map to `BaseWorkspace`; `fs_write` `expected_sha256` is
+the hash of the file being replaced (checked by `BaseWorkspace.write` against the
+current file), not the hash of the incoming bytes; the chunk `sha256` fields verify the
+incoming stream, and a mismatch fails the request without changing anything.
+
+**Transport resolution.** `MARS-CERT` fetches the host's self-signed X.509 certificate
+(Ed25519 SPKI containing the long-lived host identity key); `MARS-PAIR` is TLS 1.3
+server-authenticated and pin-verified; `MARS-SESSION` is mutual TLS 1.3 with the
+per-Base client certificate. Client certificates are signed by the host identity key and
+checked at the host TLS handshake boundary; a revoked or unknown client certificate is
+closed before any session frame is accepted, while the client may observe
+`secureConnect` followed by close/error (the worker treats the closed channel as
+offline and does not send requests). Heartbeats run every 5 s each way; three missed
+heartbeats mark the Base offline. Reconnect performs a fresh TLS handshake, a new
+`session_id`, sequence counters reset to 0, and pending work is never auto-retried.
 
 ---
 
@@ -473,7 +569,7 @@ API; no reverse-engineered endpoints, account sharing or pooling.
 
 ---
 
-## 12. Implementation status (1 January 2027, Wave 2)
+## 12. Implementation status (1 January 2027, Wave 3 BASES-1)
 
 > **Join key correction.** The join key row in §2 was corrected to 8 groups of 4 base32
 > chars = 32 chars = 160 bits. The earlier 5-group example carried only 100 bits and did
@@ -482,14 +578,94 @@ API; no reverse-engineered endpoints, account sharing or pooling.
 
 | Part | Code | Tests | Status |
 | --- | --- | --- | --- |
-| Join key, pin, pairing, safety phrase, session seal, folder consent, revoke, audit scrub | `packages/workbench/src/bases/pairing.ts`, `types.ts`, `wordlist.ts` | `pairing.test.ts` (35) | In-process only |
-| Worker file access, confinement, secret deny-list, hash tree, diff, snapshot/restore, audit | `packages/workbench/src/bases/workspace.ts` | `workspace.test.ts` (29) | In-process only |
-| Execute approvals, limits, local consent, pause/stop, reconnect, startOnce | `packages/workbench/src/bases/execute.ts` | `execute.test.ts` (28) | In-process, injected runner |
-| Shared conformance story | — | `conformance.test.ts` (12) | In-process, no sockets |
+| Canonical CBOR codec, sealed control/chunk framing, sequence replay protection, caps | `packages/workbench/src/bases/framing.ts` | `framing.test.ts` (12) | Implemented |
+| Pinned TLS 1.3 transport, self-signed Ed25519 X.509 host cert, client certs, preambles, revocation at handshake | `packages/workbench/src/bases/transport.ts` | `transport.test.ts` (8) | Implemented |
+| Join key, pin, safety phrase, session seal, folder consent, revoke, audit scrub | `packages/workbench/src/bases/pairing.ts`, `types.ts`, `wordlist.ts` | `pairing.test.ts` + existing suites | Implemented |
+| Worker file access, confinement, secret deny-list, hash tree, diff, snapshot/restore, audit | `packages/workbench/src/bases/workspace.ts` | `workspace.test.ts` | Reused unchanged (offline module) |
+| Execute approvals, limits, local consent, pause/stop, reconnect, startOnce | `packages/workbench/src/bases/execute.ts` | `execute.test.ts`, `conformance.test.ts` (12 tests) | Reused with real runner |
+| Real process runner (argv, cwd, env masking, wall time, output cap, stdin bound, process group kill) | `packages/workbench/src/bases/process-runner.ts` | `process-runner.test.ts` (7) | Implemented |
+| Host Base service (TLS listener, pairing, fs, exec, approvals, revoke, Stop everything, state/audit) | `packages/workbench/src/bases/host-service.ts` | `host-service` paths in `attach.e2e.test.ts` | Implemented |
+| Worker runtime (pin check, pairing, prompts, mTLS, heartbeat, fs/exec, local consent, audit, stop) | `packages/workbench/src/bases/worker-runtime.ts` | `attach.e2e.test.ts` | Implemented |
+| Session hello transcript binding (`mars-base-hello-v1`) | `packages/workbench/src/bases/session-hello.ts` | `session-hello.test.ts` | Implemented |
+| Encrypted/persistent state (0700/0600, atomic writes, symlink refusal) | `packages/workbench/src/bases/state-store.ts` | `state-store.test.ts` | Implemented |
+| Self-hosted relay, host-signed tickets, X25519 E2E tunnel, padded size buckets, coarse logs, revocation | `packages/workbench/src/bases/relay.ts` | `relay.test.ts` (8) | Implemented library + `mars bases relay`; direct CLI/join-line relay switch not wired |
+| Worker CLI (`worker start`, `worker stop`), host/relay CLI | `apps/cli/src/worker.ts`, `apps/cli/src/bases.ts`, `apps/cli/src/worker-entry.ts`, `usage.ts`, `cli-help.ts`, `main.ts` | `cli-help.test.ts`, `cli.test.ts` (31), `attach.e2e.test.ts` | Implemented |
+| Worker build, checksum manifest, Ed25519 manifest signing/verification, installer | `scripts/worker-artifacts.ts`, `scripts/build-worker.sh`, `scripts/verify-worker-artifact.ts`, `scripts/install-worker.sh` | `scripts/worker-artifacts.test.ts` (7) | Implemented; no production keys |
+| Two-process attach over pinned TLS 1.3 on loopback | — | `packages/workbench/src/bases/attach.e2e.test.ts` (13 tests, 12 required assertions + reconnect) | Passing on Linux |
 
-Built in Wave 2: the pairing, worker and execute modules and the conformance suite,
-including live revocation (a revoked record stops an open workspace and session on the
-next call and logs the denial). **Not built:** the direct two-process attach (pinned TLS
-transport and worker CLI/daemon), the macOS and Linux worker builds, the relay, and
-anything in B3–B5. B1 and B2 stay partial in
-[WAVE2_GATE_LOG.md](WAVE2_GATE_LOG.md).
+Built in Wave 3 BASES-1: real two-process direct attach on loopback (`mars worker start`
+against `HostBaseService`), pinned TLS 1.3, mutual TLS, approval tokens, real bounded
+command runner, local consent and Ask on this computer, Stop everything and local
+stop/SIGINT, reconnect with fresh sessions, worker build/install/verify scripts for
+Linux, macOS and Windows targets, and the relay library/CLI with E2E encryption.
+**Not built or not wired:** direct CLI/join-line relay switching (host/worker runtime use
+pinned TLS directly; `RelayPeer` is the tested relay endpoint library, so B3 is
+**partial**), production signing keys, macOS notarization, Windows Authenticode signing,
+real macOS/Windows runtime verification (Windows path validation/folder grants are
+POSIX-only; see resolutions), B4 "Run on" picker, B5 Docker sandbox, SSH attach, Colab,
+hosted relay service. See [WAVE3_GATE_LOG.md](WAVE3_GATE_LOG.md) for honest gate labels
+and [WAVE2_GATE_LOG.md](WAVE2_GATE_LOG.md) for the historical addendum.
+
+**CLI commands.**
+
+- `mars worker start <join-line> [--name NAME] [--cwd DIR]`
+- `mars worker stop`
+- `mars bases host [--host 127.0.0.1] [--port 7443] [--state DIR] [--policy read_only|read_write|full] [--advertise HOST]`
+- `mars bases relay [--host 127.0.0.1] [--port 7443] [--state DIR] [--host-key KEY_FILE]`
+
+`worker start` uses `MARS_WORKER_HOME` (default `~/.mars/worker`); worker state and host
+state directories use `0700` folders, `0600` files, atomic writes and symlink refusal.
+A worker refuses `full` policy when running as root/Administrator. `worker stop` never
+contacts the host; it signals the local worker, which cancels pending jobs/approvals,
+closes the channel and writes an audit entry. Node/Bun built-ins and existing `zod` only;
+no new runtime dependencies.
+
+**Protocol resolutions recorded in Wave 3 BASES-1.**
+
+- **Execute bounds:** default timeout 120 s, maximum 3600 s; output cap default 1 MiB
+  stdout+stderr; bounded stdin (64 KiB runner cap; the current wire accepts only an
+  empty stdin hash). `execute.ts`, `process-runner.ts`, tests and this doc agree.
+- **Approval token/hash:** 256-bit single-use token; request hash covers session id,
+  request id, command/argv, cwd, env diff, timeout, output cap, purpose and stdin hash
+  (section 5.2). Reuse returns `approval_already_used`.
+- **Elevated full policy:** refused at pairing, on resuming an existing `full` config,
+  before every session, on `set_policy` and before executing any command when the worker
+  runs as root/Administrator. `attach.e2e.test.ts` tests both fresh pairing and resume.
+- **Cancellation during local consent:** `job_cancel` aborts and removes an open local
+  "Ask on this computer" prompt; a later `y` cannot spawn the command
+  (`attach.e2e.test.ts` test 6).
+- **File size:** 256 KiB per-file cap in the reused `BaseWorkspace` file API vs 1 GiB
+  transport framing cap (section 6); fixed error message for oversized files.
+- **Revoked while offline:** online revoke closes the live channel immediately and the
+  old client certificate is rejected at the next TLS handshake. A worker that was
+  offline when revoked cannot distinguish a rejected client certificate from a network
+  drop at the TLS close (no application-level rejection reason), so it keeps retrying;
+  the host never accepts it. Re-pair with a new join line after clearing worker state.
+- **Windows runtime path:** the single-file Windows worker artifact builds and verifies,
+  but worker path validation and folder consent require POSIX absolute paths (`/...`)
+  on every platform (`pairing.ts`, `framing.ts`); Windows drive/UNC paths are refused,
+  and Windows runtime behavior is untested. Treat the Windows target as build/verify
+  only for now.
+- **Relay scope:** relay library/CLI, host-signed tickets, X25519/AES-GCM tunnel,
+  padded buckets, coarse logs and revocation are implemented and tested on loopback.
+  Host/worker runtime and join lines do not switch to relay transport yet; B3 stays
+  partial until they do.
+
+**Worker build and install (operator steps).** Build (never commit binaries or keys):
+`MARS_WORKER_SIGNING_KEY_FILE=<operator Ed25519 PKCS8 PEM> bash scripts/build-worker.sh`
+(default targets Linux x64/arm64, macOS x64/arm64, Windows x64; outputs under
+git-ignored `dist/worker/`, prints SHA-256 checksums, writes `manifest.json` and
+`manifest.json.sig`). Strict install path (download, verify, then run): download
+`manifest.json`, `manifest.json.sig` and the target artifact over `https://`; set
+`MARS_WORKER_PUBLIC_KEY=<operator Ed25519 SPKI PEM, base64url or @file>`; run
+`scripts/install-worker.sh --manifest https://<host>/manifest.json --signature
+https://<host>/manifest.json.sig --artifact https://<host>/<artifact> --install-dir
+<dir> --target bun-linux-x64`. The installer rejects non-TLS URLs, verifies the
+Ed25519 signature over the exact manifest bytes, then verifies artifact SHA-256 and
+size, and only then copies the bytes into the install directory; it never executes the
+artifact. The equivalent direct check is `bun scripts/verify-worker-artifact.ts verify
+--manifest <file> --signature <file> --artifact <file> --public-key <key> [--target
+<target>]` (exit 0 before running). One-line use after install:
+`<install-dir>/mars-worker start <join-line>` (or `mars worker start <join-line>`).
+Production signing keys, final download domain, macOS notarization and Windows
+Authenticode signing are operator steps and are not included or claimed here.

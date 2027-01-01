@@ -248,3 +248,22 @@ export const SERVE_USAGE = [
   "--omniroute adds a self-hosted OmniRoute gateway as the `omniroute` provider target (attach to a running instance; --omniroute-start spawns the pinned omniroute CLI on 127.0.0.1). Only free, non-excluded catalog models route; MARS keeps policy and sends its paid-consent state. OMNIROUTE_API_KEY (OmniRoute's own key) is read by name; upstream credentials stay in OmniRoute. Live OmniRoute use is unverified.",
   VLLM_SERVE_HELP,
 ].join("\n");
+
+export const WORKER_USAGE = [
+  "Usage: mars worker start <join-line> [--name NAME] [--cwd DIR]",
+  "       mars worker stop",
+  "  start  Pair with a desktop over pinned TLS 1.3, ask locally for safety phrase and folder consent,",
+  "         then keep an outbound mutual-TLS session. stdin answers each prompt with one line; only y/yes confirms.",
+  "  stop   Stop the local worker without contacting the desktop (also Ctrl-C / SIGTERM).",
+  "  Worker state lives under MARS_WORKER_HOME (default ~/.mars/worker) with 0700 folders and 0600 files.",
+  "  The worker opens no inbound port. Commands run with no OS isolation unless an OS sandbox wraps them.",
+].join("\n");
+
+export const BASES_USAGE = [
+  "Usage: mars bases host [--host 127.0.0.1] [--port 7443] [--state DIR] [--policy read_only|read_write|full]",
+  "       mars bases relay [--host 127.0.0.1] [--port 7443] [--state DIR] --host-key KEY...",
+  "  host   Start the host Bases listener, print one-time join line and pin, and wait for a worker.",
+  "         Pairing asks on stdin to confirm the safety phrase shown at the Base. --state defaults to ~/.mars/host.",
+  "  relay  Start a self-hosted TLS relay that forwards end-to-end encrypted frames using host-signed tickets.",
+  "         It sees routing ids, coarse time buckets and fixed size buckets only; --host-key allows a host identity.",
+].join("\n");

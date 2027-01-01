@@ -31,6 +31,8 @@ function cli(...args: string[]) {
 
 const commands = [
   "doctor",
+  "worker",
+  "bases",
   "smoke",
   "models",
   "serve",

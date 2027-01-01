@@ -417,6 +417,12 @@ try {
   } else if (command === "base") {
     const { runBase } = await import("./base");
     await runBase(args);
+  } else if (command === "worker") {
+    const { runWorker } = await import("./worker");
+    await runWorker(args);
+  } else if (command === "bases") {
+    const { runBases } = await import("./bases");
+    await runBases(args);
   } else if (command === "serve") {
     const [{ runServer }, { splitVllmServeArgs }] = await Promise.all([
       import("./serve"),

@@ -26,10 +26,15 @@ import type {
 } from "./types";
 
 export const LOCAL_USER = "user";
-export const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
-export const MAX_EXEC_TIMEOUT_MS = 120_000;
-export const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
+// BASES_PROTOCOL.md §5.2: default 120 s, max 3600 s; output cap default and max 1 MiB.
+export const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
+export const MAX_EXEC_TIMEOUT_MS = 3_600_000;
+export const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+export const MAX_ARGV_ITEMS = 128;
+export const MAX_ARGV_BYTES = 4096;
+export const MAX_ENV_DIFF_ITEMS = 64;
+export const MASKED_ENV_VALUE = "[masked]";
 export const APPROVAL_TTL_MS = 5 * 60 * 1000;
 export const MAX_APPROVAL_TTL_MS = 15 * 60 * 1000;
 export const HEARTBEAT_STALE_MS = 15_000;
@@ -57,7 +62,7 @@ export const EXEC_ERRORS = {
   approvalWrongSession: "Approval does not match this session.",
   approvalWrongCommand: "Approval does not match this command.",
   badTimeout: "The command timeout is not valid.",
-  timeoutTooLong: "The command timeout is above the 120 s limit.",
+  timeoutTooLong: "The command timeout is above the 3600 s limit.",
   badOutputLimit: "The output limit is not valid.",
   outputTooLarge: "The output limit is above the 1 MiB cap.",
   runnerFailed: "The command could not be started.",
@@ -72,10 +77,17 @@ export const EXEC_ERRORS = {
 export interface ExecRequest {
   session_id: string;
   request_id: string;
-  /** Plain command text without shell operators. */
+  /** Display text. With `argv`, this is the argv joined by single spaces. */
   command: string;
+  /** Exact argv array (protocol form). No shell is used. */
+  argv?: string[];
   cwd: string;
   purpose: string;
+  /** Environment additions/changes requested by the host. Values are never audited. */
+  env_diff?: Record<string, string>;
+  timeout_secs?: number;
+  output_cap?: number;
+  stdin_sha256?: string;
 }
 
 export interface ExecApproval {
@@ -92,16 +104,22 @@ export interface ExecResult {
   stdout: string;
   stderr: string;
   timed_out: boolean;
+  cancelled: boolean;
   duration_ms: number;
   truncated: boolean;
 }
 
 export interface ExecRunnerInput {
   command: string;
+  /** Exact argv to spawn. Runners never use a shell. */
+  argv?: string[];
   cwd: string;
   timeoutMs: number;
   maxOutputBytes: number;
   env: Record<string, string>;
+  stdin?: string;
+  signal?: AbortSignal;
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }
 
 export interface ExecRunnerOutput {
@@ -109,6 +127,7 @@ export interface ExecRunnerOutput {
   stdout: string;
   stderr: string;
   timedOut?: boolean;
+  cancelled?: boolean;
   durationMs?: number;
 }
 
@@ -188,6 +207,9 @@ export interface ExecuteOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   env?: Record<string, string>;
+  stdin?: string;
+  signal?: AbortSignal;
+  onOutput?: (stream: "stdout" | "stderr", chunk: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -328,9 +350,77 @@ function cleanText(value: unknown, max: number): string | null {
   return trimmed;
 }
 
+function isAbsoluteCwd(cwd: string): boolean {
+  return cwd.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cwd);
+}
+
+/** True when an env var name looks like a secret; its value is masked in approvals. */
+export function isSecretEnvName(name: string): boolean {
+  return /(?:KEY|TOKEN|SECRET|PASSWORD)/i.test(name);
+}
+
+/** Mask values for secret-looking env names; other values stay visible in the card. */
+export function maskEnvDiff(
+  env: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    out[name] = isSecretEnvName(name) ? MASKED_ENV_VALUE : value;
+  }
+  return out;
+}
+
+/** The exact argv a runner must spawn (never a shell string). */
+export function execArgv(req: Pick<ExecRequest, "command" | "argv">): string[] {
+  if (req.argv && req.argv.length > 0) return [...req.argv];
+  const trimmed = req.command.trim();
+  return trimmed.length === 0 ? [] : trimmed.split(/\s+/);
+}
+
+export interface ApprovalCard {
+  argv: string[];
+  cwd: string;
+  env_diff: Record<string, string>;
+  timeout_secs: number;
+  output_cap: number;
+  base_name: string;
+  policy: BasePolicy;
+  no_os_isolation: true;
+}
+
+/** Fields shown before an Execute action is approved (BASES_PROTOCOL.md §5.2). */
+export function buildApprovalCard(input: {
+  request: ExecRequest;
+  baseName: string;
+  policy: BasePolicy;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+}): ApprovalCard {
+  const timeoutMs =
+    input.timeoutMs ??
+    (input.request.timeout_secs !== undefined
+      ? input.request.timeout_secs * 1000
+      : DEFAULT_EXEC_TIMEOUT_MS);
+  const outputCap =
+    input.maxOutputBytes ??
+    input.request.output_cap ??
+    DEFAULT_MAX_OUTPUT_BYTES;
+  return {
+    argv: execArgv(input.request),
+    cwd: input.request.cwd,
+    env_diff: maskEnvDiff(input.request.env_diff ?? {}),
+    timeout_secs: Math.max(1, Math.ceil(timeoutMs / 1000)),
+    output_cap: outputCap,
+    base_name: input.baseName,
+    policy: input.policy,
+    no_os_isolation: true,
+  };
+}
+
 /**
- * Validate an Execute request. Commands are plain text with no shell operators,
- * so `&&`, `||`, pipes, redirects and command substitution never reach the host.
+ * Validate an Execute request. Requests sent over the wire use an exact `argv`
+ * array and never a shell; legacy recorded requests may still carry plain
+ * command text without shell operators, which is split on whitespace.
  */
 export function validateExecRequest(
   req: unknown,
@@ -343,14 +433,48 @@ export function validateExecRequest(
   if (!sessionId) return fail(EXEC_ERRORS.invalidRequest);
   const requestId = cleanText(raw.request_id, 128);
   if (!requestId) return fail(EXEC_ERRORS.invalidRequest);
-  if (typeof raw.command !== "string") return fail(EXEC_ERRORS.invalidRequest);
-  if (hasControlChars(raw.command)) {
-    return fail(EXEC_ERRORS.shellNotAllowed);
+
+  let command: string;
+  let argv: string[] | undefined;
+  if (raw.argv !== undefined) {
+    if (
+      !Array.isArray(raw.argv) ||
+      raw.argv.length === 0 ||
+      raw.argv.length > MAX_ARGV_ITEMS
+    ) {
+      return fail(EXEC_ERRORS.invalidRequest);
+    }
+    const parts: string[] = [];
+    for (const item of raw.argv) {
+      if (
+        typeof item !== "string" ||
+        item.length > MAX_ARGV_BYTES ||
+        item.includes("\0")
+      ) {
+        return fail(EXEC_ERRORS.invalidRequest);
+      }
+      parts.push(item);
+    }
+    if ((parts[0] ?? "").trim().length === 0)
+      return fail(EXEC_ERRORS.invalidRequest);
+    const joined = parts.join(" ");
+    if (hasControlChars(joined)) return fail(EXEC_ERRORS.invalidRequest);
+    if (joined.length > 4096) return fail(EXEC_ERRORS.commandTooLong);
+    command = joined;
+    argv = parts;
+  } else {
+    if (typeof raw.command !== "string")
+      return fail(EXEC_ERRORS.invalidRequest);
+    if (hasControlChars(raw.command)) {
+      return fail(EXEC_ERRORS.shellNotAllowed);
+    }
+    const text = raw.command.trim();
+    if (text.length === 0) return fail(EXEC_ERRORS.invalidRequest);
+    if (text.length > 500) return fail(EXEC_ERRORS.commandTooLong);
+    if (hasShellMeta(text)) return fail(EXEC_ERRORS.shellNotAllowed);
+    command = text;
   }
-  const command = raw.command.trim();
-  if (command.length === 0) return fail(EXEC_ERRORS.invalidRequest);
-  if (command.length > 500) return fail(EXEC_ERRORS.commandTooLong);
-  if (hasShellMeta(command)) return fail(EXEC_ERRORS.shellNotAllowed);
+
   if (typeof raw.cwd !== "string") return fail(EXEC_ERRORS.badCwd);
   const cwd = raw.cwd.trim();
   if (
@@ -358,32 +482,114 @@ export function validateExecRequest(
     cwd.length > 4096 ||
     hasControlChars(cwd) ||
     cwd.startsWith("~") ||
-    !cwd.startsWith("/")
+    !isAbsoluteCwd(cwd)
   ) {
     return fail(EXEC_ERRORS.badCwd);
   }
   const purpose = cleanText(raw.purpose, 200);
   if (!purpose) return fail(EXEC_ERRORS.badPurpose);
-  return {
-    ok: true,
-    request: {
-      session_id: sessionId,
-      request_id: requestId,
-      command,
-      cwd,
-      purpose,
-    },
+
+  let envDiff: Record<string, string> | undefined;
+  if (raw.env_diff !== undefined) {
+    if (
+      !raw.env_diff ||
+      typeof raw.env_diff !== "object" ||
+      Array.isArray(raw.env_diff)
+    ) {
+      return fail(EXEC_ERRORS.invalidRequest);
+    }
+    const entries = Object.entries(raw.env_diff as Record<string, unknown>);
+    if (entries.length > MAX_ENV_DIFF_ITEMS)
+      return fail(EXEC_ERRORS.invalidRequest);
+    const diff: Record<string, string> = {};
+    for (const [name, value] of entries) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)) {
+        return fail(EXEC_ERRORS.invalidRequest);
+      }
+      if (
+        typeof value !== "string" ||
+        value.length > 4096 ||
+        value.includes("\0")
+      ) {
+        return fail(EXEC_ERRORS.invalidRequest);
+      }
+      diff[name] = value;
+    }
+    envDiff = diff;
+  }
+
+  let timeoutSecs: number | undefined;
+  if (raw.timeout_secs !== undefined) {
+    if (
+      typeof raw.timeout_secs !== "number" ||
+      !Number.isSafeInteger(raw.timeout_secs) ||
+      raw.timeout_secs <= 0
+    ) {
+      return fail(EXEC_ERRORS.badTimeout);
+    }
+    if (raw.timeout_secs * 1000 > MAX_EXEC_TIMEOUT_MS) {
+      return fail(EXEC_ERRORS.timeoutTooLong);
+    }
+    timeoutSecs = raw.timeout_secs;
+  }
+
+  let outputCap: number | undefined;
+  if (raw.output_cap !== undefined) {
+    if (
+      typeof raw.output_cap !== "number" ||
+      !Number.isSafeInteger(raw.output_cap) ||
+      raw.output_cap <= 0
+    ) {
+      return fail(EXEC_ERRORS.badOutputLimit);
+    }
+    if (raw.output_cap > MAX_OUTPUT_BYTES)
+      return fail(EXEC_ERRORS.outputTooLarge);
+    outputCap = raw.output_cap;
+  }
+
+  let stdinSha: string | undefined;
+  if (raw.stdin_sha256 !== undefined) {
+    if (
+      typeof raw.stdin_sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(raw.stdin_sha256)
+    ) {
+      return fail(EXEC_ERRORS.invalidRequest);
+    }
+    stdinSha = raw.stdin_sha256;
+  }
+
+  const request: ExecRequest = {
+    session_id: sessionId,
+    request_id: requestId,
+    command,
+    cwd,
+    purpose,
   };
+  if (argv) request.argv = argv;
+  if (envDiff) request.env_diff = envDiff;
+  if (timeoutSecs !== undefined) request.timeout_secs = timeoutSecs;
+  if (outputCap !== undefined) request.output_cap = outputCap;
+  if (stdinSha !== undefined) request.stdin_sha256 = stdinSha;
+  return { ok: true, request };
 }
 
-/** SHA-256 hex over the canonical request fields; binds an approval to one command. */
+/**
+ * SHA-256 hex over the canonical request fields; binds an approval to one
+ * command, session, request id, argv, cwd, env diff, timeout, output cap and
+ * stdin hash. Undefined optional fields do not change the hash.
+ */
 export function hashExecRequest(session_id: string, req: ExecRequest): string {
   const canonical = canonicalJson({
+    argv: req.argv,
     command: req.command,
     cwd: req.cwd,
+    env_diff: req.env_diff,
+    output_cap: req.output_cap,
     purpose: req.purpose,
     request_id: req.request_id,
     session_id,
+    stdin_sha256: req.stdin_sha256,
+    timeout_secs: req.timeout_secs,
   });
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
@@ -461,15 +667,23 @@ export type RequestApprovalResult =
   | { ok: true; token: string; pending: PendingApproval }
   | { ok: false; error: string };
 
+export interface RequestApprovalOptions {
+  /** Host-supplied single-use token (protocol exec_approval). Bound to this session and request hash. */
+  token?: string;
+}
+
 /**
  * Create a pending approval for one exact command. Nothing runs yet. The token
- * is random and single-use; only the local user can approve it.
+ * is random and single-use; only the local user can approve it. A host-sent
+ * `exec_approval` passes its own random token, which is validated and checked
+ * for reuse here.
  */
 export function requestApproval(
   state: BaseSessionState,
   req: ExecRequest,
   nowMs: number,
   ttlMs: number = APPROVAL_TTL_MS,
+  options: RequestApprovalOptions = {},
 ): RequestApprovalResult {
   const blocked = sessionBlocked(state);
   if (blocked) {
@@ -493,7 +707,24 @@ export function requestApproval(
     return fail(EXEC_ERRORS.approvalWrongSession);
   }
   if (!Number.isFinite(nowMs)) return fail(EXEC_ERRORS.invalidRequest);
-  const token = randomBytes(32).toString("base64url");
+  let token: string;
+  if (options.token !== undefined) {
+    if (
+      typeof options.token !== "string" ||
+      !/^[A-Za-z0-9_-]{16,64}$/.test(options.token)
+    ) {
+      return fail(EXEC_ERRORS.approvalNotFound);
+    }
+    if (state.used_approvals.has(options.token)) {
+      return fail(EXEC_ERRORS.approvalAlreadyUsed);
+    }
+    if (state.pending_approvals.has(options.token)) {
+      return fail(EXEC_ERRORS.approvalAlreadyUsed);
+    }
+    token = options.token;
+  } else {
+    token = randomBytes(32).toString("base64url");
+  }
   const pending: PendingApproval = {
     token,
     session_id: state.session_id,
@@ -690,14 +921,19 @@ export async function executeApproved(
   if (!state.local_consent) return invalid(EXEC_ERRORS.consent);
   const blocked = sessionBlocked(state);
   if (blocked) return invalid(blocked);
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+  const timeoutMs =
+    opts.timeoutMs ??
+    (r.timeout_secs !== undefined
+      ? r.timeout_secs * 1000
+      : DEFAULT_EXEC_TIMEOUT_MS);
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return invalid(EXEC_ERRORS.badTimeout);
   }
   if (timeoutMs > MAX_EXEC_TIMEOUT_MS) {
     return invalid(EXEC_ERRORS.timeoutTooLong);
   }
-  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxOutputBytes =
+    opts.maxOutputBytes ?? r.output_cap ?? DEFAULT_MAX_OUTPUT_BYTES;
   if (!Number.isFinite(maxOutputBytes) || maxOutputBytes <= 0) {
     return invalid(EXEC_ERRORS.badOutputLimit);
   }
@@ -713,15 +949,20 @@ export async function executeApproved(
   for (const [key, value] of Object.entries(opts.env ?? {})) {
     if (typeof value === "string") env[key] = value;
   }
+  const runnerInput: ExecRunnerInput = {
+    command: r.command,
+    argv: execArgv(r),
+    cwd: r.cwd,
+    timeoutMs,
+    maxOutputBytes,
+    env,
+  };
+  if (opts.stdin !== undefined) runnerInput.stdin = opts.stdin;
+  if (opts.signal !== undefined) runnerInput.signal = opts.signal;
+  if (opts.onOutput !== undefined) runnerInput.onOutput = opts.onOutput;
   let raw: ExecRunnerOutput;
   try {
-    raw = await opts.runner({
-      command: r.command,
-      cwd: r.cwd,
-      timeoutMs,
-      maxOutputBytes,
-      env,
-    });
+    raw = await opts.runner(runnerInput);
   } catch {
     pushAudit(
       state,
@@ -737,13 +978,15 @@ export async function executeApproved(
     };
   }
   const timedOut = raw.timedOut === true;
+  const cancelled = raw.cancelled === true;
   const stdout = truncateUtf8(String(raw.stdout ?? ""), maxOutputBytes);
   const stderr = truncateUtf8(String(raw.stderr ?? ""), maxOutputBytes);
-  const exitCode = timedOut
-    ? -1
-    : Number.isFinite(raw.exitCode)
-      ? Math.trunc(raw.exitCode)
-      : -1;
+  const exitCode =
+    timedOut || cancelled
+      ? -1
+      : Number.isFinite(raw.exitCode)
+        ? Math.trunc(raw.exitCode)
+        : -1;
   const duration =
     typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs)
       ? Math.max(0, Math.round(raw.durationMs))
@@ -753,6 +996,7 @@ export async function executeApproved(
     stdout: stdout.text,
     stderr: stderr.text,
     timed_out: timedOut,
+    cancelled,
     duration_ms: duration,
     truncated: stdout.cut || stderr.cut,
   };
@@ -760,7 +1004,7 @@ export async function executeApproved(
     state,
     nowMs,
     "exec",
-    `${commandSnippet(r.command)} in ${r.cwd} -> exit ${exitCode}${timedOut ? " (timed out)" : ""}`,
+    `${commandSnippet(r.command)} in ${r.cwd} -> exit ${exitCode}${timedOut ? " (timed out)" : ""}${cancelled ? " (cancelled)" : ""}`,
     "allowed",
   );
   return { ok: true, result, approval_burned: true };

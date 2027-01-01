@@ -424,8 +424,10 @@ describe("executeApproved", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({
       command: "bun test",
+      argv: ["bun", "test"],
       cwd: "/tmp/project",
-      timeoutMs: 30_000,
+      // Protocol defaults (BASES_PROTOCOL.md §5.2): 120 s and 1 MiB.
+      timeoutMs: 120_000,
       maxOutputBytes: DEFAULT_MAX_OUTPUT_BYTES,
       env: { MARS_TEST: "1" },
     });
