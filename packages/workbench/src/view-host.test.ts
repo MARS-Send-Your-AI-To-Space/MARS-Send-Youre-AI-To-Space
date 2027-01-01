@@ -3,7 +3,7 @@ import {
   canonicalPlanHash,
   type ViewPlan,
   type ViewPlanRecord,
-} from "@mars/contracts";
+} from "@mars/contracts/view-plan";
 import { VIEW_STORE_ERRORS, ViewStore } from "./view-store";
 import {
   type AcceptedViewChange,

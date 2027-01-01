@@ -9,7 +9,8 @@
     "./canonical": "./src/canonical.ts",
     "./connection-file": "./src/connection-file.ts",
     "./path-containment": "./src/path-containment.ts",
-    "./private-state": "./src/private-state.ts"
+    "./private-state": "./src/private-state.ts",
+    "./view-plan": "./src/view-plan.ts"
   },
   "dependencies": {
     "zod": "3.25.76"

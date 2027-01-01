@@ -5,7 +5,7 @@ import {
   ViewPlanRecordSchema,
   type ViewPreset,
   validateViewPlan,
-} from "@mars/contracts";
+} from "@mars/contracts/view-plan";
 import {
   type AcceptedViewChange,
   applyViewTool,

@@ -16,7 +16,7 @@ import {
   type ViewPreset,
   ViewPresetSchema,
   validateViewPlan,
-} from "@mars/contracts";
+} from "@mars/contracts/view-plan";
 
 /**
  * V1 host View tools (ROADMAP §3).
